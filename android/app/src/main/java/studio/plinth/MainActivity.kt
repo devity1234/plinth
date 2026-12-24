@@ -1,558 +1,476 @@
 package studio.plinth
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.Bitmap
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.ProgressBar
-import android.widget.ScrollView
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
+import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.textfield.TextInputEditText
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URI
-import java.net.URL
 
+/** Plinth on a phone. The computer at home does the work; this is the window to it. */
 class MainActivity : AppCompatActivity() {
+    private lateinit var computers: Computers
+    private lateinit var root: FrameLayout
+    private lateinit var holder: FrameLayout
+    private lateinit var pairing: View
+    private var web: WebView? = null
 
-    private data class Pairing(val addresses: List<String>, val token: String)
-    private data class Home(val base: String, val token: String)
-
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var findJob: Job? = null
-
-    private lateinit var webView: WebView
-    private lateinit var pairContainer: ScrollView
-    private lateinit var pairTitle: TextView
-    private lateinit var pairSubtitle: TextView
-    private lateinit var pairError: TextView
-    private lateinit var pairProgress: ProgressBar
-    private lateinit var reconnectActions: View
-    private lateinit var pairForm: View
-    private lateinit var pairUrlInput: TextInputEditText
-    private lateinit var pairHostInput: TextInputEditText
-    private lateinit var pairTokenInput: TextInputEditText
-    private lateinit var connectButton: MaterialButton
-    private lateinit var retryButton: MaterialButton
-    private lateinit var forgetButton: MaterialButton
-
-    /** Every computer this phone was paired with. Any of them that is on does the work with its own subscriptions. */
-    private var pairings: List<Pairing> = emptyList()
+    private var home: Home? = null
+    private var finding: Job? = null
     /** The person wants to pair one more, so the form shows although others are known. */
     private var adding = false
-    private var activeHome: Home? = null
-    private var pendingSharedUrl: String? = null
-    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var wasDark = false
+    private var problem: String? = null
+    private var pageFailed = false
+    /** The page before this one belongs to an address that may be gone, so Back must not return to it. */
+    private var forgetPages = false
+    /** A model page another app sent, until Plinth's page took it. */
+    private var shared: String? = null
+    private var chosen: ValueCallback<Array<Uri>>? = null
+    /** A download that waits for the permission old Android versions want, with the name of its file. */
+    private var waiting: Pair<DownloadManager.Request, String>? = null
 
-    private val fileChooserLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-        filePathCallback?.onReceiveValue(uris)
-        filePathCallback = null
+    private val choose = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        // Several files arrive in the clip, a single one as the data.
+        val clip = data?.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } }
+        val files = if (result.resultCode == RESULT_OK) clip ?: listOfNotNull(data?.data) else emptyList()
+        chosen?.onReceiveValue(files.toTypedArray())
+        chosen = null
+    }
+    private val scan = registerForActivityResult(ScanContract()) { result -> result.contents?.let { pair(it) } }
+    private val mayWrite = registerForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
+        val (request, name) = waiting ?: return@registerForActivityResult
+        waiting = null
+        if (yes) start(request, name) else say(getString(R.string.download_failed))
+    }
+    private val site = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data ?: return@registerForActivityResult
+        data.getStringExtra(SiteActivity.FILE)?.let { run("plinthCaught(${quote(it)}, ${quote(data.getStringExtra(SiteActivity.PAGE).orEmpty())})") }
+        data.getStringArrayExtra(SiteActivity.IDS)?.let { run("plinthLanded(${JSONArray(it)})") }
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
+    override fun onCreate(state: Bundle?) {
         enableEdgeToEdge()
-        super.onCreate(savedInstanceState)
+        super.onCreate(state)
         setContentView(R.layout.activity_main)
-
-        bindViews()
-        applyWindowInsets()
-        setupWebView()
-        setupBackNavigation()
-
-        pendingSharedUrl = extractSharedUrl(intent)
-        pairings = loadPairings()
-
-        if (pairings.isNotEmpty()) {
-            showPairingUi(looking = true, error = null)
-            findComputer(leaveOnFail = false)
-        } else {
-            showPairingUi(looking = false, error = null)
+        root = findViewById(R.id.rootContainer)
+        holder = findViewById(R.id.webHolder)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val edge = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            view.setPadding(edge.left, edge.top, edge.right, edge.bottom)
+            WindowInsetsCompat.CONSUMED
         }
+        onBackPressedDispatcher.addCallback(this) { back() }
+
+        wasDark = systemDark()
+        computers = Computers(this)
+        adding = state?.getBoolean("adding") ?: false
+        // Android hands out the first intent again when it reopens the app; that link was already taken.
+        if (state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) shared = linkIn(intent)
+        makePairing()
+        makeWeb()
+        if (computers.list.isNotEmpty() && !adding) find() else showPairing()
+    }
+
+    override fun onSaveInstanceState(state: Bundle) {
+        super.onSaveInstanceState(state)
+        state.putBoolean("adding", adding)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        val shared = extractSharedUrl(intent)
-        if (!shared.isNullOrBlank()) {
-            pendingSharedUrl = shared
-            if (activeHome != null) {
-                deliverPendingSharedUrl()
-            }
+        linkIn(intent)?.let {
+            shared = it
+            deliver()
         }
     }
 
     override fun onResume() {
         super.onResume()
-        if (pairings.isNotEmpty() && activeHome != null && !adding) {
-            findComputer(leaveOnFail = false)
-        }
+        web?.onResume()
+        // At home and on the road the computer has different addresses, and another one may be on now.
+        if (computers.list.isNotEmpty() && !adding && finding?.isActive != true) find()
+    }
+
+    override fun onPause() {
+        // Nothing has to be drawn while nobody looks.
+        web?.onPause()
+        super.onPause()
     }
 
     override fun onDestroy() {
-        findJob?.cancel()
-        scope.cancel()
-        webView.destroy()
+        web?.destroy()
         super.onDestroy()
     }
 
-    private fun bindViews() {
-        webView = findViewById(R.id.webView)
-        pairContainer = findViewById(R.id.pairContainer)
-        pairTitle = findViewById(R.id.pairTitle)
-        pairSubtitle = findViewById(R.id.pairSubtitle)
-        pairError = findViewById(R.id.pairError)
-        pairProgress = findViewById(R.id.pairProgress)
-        reconnectActions = findViewById(R.id.reconnectActions)
-        pairForm = findViewById(R.id.pairForm)
-        pairUrlInput = findViewById(R.id.pairUrlInput)
-        pairHostInput = findViewById(R.id.pairHostInput)
-        pairTokenInput = findViewById(R.id.pairTokenInput)
-        connectButton = findViewById(R.id.connectButton)
-        retryButton = findViewById(R.id.retryButton)
-        forgetButton = findViewById(R.id.forgetButton)
-
-        connectButton.setOnClickListener { submitPairing() }
-        pairUrlInput.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_GO) {
-                submitPairing()
-                true
-            } else false
-        }
-        pairTokenInput.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_GO) {
-                submitPairing()
-                true
-            } else false
-        }
-        retryButton.setOnClickListener { findComputer(leaveOnFail = false) }
-        forgetButton.setOnClickListener { addComputer() }
+    override fun onConfigurationChanged(now: Configuration) {
+        super.onConfigurationChanged(now)
+        if (systemDark() == wasDark) return
+        // Light and dark. The page follows by itself; starting over would throw away what is being typed.
+        wasDark = systemDark()
+        val link = pairing.findViewById<EditText>(R.id.pairUrlInput).text.toString()
+        root.removeView(pairing)
+        makePairing()
+        pairing.findViewById<EditText>(R.id.pairUrlInput).setText(link)
+        if (holder.visibility == View.VISIBLE) pairing.visibility = View.GONE else showPairing(looking = finding?.isActive == true)
+        paint(wasDark)
     }
 
-    private fun applyWindowInsets() {
-        val root = findViewById<View>(R.id.rootContainer)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+    // ---- pairing
+
+    private fun makePairing() {
+        pairing = layoutInflater.inflate(R.layout.pairing, root, false)
+        root.addView(pairing)
+        pairing.findViewById<View>(R.id.scanButton).setOnClickListener {
+            val how = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt(getString(R.string.scan_prompt)).setBeepEnabled(false).setOrientationLocked(false)
+            scan.launch(how)
+        }
+        val input = pairing.findViewById<EditText>(R.id.pairUrlInput)
+        pairing.findViewById<View>(R.id.connectButton).setOnClickListener { pair(input.text.toString()) }
+        input.setOnEditorActionListener { _, action, _ -> (action == EditorInfo.IME_ACTION_GO).also { if (it) pair(input.text.toString()) } }
+        pairing.findViewById<View>(R.id.retryButton).setOnClickListener { find() }
+        pairing.findViewById<View>(R.id.addButton).setOnClickListener { addComputer() }
+        pairing.findViewById<View>(R.id.cancelButton).setOnClickListener { stopAdding() }
+        pairing.findViewById<View>(R.id.forgetButton).setOnClickListener {
+            MaterialAlertDialogBuilder(this).setTitle(R.string.forget_title).setMessage(R.string.forget_text)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.forget) { _, _ ->
+                    finding?.cancel()
+                    computers.forget()
+                    home = null
+                    problem = null
+                    showPairing()
+                }.show()
         }
     }
 
-    private fun setupBackNavigation() {
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (adding) {
-                    // Changed their mind about pairing another computer.
-                    adding = false
-                    if (activeHome != null) showWebView() else findComputer(leaveOnFail = false)
-                } else if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
-                    webView.goBack()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                }
+    private fun showPairing(looking: Boolean = false) {
+        holder.visibility = View.GONE
+        pairing.visibility = View.VISIBLE
+        paint(systemDark())
+        val known = computers.list.isNotEmpty() && !adding
+        fun show(id: Int, yes: Boolean) { pairing.findViewById<View>(id).visibility = if (yes) View.VISIBLE else View.GONE }
+        fun write(id: Int, text: String) { pairing.findViewById<TextView>(id).text = text }
+        write(R.id.pairTitle, getString(if (known) R.string.pair_looking_title else if (adding) R.string.pair_add else R.string.pair_title))
+        write(R.id.pairSubtitle, getString(if (known) R.string.pair_looking_subtitle else R.string.pair_subtitle))
+        write(R.id.pairError, problem.orEmpty())
+        show(R.id.pairSubtitle, !known || looking)
+        show(R.id.pairError, problem != null && !looking)
+        show(R.id.pairProgress, looking)
+        show(R.id.reconnectActions, known && !looking)
+        show(R.id.pairForm, !known && !looking)
+        show(R.id.cancelButton, adding)
+    }
+
+    private fun pair(link: String) {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(root.windowToken, 0)
+        val made = Computers.read(link)
+        if (made == null) {
+            problem = getString(R.string.pair_error_invalid)
+            return showPairing()
+        }
+        finding?.cancel()
+        finding = lifecycleScope.launch {
+            showPairing(looking = true)
+            // Only a computer that answered is kept, so a typo leaves nothing behind.
+            val answer = computers.ask(listOf(made))
+            val now = answer.home
+            if (now == null) {
+                problem = getString(if (answer.refused) R.string.pair_error_key else R.string.pair_error_unreachable)
+                showPairing()
+            } else {
+                computers.add(made)
+                adding = false
+                enter(now, again = true)
             }
-        })
+        }
     }
+
+    private fun addComputer() {
+        finding?.cancel()
+        adding = true
+        problem = null
+        pairing.findViewById<EditText>(R.id.pairUrlInput).text = null
+        showPairing()
+    }
+
+    private fun stopAdding() {
+        adding = false
+        problem = null
+        if (home != null && !pageFailed) showPage() else find()
+    }
+
+    // ---- the computer in use
+
+    private fun find() {
+        finding?.cancel()
+        finding = lifecycleScope.launch {
+            if (home == null || pageFailed) showPairing(looking = true)
+            // A page that fails again at once must not turn into a race.
+            if (pageFailed) delay(1000)
+            var answer = Found(null, false)
+            for (attempt in 0 until if (home == null) 4 else 1) {
+                if (attempt > 0) delay(2000)
+                answer = computers.find(home?.token)
+                // A wrong key stays wrong.
+                if (answer.home != null || answer.refused) break
+            }
+            val now = answer.home
+            when {
+                now != null -> enter(now)
+                home == null || pageFailed || answer.refused -> {
+                    home = null
+                    problem = getString(if (answer.refused) R.string.pair_error_refused else R.string.pair_error_unreachable)
+                    showPairing()
+                }
+                // Otherwise the page itself says that it lost its computer, and keeps what is on it.
+            }
+        }
+    }
+
+    private fun enter(now: Home, again: Boolean = false) {
+        val changed = home != now
+        home = now
+        problem = null
+        if (changed || pageFailed || again) {
+            pageFailed = false
+            forgetPages = true
+            // The key travels behind the address. The time makes it a new page, also when only the key changed.
+            web?.loadUrl("${now.base}/?t=${System.currentTimeMillis()}#pair=${now.token}")
+        }
+        showPage()
+    }
+
+    private fun showPage() {
+        pairing.visibility = View.GONE
+        holder.visibility = View.VISIBLE
+        deliver()
+    }
+
+    private fun back() {
+        val page = web
+        when {
+            adding -> stopAdding()
+            page != null && holder.visibility == View.VISIBLE ->
+                // The page closes what is open or returns to the start. When there is nothing left to go back to, the app goes away.
+                page.evaluateJavascript("typeof plinthBack === 'function' && plinthBack()") { if (it != "true") moveTaskToBack(true) }
+            else -> moveTaskToBack(true)
+        }
+    }
+
+    // ---- the page
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        webView.setBackgroundColor(getColor(R.color.plinth_bg))
-        webView.settings.apply {
+    private fun makeWeb() {
+        val page = WebView(this)
+        web = page
+        holder.removeAllViews()
+        holder.addView(page, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        page.setBackgroundColor(getColor(R.color.plinth_bg))
+        page.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
-            allowFileAccess = true
-            allowContentAccess = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            setSupportMultipleWindows(false)
+            allowFileAccess = false
+            // The page is already made for phones; a large system font would push its buttons off the screen.
+            textZoom = 100
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, true)
-        }
-
-        webView.addJavascriptInterface(PlinthJsBridge(), "PlinthAndroid")
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                injectPlinthGlobal(view)
-            }
-
+        page.addJavascriptInterface(FromPage(), "PlinthAndroid")
+        page.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String?) {
-                super.onPageFinished(view, url)
-                injectPlinthGlobal(view)
-                deliverPendingSharedUrl()
+                if (forgetPages) view.clearHistory()
+                forgetPages = false
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val url = request.url ?: return false
-                val home = activeHome ?: return false
-                val homeUri = Uri.parse(home.base)
-                val isOwn = url.host == homeUri.host && url.port == homeUri.port
-                if (isOwn || url.scheme == "about" || url.scheme == "blob") {
-                    return false
-                }
-                startActivity(Intent(Intent.ACTION_VIEW, url))
+                val url = request.url
+                if (home?.owns(url) == true || url.scheme == "blob") return false
+                // Only Plinth itself opens in here. A link the person pressed goes to the browser, anything else nowhere.
+                if (request.isForMainFrame && request.hasGesture()) openOutside(url)
                 return true
             }
 
-            override fun onReceivedError(
-                view: WebView,
-                request: WebResourceRequest,
-                error: WebResourceError
-            ) {
-                super.onReceivedError(view, request, error)
-                if (request.isForMainFrame) {
-                    scope.launch {
-                        delay(1000)
-                        findComputer(leaveOnFail = true)
-                    }
-                }
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (!request.isForMainFrame) return
+                pageFailed = true
+                if (!adding) find()
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // Android closes the page's process when memory runs short. Without this the whole app would close.
+                holder.removeView(view)
+                view.destroy()
+                makeWeb()
+                home?.let { enter(it, again = true) }
+                return true
             }
         }
-
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onShowFileChooser(
-                webView: WebView?,
-                filePathCallback: ValueCallback<Array<Uri>>?,
-                fileChooserParams: FileChooserParams?
-            ): Boolean {
-                this@MainActivity.filePathCallback?.onReceiveValue(null)
-                this@MainActivity.filePathCallback = filePathCallback
-                val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                }
+        page.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView, files: ValueCallback<Array<Uri>>, asked: FileChooserParams): Boolean {
+                chosen?.onReceiveValue(null)
+                chosen = files
+                // Android knows no type for .stl, .obj and .3mf and would grey them out, so then everything can be picked.
+                val types = asked.acceptTypes.flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotEmpty() }
+                val type = types.singleOrNull()?.takeIf { "/" in it } ?: "*/*"
+                val intent = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type)
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, asked.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
                 return try {
-                    fileChooserLauncher.launch(intent)
+                    choose.launch(intent)
                     true
-                } catch (_: Exception) {
-                    this@MainActivity.filePathCallback = null
+                } catch (_: ActivityNotFoundException) {
+                    chosen = null
                     false
                 }
             }
         }
-
-        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            val request = DownloadManager.Request(Uri.parse(url)).apply {
-                setMimeType(mimeType)
-                addRequestHeader("User-Agent", userAgent)
-                activeHome?.token?.let { addRequestHeader("Authorization", "Bearer $it") }
-                setTitle(fileName)
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-            }
-            val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(request)
-            Toast.makeText(this, getString(R.string.download_started, fileName), Toast.LENGTH_SHORT).show()
-        }
+        page.setDownloadListener { url, _, disposition, type, _ -> save(Uri.parse(url), disposition, type) }
     }
 
-    private fun injectPlinthGlobal(view: WebView) {
-        val home = activeHome ?: return
-        val payload = JSONObject().apply {
-            put("base", home.base)
-            put("token", home.token)
-            put("shell", "android")
-        }
-        view.evaluateJavascript("window.__PLINTH__ = $payload;", null)
-    }
-
-    private fun deliverPendingSharedUrl() {
-        val shared = pendingSharedUrl ?: return
-        if (activeHome == null || webView.visibility != View.VISIBLE) return
-        pendingSharedUrl = null
-        val escaped = JSONObject.quote(shared)
-        webView.evaluateJavascript(
-            "if (typeof plinthCaught === 'function') { plinthCaught($escaped, $escaped); }",
-            null
-        )
-    }
-
-    private fun submitPairing() {
-        val rawUrl = pairUrlInput.text?.toString()?.trim().orEmpty()
-        val parsed = if (rawUrl.isNotEmpty()) {
-            parsePairingLink(rawUrl)
-        } else {
-            val host = pairHostInput.text?.toString()?.trim().orEmpty()
-            val token = pairTokenInput.text?.toString()?.trim().orEmpty()
-            parseManualPairing(host, token)
-        }
-
-        if (parsed == null) {
-            showPairingUi(looking = false, error = getString(R.string.pair_error_invalid))
-            return
-        }
-
-        // The key is the computer: pairing the same one again only updates its addresses.
-        pairings = listOf(parsed) + pairings.filter { it.token != parsed.token }
-        savePairings()
-        adding = false
-        activeHome = null
-        findComputer(leaveOnFail = false, first = parsed)
-    }
-
-    private fun parsePairingLink(link: String): Pairing? {
-        return try {
-            val uri = URI(link)
-            val host = uri.host ?: return null
-            val fragment = uri.rawFragment ?: return null
-            val params = fragment.split("&").mapNotNull { part ->
-                val idx = part.indexOf('=')
-                if (idx <= 0) null else part.substring(0, idx) to Uri.decode(part.substring(idx + 1))
-            }.toMap()
-            val token = params["pair"]?.takeIf { it.isNotBlank() } ?: return null
-            val scheme = uri.scheme?.takeIf { it == "http" || it == "https" } ?: "http"
-            val port = if (uri.port > 0) uri.port else DEFAULT_PORT
-            val extras = params["also"]
-                ?.split(",")
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-                .orEmpty()
-            val addresses = (listOf(host) + extras).distinct().map { "$scheme://$it:$port" }
-            Pairing(addresses, token)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun parseManualPairing(hostInput: String, token: String): Pairing? {
-        if (hostInput.isBlank() || token.isBlank()) return null
-        val normalized = if (hostInput.startsWith("http://") || hostInput.startsWith("https://")) {
-            hostInput.trimEnd('/')
-        } else {
-            val hasPort = hostInput.contains(":")
-            if (hasPort) "http://$hostInput" else "http://$hostInput:$DEFAULT_PORT"
-        }
-        return Pairing(listOf(normalized), token)
-    }
-
-    /** The computer in use, or the one just paired, is asked before the others. */
-    private fun findComputer(leaveOnFail: Boolean, first: Pairing? = null) {
-        if (pairings.isEmpty()) return
-        val favourite = first ?: pairings.firstOrNull { it.token == activeHome?.token }
-        findJob?.cancel()
-        findJob = scope.launch {
-            if (activeHome == null) {
-                showPairingUi(looking = true, error = null)
-            }
-            val attempts = if (activeHome == null) 4 else 1
-            var lastRefused = false
-            var matched: Home? = null
-
-            for (attempt in 0 until attempts) {
-                if (attempt > 0) delay(2000)
-                val results = withContext(Dispatchers.IO) {
-                    pairings.flatMap { p -> p.addresses.map { p to it } }
-                        .map { (p, addr) -> async { knock(addr, p.token) } }
-                        .awaitAll()
-                }
-                val on = results.mapNotNull { it.first }
-                matched = on.firstOrNull { it.token == favourite?.token } ?: on.firstOrNull()
-                if (matched != null) break
-                lastRefused = results.any { it.second }
-                if (lastRefused && pairings.size == 1) break
-            }
-
-            val nextHome = matched
-            if (nextHome != null) {
-                val changed = activeHome != nextHome
-                activeHome = nextHome
-                showWebView()
-                if (changed) {
-                    // The key travels in the address: a script set from outside can arrive after the page has looked for it.
-                    webView.loadUrl("${nextHome.base}/#pair=${nextHome.token}")
-                }
-            } else {
-                if (leaveOnFail) {
-                    activeHome = null
-                }
-                val errMsg = if (lastRefused) {
-                    getString(R.string.pair_error_refused)
-                } else {
-                    getString(R.string.pair_error_unreachable)
-                }
-                if (activeHome == null) {
-                    showPairingUi(looking = false, error = errMsg)
-                }
-            }
-        }
-    }
-
-    private fun knock(address: String, token: String): Pair<Home?, Boolean> {
-        return try {
-            val conn = (URL("$address/api/pairing").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                // A computer that is off must not hold up one that is on.
-                connectTimeout = 2500
-                readTimeout = 5000
-                setRequestProperty("Authorization", "Bearer $token")
-            }
-            val code = conn.responseCode
-            conn.disconnect()
-            when (code) {
-                200 -> Home(address, token) to false
-                401 -> null to true
-                else -> null to false
-            }
-        } catch (_: Exception) {
-            null to false
-        }
-    }
-
-    private fun forgetPairing() {
-        findJob?.cancel()
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().clear().apply()
-        pairings = emptyList()
-        adding = false
-        activeHome = null
-        webView.loadUrl("about:blank")
-        showPairingUi(looking = false, error = null)
-    }
-
-    private fun addComputer() {
-        findJob?.cancel()
-        adding = true
-        pairUrlInput.text = null
-        showPairingUi(looking = false, error = null)
-    }
-
-    private fun showWebView() {
-        pairContainer.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-    }
-
-    private fun showPairingUi(looking: Boolean, error: String?) {
-        webView.visibility = View.GONE
-        pairContainer.visibility = View.VISIBLE
-
-        val isPaired = pairings.isNotEmpty() && !adding
-        pairTitle.text = getString(if (isPaired) R.string.pair_looking_title else if (adding) R.string.pair_forget else R.string.pair_title)
-        pairSubtitle.text = getString(if (isPaired) R.string.pair_looking_subtitle else R.string.pair_subtitle)
-
-        if (!error.isNullOrBlank()) {
-            pairError.text = error
-            pairError.visibility = View.VISIBLE
-        } else {
-            pairError.visibility = View.GONE
-        }
-
-        pairProgress.visibility = if (looking) View.VISIBLE else View.GONE
-        reconnectActions.visibility = if (!looking && isPaired) View.VISIBLE else View.GONE
-        pairForm.visibility = if (!looking && !isPaired) View.VISIBLE else View.GONE
-    }
-
-    private fun savePairings() {
-        val list = JSONArray(pairings.map { p ->
-            JSONObject().apply {
-                put("addresses", JSONArray(p.addresses))
-                put("token", p.token)
-            }
-        })
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .edit()
-            .putString(KEY_PAIRING, list.toString())
-            .apply()
-    }
-
-    private fun loadPairings(): List<Pairing> {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_PAIRING, null) ?: return emptyList()
-        return try {
-            // Earlier versions kept a single computer.
-            val list = if (raw.startsWith("[")) JSONArray(raw) else JSONArray().put(JSONObject(raw))
-            (0 until list.length()).mapNotNull { i ->
-                val obj = list.getJSONObject(i)
-                val arr = obj.getJSONArray("addresses")
-                val addresses = (0 until arr.length()).map { arr.getString(it) }
-                val token = obj.getString("token")
-                if (addresses.isNotEmpty() && token.isNotBlank()) Pairing(addresses, token) else null
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun extractSharedUrl(intent: Intent?): String? {
-        if (intent == null) return null
-        return when (intent.action) {
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-            Intent.ACTION_VIEW -> intent.dataString?.trim()
-            else -> null
-        }?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-    }
-
-    inner class PlinthJsBridge {
-        @JavascriptInterface
-        fun unpair() {
-            runOnUiThread { forgetPairing() }
-        }
+    /** What the page can ask of the phone. Called from another thread, and only listened to when Plinth's own page is open. */
+    inner class FromPage {
+        private fun own(act: () -> Unit) = runOnUiThread { if (home?.owns(web?.url?.let(Uri::parse)) == true) act() }
 
         @JavascriptInterface
-        fun add() {
-            runOnUiThread { addComputer() }
-        }
+        fun add() = own { addComputer() }
 
         /** The page lost its computer; another one may be on. */
         @JavascriptInterface
-        fun lost() {
-            runOnUiThread { if (!adding) findComputer(leaveOnFail = false) }
+        fun lost() = own { if (!adding && finding?.isActive != true) find() }
+
+        /** Opens a model site where its print and download buttons are caught. */
+        @JavascriptInterface
+        fun browse(url: String) = own {
+            val now = home
+            if (now != null && url.startsWith("https://")) site.launch(SiteActivity.open(this@MainActivity, url, now))
         }
 
+        /** Plinth can be dark while the phone is light, and the other way round. */
         @JavascriptInterface
-        fun openExternal(url: String) {
-            runOnUiThread {
-                if (url.startsWith("http://") || url.startsWith("https://")) {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }
+        fun theme(dark: Boolean) = own { if (holder.visibility == View.VISIBLE) paint(dark) }
+    }
+
+    /** Runs a call in the page as soon as the page is there. */
+    private fun run(call: String, tries: Int = 40) {
+        val name = call.substringBefore("(")
+        web?.evaluateJavascript("typeof $name === 'function' ? ($call, true) : false") {
+            if (it != "true" && tries > 0) lifecycleScope.launch {
+                delay(500)
+                run(call, tries - 1)
             }
         }
     }
 
-    companion object {
-        private const val PREFS_NAME = "plinth_pairing"
-        private const val KEY_PAIRING = "computer"
-        private const val DEFAULT_PORT = 7337
+    private fun deliver() {
+        val link = shared ?: return
+        if (home == null || adding) return
+        shared = null
+        // Without a second value: Plinth then reads the page itself and shows what it found.
+        run("plinthCaught(${quote(link)})")
     }
+
+    // ---- files and links
+
+    private fun save(url: Uri, disposition: String?, type: String?) {
+        // Only Plinth's own files, whose address already holds the key.
+        if (home?.owns(url) != true) return say(getString(R.string.download_failed))
+        // Android would add .bin to a .gcode file it has never heard of.
+        val given = Regex("filename=\"([^\"]+)\"").find(disposition.orEmpty())?.groupValues?.get(1)?.replace(Regex("[/\\\\:]"), "_")
+        val name = given ?: URLUtil.guessFileName(url.toString(), disposition, type)
+        val request = DownloadManager.Request(url).setTitle(name).setMimeType(type)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            waiting = request to name
+            mayWrite.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            start(request, name)
+        }
+    }
+
+    private fun start(request: DownloadManager.Request, name: String) {
+        try {
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            getSystemService(DownloadManager::class.java).enqueue(request)
+            say(getString(R.string.download_started, name))
+        } catch (_: Exception) {
+            say(getString(R.string.download_failed))
+        }
+    }
+
+    private fun openOutside(url: Uri) {
+        if (url.scheme != "https" && url.scheme != "http") return
+        // Asks for a browser by name of its job: Plinth itself can open MakerWorld links, and they would come straight back.
+        val browser = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER).setData(url)
+        try {
+            startActivity(browser)
+        } catch (_: ActivityNotFoundException) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, url))
+            } catch (_: ActivityNotFoundException) {
+                say(getString(R.string.no_browser))
+            }
+        }
+    }
+
+    /** Shops and sites often share "Name of the model https://...", so the link is taken out of the text. */
+    private fun linkIn(intent: Intent): String? {
+        val text = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        }
+        return Regex("https?://\\S+").find(text.orEmpty())?.value
+    }
+
+    // ---- looks
+
+    private fun systemDark() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
+    private fun paint(dark: Boolean) {
+        root.setBackgroundColor(if (dark) 0xFF181D21.toInt() else 0xFFF4F6F7.toInt())
+        WindowCompat.getInsetsController(window, root).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+
+    private fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private fun quote(text: String): String = JSONObject.quote(text)
 }

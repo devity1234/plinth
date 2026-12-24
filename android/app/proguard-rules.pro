@@ -1,7 +1,5 @@
-# Keep WebView JavascriptInterface methods
+# The page calls these by name.
+-keepattributes *Annotation*
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
-
-# Keep Plinth bridge class
--keep class studio.plinth.MainActivity$PlinthJsBridge { *; }

@@ -1,19 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Plinth</string>
+    <string name="cancel">Cancel</string>
     <string name="pair_title">Connect to your computer</string>
+    <string name="pair_subtitle">Open Plinth on your computer, go to Settings, turn on “Let other devices connect” and scan the code.</string>
     <string name="pair_looking_title">Looking for your computer</string>
-    <string name="pair_subtitle">Open Plinth on your Mac or PC, go to Settings, turn on “Let other devices connect”, and paste the pairing link or enter your host and token below.</string>
     <string name="pair_looking_subtitle">This takes a moment.</string>
-    <string name="pair_url_hint">Pairing link (http://192.168.1.20:7337/#pair=…)</string>
-    <string name="pair_host_hint">Host or IP (e.g. 192.168.1.20:7337)</string>
-    <string name="pair_token_hint">Pairing token</string>
+    <string name="pair_scan">Scan the code</string>
+    <string name="scan_prompt">Point at the code in Plinth\'s settings</string>
+    <string name="pair_url_hint">Or paste the link here</string>
     <string name="pair_connect">Connect</string>
     <string name="pair_retry">Try again</string>
-    <string name="pair_forget">Add another computer</string>
-    <string name="pair_or_manual">Or enter host and token manually</string>
-    <string name="pair_error_invalid">That is not a valid Plinth pairing link or host/token.</string>
+    <string name="pair_add">Add another computer</string>
+    <string name="pair_error_invalid">That is not a Plinth pairing link.</string>
+    <string name="pair_error_key">That code is no longer valid. Scan the one Plinth shows now.</string>
     <string name="pair_error_refused">Your computer no longer knows this phone. Pair it again.</string>
     <string name="pair_error_unreachable">Your computer does not answer. Check that Plinth is open there and that both devices are on the same network, or that Tailscale is on when you are away.</string>
-    <string name="download_started">Downloading %1$s…</string>
+    <string name="forget">Forget</string>
+    <string name="forget_title">Forget my computers</string>
+    <string name="forget_text">This phone will have to be paired again. Nothing on your computers changes.</string>
+    <string name="download_started">Saving %1$s to Downloads</string>
+    <string name="download_failed">That file could not be saved.</string>
+    <string name="no_browser">There is no browser on this phone to open that link.</string>
+    <string name="site_close">Close</string>
+    <string name="site_busy">Bringing it to Plinth</string>
+    <string name="site_problem">That did not work</string>
+    <string name="site_failed">The file did not reach your computer. %1$s</string>
+    <string name="site_other_button">Plinth can\'t catch this download. Try the site\'s button for opening the model in a slicer.</string>
 </resources>

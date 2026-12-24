@@ -1,10 +1,10 @@
 import { api, attempt, go, toast, use } from "./store";
 import type { Page } from "./types";
 
-type Native = { __PLINTH__?: { shell?: "desktop" | "ios" }; webkit?: { messageHandlers?: { plinth?: { postMessage(m: unknown): void } } }; PlinthAndroid?: { add?(): void; lost?(): void } };
+type Native = { __PLINTH__?: { shell?: "desktop" | "ios" }; webkit?: { messageHandlers?: { plinth?: { postMessage(m: unknown): void } } }; PlinthAndroid?: { add?(): void; lost?(): void; browse?(url: string): void } };
 const native = window as Native;
 /** Whether a model site can open inside Plinth, where the site's own buttons are caught. */
-export const shell = native.__PLINTH__?.shell === "desktop" || native.__PLINTH__?.shell === "ios" ? native.__PLINTH__.shell : undefined;
+export const shell = native.PlinthAndroid?.browse ? "android" : native.__PLINTH__?.shell === "desktop" || native.__PLINTH__?.shell === "ios" ? native.__PLINTH__.shell : undefined;
 export const phone = shell === "ios" || !!native.PlinthAndroid;
 
 /** Tells the phone app to pair one more computer, or that this one is gone and another may be on. */
@@ -43,9 +43,22 @@ export function landed(ids: string[]) {
 /** Opens a model site where Plinth can catch its download and "open in slicer" buttons. */
 export function openSite(url: string) {
   if (shell === "ios") native.webkit?.messageHandlers?.plinth?.postMessage({ browse: url });
+  else if (shell === "android") native.PlinthAndroid?.browse?.(url);
   else if (shell === "desktop") void attempt(() => api("/browse", "POST", { url }));
   else open(url, "_blank", "noreferrer");
 }
 
-// The iPhone app calls this when a button was caught in its browser.
-Object.assign(window, { plinthCaught: (url: string, page: string) => void follow(url, page), plinthLanded: landed });
+/** The Back button of Android: closes what is open, then returns to the start. False when there is nothing left. */
+function back() {
+  if (document.querySelector("[role=dialog], [role=menu], [role=listbox]")) {
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    return true;
+  }
+  const { view } = use.getState();
+  if (view.name === "studio" && !view.design) return false;
+  go({ name: "studio" });
+  return true;
+}
+
+// The phone apps call these, for example when a button was caught in their browser.
+Object.assign(window, { plinthCaught: (url: string, page?: string) => void follow(url, page), plinthLanded: landed, plinthBack: back });
