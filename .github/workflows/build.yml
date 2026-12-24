@@ -134,7 +134,7 @@ jobs:
     strategy:
       fail-fast: false
       # One Mac with an Apple chip and one with an Intel chip.
-      matrix: { os: [macos-15, macos-15-intel] }
+      matrix: { os: [macos-26, macos-15-intel] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions: { actions: read, contents: read }
