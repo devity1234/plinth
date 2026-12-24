@@ -257,6 +257,8 @@ export class Scene {
   async load(url: string | null) {
     const turn = ++this.loading;
     this.aim = null;
+    // Paint that arrives from here on is for the new model, not for the one still on screen.
+    this.painter = null;
     if (!url) {
       this.clear();
       return;

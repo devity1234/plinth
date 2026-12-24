@@ -534,6 +534,9 @@ impl Job {
         let stats = v.stats.clone().context("This model has not been measured yet")?;
         slicer::fit_options(&*slicer::load(&self.app)?, &mut v.options);
         let paint = (!v.paint.is_empty()).then(|| crate::paint::load(&self.dir())).flatten();
+        if paint.is_none() && !v.paint.is_empty() {
+            self.edit(|v| v.paint.clear());
+        }
         let (slice, list) = slicer::slice(&self.app, &self.dir(), &v.options, &stats, paint.as_ref()).await?;
         if checks::failed(&list) {
             self.stage("slice", StageState::Failed, "The printer file is not safe to print", list);
