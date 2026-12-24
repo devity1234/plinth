@@ -21,6 +21,10 @@ dnf install -y -q xorg-x11-server-Xvfb dbus-daemon ImageMagick xdotool procps-ng
 install -m755 standin-codex test.py -t /srv/plinth
 # Stands in for the web browser and writes down which pages were opened.
 printf '#!/bin/sh\necho "$1" >> /tmp/opened\n' > /srv/plinth/browser && chmod 755 /srv/plinth/browser
-sudo -iu tester env OUT="$PWD/out" BROWSER=/srv/plinth/browser DISPLAY=:9 bash -c '
-  Xvfb :9 -screen 0 1360x860x24 >/dev/null 2>&1 & sleep 1
-  timeout 900 dbus-run-session -- python3 -u /srv/plinth/test.py'
+# A file, because sudo joins the lines of a command given to it.
+cat > /srv/plinth/session.sh <<'END'
+Xvfb :9 -screen 0 1360x860x24 >/dev/null 2>&1 &
+sleep 1
+timeout 900 dbus-run-session -- python3 -u /srv/plinth/test.py
+END
+sudo -iu tester env OUT="$PWD/out" BROWSER=/srv/plinth/browser DISPLAY=:9 bash /srv/plinth/session.sh

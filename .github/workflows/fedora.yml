@@ -1,14 +1,17 @@
 name: Fedora
 on:
   workflow_dispatch:
+    inputs:
+      run: { description: "Test the app built by this earlier run instead of building again", required: false }
   push:
     branches: [main]
     paths-ignore: ["docs/**", "README.md", "ios/**"]
-concurrency: { group: fedora, cancel-in-progress: true }
+concurrency: { group: "fedora-${{ github.ref }}", cancel-in-progress: true }
 
 jobs:
   # Built on the oldest Fedora still around, so it also runs on every newer one.
   build:
+    if: ${{ !inputs.run }}
     runs-on: ubuntu-latest
     container: fedora:43
     steps:
@@ -28,6 +31,8 @@ jobs:
 
   test:
     needs: build
+    if: ${{ !cancelled() && (inputs.run || needs.build.result == 'success') }}
+    permissions: { actions: read, contents: read }
     strategy:
       fail-fast: false
       matrix: { fedora: [43, 44, 45] }
@@ -37,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: plinth-fedora, path: fedora/out }
+        with: { name: plinth-fedora, path: fedora/out, run-id: "${{ inputs.run || github.run_id }}", github-token: "${{ github.token }}" }
       - run: bash fedora/test.sh
       - if: always()
         uses: actions/upload-artifact@v4
