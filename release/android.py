@@ -18,7 +18,7 @@ def tap(id):
     n = next(n for n in seen() if n.get("resource-id", "").endswith("/" + id)); a = [int(x) for x in re.findall(r"\d+", n.get("bounds"))]
     shell(f"input tap {(a[0] + a[2]) // 2} {(a[1] + a[3]) // 2}")
 def alive(): return shell("pidof studio.plinth").strip()
-def page(): return until(lambda: any(w in words() for w in ("New design", "Describe something", "What should")), 60, 1)
+def page(): return until(lambda: any(w in words() for w in ("New design", "Describe something", "What are we printing")), 60, 1)
 
 paired = "opens" not in sys.argv
 sdk = shell("getprop ro.build.version.sdk").strip(); print("Android", shell("getprop ro.build.version.release").strip(), "SDK", sdk)

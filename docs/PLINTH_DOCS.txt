@@ -767,3 +767,24 @@
 [NOTES]         The model stays on screen until every line is ready.
                 A new kind of surface in the 3D view belongs in primer too, or it causes a short freeze the first time it shows.
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Release for every system
+[FILE]          .github/workflows/build.yml, .github/workflows/fedora.yml, release/desktop.py, release/android.py, release/iphone.py, release/lib.py, release/collect.sh, release/notes.md
+[TYPE]          Shared Module
+[PURPOSE]       Builds every app, installs and opens each one on its own system, and publishes only when all of that worked.
+[DEPENDENCIES]  GitHub Actions, Tauri, Gradle, Xcode, an Android emulator, an iPhone simulator
+[BRIDGES]       N/A
+[DATA KEYS]     ANDROID_KEYSTORE : GitHub secret : none : the key every Android version is signed with, as base64 of a .p12 file
+                ANDROID_KEYSTORE_PASSWORD : GitHub secret : none : its password
+[PUBLIC API]    desktop.py opens|full [keep] -- command : opens an installed Plinth. "full" also installs the programs, slices a model and prints it on the virtual printer
+                android.py [opens] : installs the apk on the emulator, pairs it with the Plinth on the same computer, turns it, closes it and opens it again
+                iphone.py Plinth.app : the same in the iPhone simulator
+                collect.sh folder tag owner/repo : gives the files names that stay the same in every version, and writes the checksums
+[NOTES]         To publish: set the version in src-tauri/tauri.conf.json, Cargo.toml and MARKETING_VERSION in the iPhone project, update release/notes.md, push, then push the tag v and the version.
+                Android takes its version from tauri.conf.json.
+                Run the workflow by hand to build and try everything without publishing. With the number of an earlier run it only repeats the tries.
+                Android only installs an update signed with the same key. The key is not in the project. Losing it means everyone has to remove the app first.
+                The Mac app carries its own signature without an Apple account, so macOS asks once. The iPhone app has no signature and has to be sideloaded.
+                PLINTH_PAIR pairs the iPhone app without a camera. It only exists in the simulator.
+──────────────────────────────────────────

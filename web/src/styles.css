@@ -122,3 +122,6 @@ input[type="range"]::-moz-range-thumb { width: 13px; height: 13px; border-radius
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* White plastic on a white page, or black on a dark one, still needs an edge. */
+.bg-filament { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 22%, transparent); }
