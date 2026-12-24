@@ -1,7 +1,7 @@
 import { BoxesIcon, CompassIcon, LayersIcon, PlusIcon, PrinterIcon, SlidersHorizontalIcon, type LucideIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { attempt, busy, focusComposer, go, newest, pair, pictured, takeFiles, use, wants, type View } from "./lib/store";
+import { attempt, busy, focusComposer, go, newest, pair, pictured, takeFiles, parts, use, wants, type View } from "./lib/store";
 import { cn } from "./lib/utils";
 import { Find } from "./Find";
 import { Library } from "./Library";
@@ -99,7 +99,7 @@ function Side({ view }: { view: View }) {
 }
 
 function NowPrinting() {
-  const { printers, live, queue, designs } = use();
+  const { printers, live, queue, designs } = parts("printers", "live", "queue", "designs");
   return (
     <div className="shrink-0 divide-y border-t">
       {printers.map((p) => {

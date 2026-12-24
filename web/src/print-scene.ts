@@ -51,6 +51,8 @@ export class Print {
   private material: THREE.MeshStandardMaterial;
   private bead: THREE.CylinderGeometry;
   private layerOf: Uint32Array;
+  private height: Float32Array;
+  private thick: Float32Array;
 
   constructor(readonly path: Toolpath, colour: string, tools: string[] | null) {
     // Four sides with rounded shading look like a round line at this size and cost a third of it.
@@ -60,6 +62,8 @@ export class Print {
 
     this.layerOf = new Uint32Array(path.lines);
     for (let l = 0; l < path.layers; l++) this.layerOf.fill(l, path.end(l - 1), path.end(l));
+    this.height = Float32Array.from({ length: path.layers }, (_, l) => path.z(l));
+    this.thick = Float32Array.from({ length: path.layers }, (_, l) => path.thick(l));
     let n = 0;
     for (let i = 0; i < path.lines; i++) if (path.extra[i * 3] !== INSIDE) n++;
     this.outerAt = new Uint32Array(n);
@@ -94,20 +98,24 @@ export class Print {
   }
   private paint?: THREE.Color[];
 
-  private m = new THREE.Matrix4();
+  /** Writes straight into the list the graphics card reads: a print has hundreds of thousands of these. */
   private place(mesh: THREE.InstancedMesh, k: number, i: number) {
-    const { xy, extra } = this.path;
+    const { xy, extra } = this.path, m = mesh.instanceMatrix.array, o = k * 16;
     const x = xy[i * 4] / 50, y = xy[i * 4 + 1] / 50;
     const dx = xy[i * 4 + 2] / 50 - x, dy = xy[i * 4 + 3] / 50 - y;
-    const len = Math.hypot(dx, dy) || 1e-3, w = extra[i * 3 + 1] / 100;
-    const l = this.layerOf[i], h = this.path.thick(l);
-    const ux = dx / len, uy = dy / len, long = len + w * 0.7;
-    // prettier-ignore
-    this.m.set(ux * long, -uy * w * 1.15, 0, x - ux * w * 0.35,
-               uy * long,  ux * w * 1.15, 0, y - uy * w * 0.35,
-               0,          0,             h * 1.25, this.path.z(l) - h / 2,
-               0, 0, 0, 1);
-    mesh.setMatrixAt(k, this.m);
+    const len = Math.sqrt(dx * dx + dy * dy) || 1e-3, w = extra[i * 3 + 1] / 100;
+    const l = this.layerOf[i], h = this.thick[l];
+    const ux = dx / len, uy = dy / len, long = len + w * 0.7, wide = w * 1.15;
+    // Column by column; the entries left out are always 0.
+    m[o] = ux * long;
+    m[o + 1] = uy * long;
+    m[o + 4] = -uy * wide;
+    m[o + 5] = ux * wide;
+    m[o + 10] = h * 1.25;
+    m[o + 12] = x - ux * w * 0.35;
+    m[o + 13] = y - uy * w * 0.35;
+    m[o + 14] = this.height[l] - h / 2;
+    m[o + 15] = 1;
   }
 
   setColour(hex: string) {
@@ -152,8 +160,13 @@ export class Print {
       at.push(i);
     }
     this.innerAt = Uint32Array.from(at);
-    this.inner.instanceMatrix.needsUpdate = true;
-    if (this.inner.instanceColor) this.inner.instanceColor.needsUpdate = true;
+    // Only what this layer uses is sent, not the room kept for the fullest one.
+    for (const a of [this.inner.instanceMatrix, this.inner.instanceColor]) {
+      if (!a) continue;
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, at.length * a.itemSize);
+      a.needsUpdate = true;
+    }
   }
 
   dispose() {

@@ -1,6 +1,6 @@
 import QRCode from "qrcode";
 import { useEffect, useState, type ReactNode } from "react";
-import { api, applyTheme, attempt, install, loadProviders, toast, use, type Theme } from "./lib/store";
+import { api, applyTheme, attempt, install, loadProviders, parts, toast, type Theme } from "./lib/store";
 import type { Settings as All } from "./lib/types";
 import { ConnectButton, ConnectStatus } from "./Connect";
 import { ModelPicker, ProviderIcon } from "./ModelPicker";
@@ -11,7 +11,7 @@ import { Page } from "./ui/Page";
 const save = (change: Partial<All>) => attempt(() => api("/settings", "PATCH", change));
 
 export function Settings() {
-  const { settings: s, theme, providers, tools, installing } = use();
+  const { settings: s, theme, providers, tools, installing } = parts("settings", "theme", "providers", "tools", "installing");
   const [machines, setMachines] = useState<string[]>([]);
   const slicer = tools.find((t) => t.id === "slicer")?.path;
   useEffect(() => void (slicer && api<string[]>("/machines").then(setMachines).catch(() => {})), [slicer]);

@@ -85,7 +85,7 @@ fn fail(why: &str) -> ! {
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
-    let running = match tauri::async_runtime::block_on(plinth_engine::start(plinth_engine::data_dir(), plinth_engine::PORT)) {
+    let running = match tauri::async_runtime::block_on(plinth_engine::start(plinth_engine::data_dir(), plinth_engine::port())) {
         Ok(r) => r,
         Err(e) => fail(&format!("{e:#}")),
     };

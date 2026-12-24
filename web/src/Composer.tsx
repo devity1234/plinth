@@ -1,6 +1,6 @@
 import { ArrowUpIcon, BoxIcon, PaperclipIcon, PrinterIcon, SquareIcon, XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, attempt, focusComposer, go, setPick, takeFiles, use } from "./lib/store";
+import { api, attempt, focusComposer, go, setPick, takeFiles, parts, use } from "./lib/store";
 import { follow, linkIn } from "./lib/links";
 import type { Design, Engine, Version } from "./lib/types";
 import { cn } from "./lib/utils";
@@ -16,7 +16,7 @@ const ENGINES: Record<"auto" | "cad" | "blender", [string, string]> = {
 };
 
 export function Composer({ design, version }: { design?: Design; version?: Version }) {
-  const { draft, images, remix, pick, printers, fetching } = use();
+  const { draft, images, remix, pick, printers, fetching } = parts("draft", "images", "remix", "pick", "printers", "fetching");
   const [engine, setEngine] = useState<"auto" | "cad" | "blender">("auto");
   // Where it goes once the user approves it. Nothing prints before that.
   const [printOn, setPrintOn] = useState<string | null | undefined>(undefined);

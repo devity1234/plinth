@@ -26,6 +26,11 @@ pub use tokio::sync::broadcast::error as events;
 
 pub const PORT: u16 = 7337;
 
+/// Where the engine listens. PLINTH_PORT lets a second copy run next to the first, for testing.
+pub fn port() -> u16 {
+    std::env::var("PLINTH_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT)
+}
+
 pub struct Running {
     pub url: String,
     pub token: String,

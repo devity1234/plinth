@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import type { Choices, Connecting, Design, Job, Live, Page, Pick, Printer, Provider, Settings, Tool, Version } from "./types";
 
 // ---- connection: where the engine is and the key to it
@@ -131,6 +132,8 @@ export const use = create<State>(() => ({
   page: null,
   fetching: false,
 }));
+/** Several parts of the state at once; a screen that asks for these is not redrawn when anything else changes. */
+export const parts = <K extends keyof State>(...keys: K[]) => use(useShallow((s) => Object.fromEntries(keys.map((k) => [k, s[k]])) as { [P in K]: State[P] }));
 
 export const go = (view: View) => use.setState({ view, remix: false });
 /** Opens a version with the composer set to start a new design from it. */

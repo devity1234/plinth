@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { STLLoader } from "three/addons/loaders/STLLoader.js";
-import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
+import type { Ready } from "./model-worker";
 import { Print, Toolpath } from "./print-scene";
 
 const css = (name: string) => new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue(name).trim());
@@ -10,6 +9,23 @@ const css = (name: string) => new THREE.Color(getComputedStyle(document.document
 export type Moment = { live: true; progress: number; layer: number | null } | { live: false; at: number; playing: boolean };
 /** Seconds the preview takes from the first line to the last. */
 const PLAY = 24;
+
+/** The model, ready to draw. The page is never blocked while a detailed one is read. */
+function read(url: string) {
+  const w = new Worker(new URL("./model-worker.ts", import.meta.url), { type: "module" });
+  return new Promise<THREE.BufferGeometry>((ok, no) => {
+    w.onerror = () => no(new Error("the model reader did not start"));
+    w.onmessage = ({ data }: MessageEvent<Ready>) => {
+      if ("error" in data) return no(new Error(data.error));
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(data.position, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(data.normal, 3));
+      ok(g);
+    };
+    // A worker reads addresses from its own file, so it needs the full one.
+    w.postMessage(new URL(url, location.href).href);
+  }).finally(() => w.terminate());
+}
 
 /** The build plate with the model on it. Draws only when something changes, so an open window costs nothing. */
 export class Scene {
@@ -25,7 +41,13 @@ export class Scene {
   private ghost = new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.16, depthWrite: false, clippingPlanes: [this.above] });
   private model = new THREE.Group();
   private box = new THREE.Box3(new THREE.Vector3(-45, -45, 0), new THREE.Vector3(45, 45, 60));
+  /** The one frame that is waiting to be drawn, 0 when at rest, -1 once closed. */
   private frame = 0;
+  private shadow = { of: "", at: 0 };
+  /** Pixels drawn per screen pixel: `full` at rest, and less in motion where the graphics card can't keep up. */
+  private full = Math.min(devicePixelRatio, 2);
+  private sharp = this.full;
+  private pace = { frames: 0, sum: 0, whole: 0, fixed: false };
   private until = 0;
   private built = 0;
   private goal = 1;
@@ -40,6 +62,8 @@ export class Scene {
   onPlay?: (f: number, layer: number, layers: number) => void;
   private flight: { from: THREE.Spherical; to: THREE.Spherical; at: number } | null = null;
   private loading = 0;
+  /** Counts the models put on or taken off the plate. */
+  private loaded = 0;
   /** Set when the user picks an angle, so a model that finishes loading later doesn't turn it back. */
   private aim: [number, number] | null = null;
   private lift = 0;
@@ -47,11 +71,13 @@ export class Scene {
   private resize: ResizeObserver;
 
   constructor(private host: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(this.full);
     this.renderer.localClippingEnabled = true;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // The light never moves, so the shadow is only drawn again when the model does.
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.domElement.className = "block size-full touch-none outline-none";
     host.append(this.renderer.domElement);
 
@@ -155,6 +181,7 @@ export class Scene {
     const path = new Toolpath(await r.arrayBuffer());
     if (turn !== this.loadingPrint) return;
     this.print = new Print(path, this.colour, this.tools);
+    this.loaded++;
     this.scene.add(this.print.group);
     if (!this.model.children.length) this.measure(path);
     this.setMoment(this.moment);
@@ -205,19 +232,15 @@ export class Scene {
       this.clear();
       return;
     }
-    let g: THREE.BufferGeometry = await new STLLoader().loadAsync(url);
-    if (turn !== this.loading) return;
-    g.deleteAttribute("normal");
-    g = toCreasedNormals(g, 0.6);
-    g.computeBoundingBox();
-    const b = g.boundingBox!;
-    g.translate(-(b.min.x + b.max.x) / 2, -(b.min.y + b.max.y) / 2, -b.min.z);
+    const g = await read(url);
+    if (turn !== this.loading) return g.dispose();
     g.computeBoundingBox();
     this.clear();
     this.box.copy(g.boundingBox!);
     const solid = new THREE.Mesh(g, this.solid);
     solid.castShadow = solid.receiveShadow = true;
     this.model.add(solid, new THREE.Mesh(g, this.ghost));
+    this.loaded++;
     this.light();
     // A new model grows from the plate, the way it will be printed.
     this.built = this.calm ? this.goal : 0;
@@ -236,6 +259,7 @@ export class Scene {
       m.geometry.dispose();
       this.model.remove(m);
     }
+    this.loaded++;
     this.wake();
   }
   private radius = () => Math.max(this.box.getSize(new THREE.Vector3()).length() / 2, 12);
@@ -268,8 +292,10 @@ export class Scene {
     this.until = Math.max(this.until, performance.now() + ms);
     this.frame ||= requestAnimationFrame(this.draw);
   }
+  // `frame` stays set until the end. Moving the camera wakes the scene from in here, and if that asked for a frame
+  // of its own, every frame would ask for two and the graphics card would drown in them.
   private draw = (now: number) => {
-    this.frame = 0;
+    this.keepUp(now);
     if (this.flight) {
       const x = Math.min(1, (now - this.flight.at) / 700);
       const k = 1 - (1 - x) ** 4;
@@ -289,10 +315,51 @@ export class Scene {
     this.ghost.visible = watching ? this.f < 1 : this.goal < 1;
     this.solid.visible = !watching;
     if (this.print) this.print.group.visible = watching;
+    const late = this.shade(now, watching);
     this.renderer.render(this.scene, this.camera);
     const moving = watching && (this.moment!.live ? this.told.rate > 0 && now - this.told.at < 6000 : this.moment!.playing && this.f < 1);
-    if (now < this.until || this.flight || this.built !== this.goal || moving) this.frame = requestAnimationFrame(this.draw);
+    const more = now < this.until || !!this.flight || this.built !== this.goal || moving || late;
+    if (this.frame === -1) return;
+    this.frame = more ? requestAnimationFrame(this.draw) : 0;
+    if (more) return;
+    // The time spent at rest says nothing about speed, and at rest it is always drawn in full.
+    this.before = 0;
+    if (this.renderer.getPixelRatio() === this.full) return;
+    this.renderer.setPixelRatio(this.full);
+    this.renderer.render(this.scene, this.camera);
   };
+
+  /** Smooth beats sharp while something moves: when frames keep coming late, fewer pixels are drawn until it stops. */
+  private keepUp(now: number) {
+    const p = this.pace;
+    if (!this.before) p.frames = p.sum = 0;
+    else {
+      p.frames++;
+      // One hiccup counts for little; it takes a run of late frames.
+      p.sum += Math.min(now - this.before, 100);
+    }
+    if (p.frames === 20) {
+      const took = p.sum / 20, first = this.full * 0.75;
+      p.frames = p.sum = 0;
+      if (took > 24 && !p.fixed) {
+        // If the first step down changed nothing, pixels are not what it waits for (a phone saving power, say).
+        p.fixed = this.sharp === first && took > p.whole * 0.9;
+        if (this.sharp === this.full) p.whole = took;
+        this.sharp = p.fixed ? this.full : Math.max(this.full * 0.5, this.sharp * 0.75);
+      }
+    }
+    if (this.renderer.getPixelRatio() !== this.sharp) this.renderer.setPixelRatio(this.sharp);
+  }
+
+  /** Draws the shadow again if what casts it changed, at most 12 times a second. Returns whether one is still due. */
+  private shade(now: number, watching: boolean) {
+    const of = `${this.loaded} ${watching ? `${this.loadingPrint} ${this.f}` : this.built}`;
+    if (of === this.shadow.of) return false;
+    if (now - this.shadow.at < 80) return true;
+    this.shadow = { of, at: now };
+    this.renderer.shadowMap.needsUpdate = true;
+    return false;
+  }
 
   private advance(now: number) {
     const m = this.moment!, step = Math.min(100, now - this.before);

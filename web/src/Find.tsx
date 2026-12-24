@@ -1,7 +1,7 @@
 import { ArrowUpRightIcon, LinkIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { follow, linkIn, openSite, shell } from "./lib/links";
-import { toast, use } from "./lib/store";
+import { toast, parts, use } from "./lib/store";
 import { duration, num } from "./lib/utils";
 import { Button, IconButton } from "./ui/kit";
 import { Page } from "./ui/Page";
@@ -14,7 +14,7 @@ const SITES = [
 
 export function Find() {
   const [text, setText] = useState("");
-  const { page, fetching } = use();
+  const { page, fetching } = parts("page", "fetching");
   const go = () => {
     const link = linkIn(text);
     if (!link) return toast("Paste the whole link, like https://makerworld.com/en/models/…", true);
