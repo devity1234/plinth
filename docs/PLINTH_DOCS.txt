@@ -788,3 +788,76 @@
                 The Mac app carries its own signature without an Apple account, so macOS asks once. The iPhone app has no signature and has to be sideloaded.
                 PLINTH_PAIR pairs the iPhone app without a camera. It only exists in the simulator.
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        One yes for one print, changes in 0.4.0
+[FILE]          crates/engine/src/queue.rs (claim, failed, cancel), crates/engine/src/server.rs (approve, plate_clear, idle), crates/engine/src/pipeline.rs (Job::end)
+[TYPE]          Server System
+[PURPOSE]       Makes sure that no print ever starts on a yes that was meant for something else.
+[DEPENDENCIES]  N/A
+[BRIDGES]       POST /printers/{printer}/clear | client->server | { clear }, refused while the printer is printing, has a problem or does not answer
+                POST /queue/{job}/cancel | client->server | also works when the printer is gone
+[DATA KEYS]     Printer.plateClear : boolean : false : the person said the plate is empty. Taken away by the start, by a failure, by a cancel, by an error and by a restart
+                Version.approved : boolean : false : the person said yes to this model. Taken away when slicing fails or is stopped, when the paint changes, and when it goes to another kind of printer
+[PUBLIC API]    claim(saved, printer, job, file) -> boolean : the last look before a start. Takes the yes, or puts the job back in the queue when it was taken back
+                failed(saved, printer, job, why) : ends a job and takes the yes with it
+[NOTES]         An upload can take minutes. The printer, the job and the yes are all looked at again after it.
+                Stopping a job whose printer does not answer only ends it in Plinth. The list says that the printer may still be printing.
+                A version that is printing or waiting can't be sliced again, because that would replace the file.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Android app
+[FILE]          android/app/src/main/java/studio/plinth/ (Computers.kt, MainActivity.kt, SiteActivity.kt), web/src/lib/links.ts, web/src/lib/store.ts
+[TYPE]          Client System
+[PURPOSE]       Plinth on Android phones and tablets. The computer at home does the work, the app is the window to it.
+[DEPENDENCIES]  Android WebView, zxing-android-embedded for scanning, kotlinx coroutines
+[BRIDGES]       PlinthAndroid.add() | page->app | none | pair one more computer
+                PlinthAndroid.lost() | page->app | none | the computer went away, look for another one
+                PlinthAndroid.browse(url) | page->app | address | open a model site inside the app
+                PlinthAndroid.theme(dark) | page->app | boolean | colours of the bars around the page
+                window.plinthBack() | app->page | returns boolean | closes what is open or goes to the start. False when there is nothing left to close
+[DATA KEYS]     computers : list of { addresses, token } : empty : the paired computers, kept in the private storage of the app
+[PUBLIC API]    Computers.kt : reads pairing links, asks every address of every computer at the same time and takes the first that knows its key
+                MainActivity.kt : the page itself, scanning, file picker, downloads, shared links, back button
+                SiteActivity.kt : a model site with extension/catch.js in it. Sends what it catches to POST /api/import
+[NOTES]         The version number comes from src-tauri/tauri.conf.json.
+                Only the page of the paired computer gets the key and may call the app.
+                Android closes the page when memory runs short. The app makes a new one.
+                Works from Android 8. The built-in browser of an old phone may first need its update from the Play Store.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        iPhone and iPad app, changes in 0.4.0
+[FILE]          ios/Plinth/ (Computer.swift, PlinthApp.swift, HomeView.swift, PairView.swift, SiteBrowser.swift)
+[TYPE]          Client System
+[PURPOSE]       Finds the computer again by itself, scans the code reliably and brings large files over.
+[DEPENDENCIES]  SwiftUI, WebKit, VisionKit
+[BRIDGES]       plinth { theme } | page->app | system, light or dark | colour of the status bar
+                plinth { lost } | page->app | true | the computer went away or no longer knows this phone
+[DATA KEYS]     studio.plinth / computer : keychain : none : the paired computers. Never leaves the phone
+[PUBLIC API]    Computer.find(first, leave) : looks for a computer. Asking again starts over. With leave the page closes when none answers
+                Computer.answers : goes up every time a computer answers, so a page that did not load is asked for again
+                SiteModel.form(file, page, edge) -> file : the upload as a file, so a large model does not have to fit in memory
+[NOTES]         Every answer of the computer brings its newest addresses, so a new Wi-Fi does not need a new scan.
+                The first tries fail while iOS asks about the local network, so it keeps trying for a while.
+                The key goes to addresses that were paired before. On a strange network another device can have the same address, so only use Plinth on networks you trust or over Tailscale.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Desktop, changes in 0.4.0
+[FILE]          crates/engine/src/lib.rs (start, stop), crates/engine/src/server.rs (settings), crates/engine/src/store.rs, crates/engine/src/tools.rs (too_old), src-tauri/src/main.rs
+[TYPE]          Server System and Desktop app
+[PURPOSE]       Small things that make it dependable on every system.
+[DEPENDENCIES]  N/A
+[BRIDGES]       PATCH /settings | client->server | slicerPath and blenderPath are only accepted from the computer itself
+[DATA KEYS]     N/A
+[PUBLIC API]    stop(app) : ends every AI and slicer that is still working, before Plinth quits
+                too_old(text) -> text or nothing : says it plainly when the Linux is too old for Snapmaker's slicer
+[NOTES]         Snapmaker's slicer needs Ubuntu 24.04, Debian 13, Fedora 40 or later. Plinth itself also opens on Ubuntu 22.04.
+                When another program has port 7337, Plinth takes a free one. With phones allowed it asks to close that program instead, because phones know the usual port.
+                A second Plinth on the same data never starts.
+                Closing the window with work in the queue keeps Plinth in the tray, and says so once. Without a tray it quits.
+                Other websites can't ask Plinth anything any more. Only its own page and the phone apps can.
+                Printers report every second. Windows only hear about it when something changed.
+──────────────────────────────────────────

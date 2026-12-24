@@ -269,7 +269,7 @@ pub async fn cancel(app: &App, id: &str) -> Result<()> {
         let fresh = job.started_at.is_some_and(|t| chrono::Utc::now() - t < chrono::Duration::seconds(20));
         let running = matches!(live.state.as_str(), "printing" | "paused");
         // Never stops a print that somebody else started after this one.
-        if (running && (live.file == job.file || live.file.is_empty())) || (fresh && !running) {
+        if (running && (live.file == job.file || live.file.is_empty())) || (fresh && !running && live.state != "offline") {
             printers::action(app, &p, "cancel").await?;
         } else if live.state == "offline" {
             // Otherwise a printer that never comes back would hold this job forever.

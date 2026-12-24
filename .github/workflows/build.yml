@@ -33,7 +33,8 @@ jobs:
   mac:
     if: ${{ !inputs.run }}
     uses: ./.github/workflows/desktop.yml
-    with: { os: macos-latest, args: "--target universal-apple-darwin --bundles dmg" }
+    # Intel Macs make both kinds of app just as well, and are rarely all in use.
+    with: { os: macos-15-intel, args: "--target universal-apple-darwin --bundles dmg" }
   linux:
     if: ${{ !inputs.run }}
     uses: ./.github/workflows/desktop.yml
@@ -42,7 +43,7 @@ jobs:
   # An unsigned app for sideloading (AltStore, SideStore, Sideloadly), and one for the simulator that the test opens.
   ios:
     if: ${{ !inputs.run }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Build for phones
@@ -134,7 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: plinth-macos-latest, path: built, run-id: "${{ env.FROM_RUN }}", github-token: "${{ github.token }}" }
+        with: { name: plinth-macos-15-intel, path: built, run-id: "${{ env.FROM_RUN }}", github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@v4
         with: { name: simulator, path: built, run-id: "${{ env.FROM_RUN }}", github-token: "${{ github.token }}" }
       - name: The Mac app

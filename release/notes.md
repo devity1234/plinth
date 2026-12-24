@@ -6,7 +6,7 @@ From an idea to a finished 3D print, for Snapmaker printers.
 | --- | --- |
 | **Windows** 10 or 11 | [Plinth-Windows-Setup.exe](@FILES@/Plinth-Windows-Setup.exe) |
 | **Mac** (Apple or Intel) | [Plinth-Mac.dmg](@FILES@/Plinth-Mac.dmg) |
-| **Ubuntu, Debian, Mint** | [Plinth-Linux-Ubuntu-Debian.deb](@FILES@/Plinth-Linux-Ubuntu-Debian.deb) |
+| **Ubuntu 24.04, Debian 13, Mint 22** or later | [Plinth-Linux-Ubuntu-Debian.deb](@FILES@/Plinth-Linux-Ubuntu-Debian.deb) |
 | **Fedora** 43 or newer | paste the line below, or [Plinth-Linux-Fedora.rpm](@FILES@/Plinth-Linux-Fedora.rpm) |
 | **Other Linux** | [Plinth-Linux.AppImage](@FILES@/Plinth-Linux.AppImage) |
 | **Android** 8 or newer | [Plinth-Android.apk](@FILES@/Plinth-Android.apk) |

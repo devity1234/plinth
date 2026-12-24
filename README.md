@@ -10,7 +10,7 @@ From an idea to a finished 3D print, for Snapmaker printers. Describe what you w
 | --- | --- |
 | **Windows** 10 or 11 | [Plinth-Windows-Setup.exe](https://github.com/devity1234/plinth/releases/latest/download/Plinth-Windows-Setup.exe) |
 | **Mac** (Apple or Intel) | [Plinth-Mac.dmg](https://github.com/devity1234/plinth/releases/latest/download/Plinth-Mac.dmg) |
-| **Ubuntu, Debian, Mint** | [Plinth-Linux-Ubuntu-Debian.deb](https://github.com/devity1234/plinth/releases/latest/download/Plinth-Linux-Ubuntu-Debian.deb) |
+| **Ubuntu 24.04, Debian 13, Mint 22** or later | [Plinth-Linux-Ubuntu-Debian.deb](https://github.com/devity1234/plinth/releases/latest/download/Plinth-Linux-Ubuntu-Debian.deb) |
 | **Fedora** 43 or newer | paste the line below |
 | **Other Linux** | [Plinth-Linux.AppImage](https://github.com/devity1234/plinth/releases/latest/download/Plinth-Linux.AppImage) |
 | **Android** 8 or newer | [Plinth-Android.apk](https://github.com/devity1234/plinth/releases/latest/download/Plinth-Android.apk) |
