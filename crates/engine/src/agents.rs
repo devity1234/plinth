@@ -94,7 +94,7 @@ async fn claude_models() -> Result<(Vec<Value>, String)> {
     })
     .await
     .context("Claude Code did not answer")??;
-    if answer["account"].as_object().is_none_or(|a| a.is_empty()) {
+    if !signed_in(&answer["account"]) {
         bail!("Not signed in yet. Press Connect.");
     }
     let models = answer["models"]
@@ -106,6 +106,11 @@ async fn claude_models() -> Result<(Vec<Value>, String)> {
         .map(|m| json!({ "id": m["value"], "name": m["displayName"], "about": m["description"], "older": m["overflow"] == true, "efforts": m["supportedEffortLevels"].as_array().cloned().unwrap_or_default(), "defaultEffort": "medium" }))
         .collect();
     Ok((models, answer["account"]["subscriptionType"].as_str().unwrap_or("").to_string()))
+}
+
+/// Claude Code describes an account even when nobody is signed in; then it says the sign-in comes from "none".
+fn signed_in(account: &Value) -> bool {
+    account.as_object().is_some_and(|a| !a.is_empty()) && account["tokenSource"] != "none"
 }
 
 async fn codex_models() -> Result<(Vec<Value>, String)> {
@@ -295,4 +300,17 @@ async fn ask_antigravity(exe: &Path, room: &Path, pick: &Pick, system: &str, pro
     }
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     Ok(["result", "response", "text"].iter().find_map(|k| v[k].as_str()).map(Into::into).unwrap_or(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_from_nowhere_is_not_signed_in() {
+        assert!(!signed_in(&Value::Null));
+        assert!(!signed_in(&json!({})));
+        assert!(!signed_in(&json!({ "tokenSource": "none", "apiProvider": "firstParty" })));
+        assert!(signed_in(&json!({ "subscriptionType": "Claude Max", "apiProvider": "firstParty" })));
+    }
 }
