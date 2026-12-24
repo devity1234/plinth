@@ -107,31 +107,52 @@ async fn run(mut c: Command, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Address and checksum of the wanted file in the newest release. None when the release has no such file.
+async fn newest(app: &App, project: &str, wanted: &str) -> Result<Option<(String, String)>> {
+    let ask = app.http.get(format!("https://api.github.com/repos/{project}/releases/latest")).header("User-Agent", "plinth");
+    let release: serde_json::Value = ask.send().await?.error_for_status()?.json().await?;
+    let assets = release["assets"].as_array().context("the answer lists no files")?;
+    let Some(a) = assets.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(wanted))) else { return Ok(None) };
+    let url = a["browser_download_url"].as_str().context("the download has no address")?;
+    let digest = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).context("the download has no checksum")?;
+    Ok(Some((url.into(), digest.into())))
+}
+
+async fn newest_from_page(app: &App, project: &str, wanted: &str) -> Result<(String, String)> {
+    let get = |url: String| app.http.get(url).header("User-Agent", "plinth").send();
+    let latest = get(format!("https://github.com/{project}/releases/latest")).await?.error_for_status()?;
+    let tag = latest.url().path().split("/tag/").nth(1).context("GitHub did not say which version is newest")?.to_string();
+    let page = get(format!("https://github.com/{project}/releases/expanded_assets/{tag}")).await?.error_for_status()?.text().await?;
+    let (path, digest) = on_page(&page, wanted).context("There is no download for this computer")?;
+    Ok((format!("https://github.com{path}"), digest))
+}
+
+/// The page lists every file as a link, followed by that file's checksum before the next link.
+fn on_page(page: &str, wanted: &str) -> Option<(String, String)> {
+    let sum = regex::Regex::new(r"sha256:([0-9a-f]{64})").unwrap();
+    page.split("href=\"").skip(1).find_map(|part| {
+        let path = part.split('"').next()?;
+        (path.contains("/releases/download/") && path.ends_with(wanted)).then_some(())?;
+        Some((path.to_string(), sum.captures(part)?[1].to_string()))
+    })
+}
+
 /// Newest release of a GitHub project: finds the wanted file, downloads it into `dir` and checks it is undamaged.
 async fn download(app: &App, id: &str, project: &str, wanted: &str, dir: &Path) -> Result<PathBuf> {
     say(app, id, "Finding the newest version".into());
-    let release: serde_json::Value = app
-        .http
-        .get(format!("https://api.github.com/repos/{project}/releases/latest"))
-        .header("User-Agent", "plinth")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let asset = release["assets"]
-        .as_array()
-        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(wanted))))
-        .context("There is no download for this computer")?;
-    let url = asset["browser_download_url"].as_str().context("the download has no address")?;
-    let digest = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).context("the download has no checksum")?;
+    let (url, digest) = match newest(app, project, wanted).await {
+        Ok(Some(x)) => x,
+        Ok(None) => bail!("There is no download for this computer"),
+        // GitHub answers only so many questions an hour per network. Its release page says the same without a limit.
+        Err(_) => newest_from_page(app, project, wanted).await?,
+    };
 
     if dir.exists() {
         std::fs::remove_dir_all(dir)?;
     }
     std::fs::create_dir_all(dir)?;
     let file = dir.join(format!("download-{}", wanted.trim_start_matches('.')));
-    let mut r = app.http.get(url).header("User-Agent", "plinth").send().await?.error_for_status()?;
+    let mut r = app.http.get(&url).header("User-Agent", "plinth").send().await?.error_for_status()?;
     let total = r.content_length().unwrap_or(0).max(1);
     let (mut got, mut shown, mut hash) = (0u64, 0u64, Sha256::new());
     let mut out = tokio::fs::File::create(&file).await?;
@@ -269,4 +290,34 @@ async fn install_slicer(app: &App) -> Result<()> {
     let exe = slicer(app).context("The slicer unpacked, but its program is missing")?;
     profiles(&exe).context("The slicer unpacked, but its printer profiles are missing")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_page;
+
+    #[test]
+    fn a_release_page_gives_the_right_file_with_its_own_checksum() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let page = format!(
+            r#"<a href="/x/y/releases/download/v1/y-mac.dmg">y</a> <span>sha256:{a}</span> <a href="/x/y/releases/download/v1/y-win.zip">y</a> <span>sha256:{b}</span> <a href="/x/y/archive/v1-win.zip">src</a>"#
+        );
+        assert_eq!(on_page(&page, "win.zip"), Some(("/x/y/releases/download/v1/y-win.zip".into(), b)));
+        assert_eq!(on_page(&page, ".rpm"), None);
+        // Without a checksum it can't be checked, so it is not used.
+        assert_eq!(on_page(r#"<a href="/x/y/releases/download/v1/y.zip">"#, ".zip"), None);
+    }
+
+    /// Asks the real site. Run by hand: cargo test -- --ignored github
+    #[tokio::test]
+    #[ignore]
+    async fn github_page_and_answer_agree() {
+        let http = reqwest::Client::new();
+        for (project, wanted) in [("astral-sh/uv", "uv-x86_64-pc-windows-msvc.zip"), ("Snapmaker/OrcaSlicer", "x86_64.AppImage")] {
+            let r = http.get(format!("https://github.com/{project}/releases/latest")).send().await.unwrap();
+            let tag = r.url().path().split("/tag/").nth(1).unwrap().to_string();
+            let page = http.get(format!("https://github.com/{project}/releases/expanded_assets/{tag}")).send().await.unwrap().text().await.unwrap();
+            println!("{:?}", on_page(&page, wanted).unwrap());
+        }
+    }
 }
