@@ -36,4 +36,4 @@ These apps are not signed by Microsoft or Apple, so your system asks once.
 - **Goals.** Pick save plastic, save time, strong or a mix, and the AI designs and slices for it.
 - **Phones use any computer that is on.** Pair several, and the app finds one that answers.
 
-Every app here was installed and opened on its own system before it was published. `SHA256SUMS.txt` lists the checksums.
+Every app here was installed, opened and used on its own system before it was published, the phone apps on simulated phones. `SHA256SUMS.txt` lists the checksums.
