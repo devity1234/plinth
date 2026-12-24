@@ -14,8 +14,9 @@ def seen():
         time.sleep(1)
     return []
 def words(): return " | ".join(t for n in seen() for t in (n.get("text"), n.get("content-desc")) if t)
-def tap(id):
-    n = next(n for n in seen() if n.get("resource-id", "").endswith("/" + id)); a = [int(x) for x in re.findall(r"\d+", n.get("bounds"))]
+def tap(what):
+    """By the id of a button of the app, or the words on something in the page."""
+    n = next(n for n in seen() if n.get("resource-id", "").endswith("/" + what) or (n.get("text") or n.get("content-desc") or "").startswith(what)); a = [int(x) for x in re.findall(r"\d+", n.get("bounds"))]
     shell(f"input tap {(a[0] + a[2]) // 2} {(a[1] + a[3]) // 2}")
 def alive(): return shell("pidof studio.plinth").strip()
 def page(): return until(lambda: any(w in words() for w in ("New design", "Describe something", "What are we printing")), 60, 1)
@@ -28,15 +29,18 @@ shell("am start -W -n studio.plinth/.MainActivity"); time.sleep(5); shot("1-firs
 ok("opens and asks for a computer", alive() and until(lambda: "Connect to your computer" in words(), 30), "")
 if paired:
     # 10.0.2.2 is how an emulator calls the computer it runs on.
-    tap("pairUrlInput"); time.sleep(1); shell(f"input text 'http://10.0.2.2:7337/#pair={token()}'"); shell("input keyevent 66")
+    tap("pairUrlInput"); time.sleep(1); shell(f"input text 'http://10.0.2.2:7337/#pair={token()}'"); shell("input keyevent 66"); time.sleep(1)
     if not ok("pairs, and Plinth's page shows", page()): print("  on screen:", words()[:600])
     time.sleep(3); shot("2-paired"); print("  on screen:", words()[:400])
     shell("settings put system accelerometer_rotation 0"); shell("settings put system user_rotation 1"); time.sleep(4); shot("3-sideways")
     ok("survives being turned", alive() and page()); shell("settings put system user_rotation 0"); time.sleep(3)
     shell("input keyevent 3"); time.sleep(3); shell("am start -W -n studio.plinth/.MainActivity"); ok("comes back from the background", page())
     shell("am force-stop studio.plinth"); shell("am start -W -n studio.plinth/.MainActivity"); ok("remembers the computer after a restart", page()); shot("4-again")
-    shell("cmd uimode night yes"); time.sleep(4); shot("5-dark"); ok("follows dark mode without closing", alive())
-    shell("am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT https://makerworld.com/en/models/1 -n studio.plinth/.MainActivity"); time.sleep(5); shot("6-shared")
+    tap("Find"); time.sleep(3); shell("input keyevent 4"); ok("Back returns to the start", page())
+    tap("Find"); time.sleep(3); shot("5-find"); tap("Printables"); ok("a model site opens inside the app", until(lambda: "Close" in words(), 20)); time.sleep(8); shot("6-site")
+    tap("Close"); ok("and closes again", page())
+    shell("cmd uimode night yes"); time.sleep(4); shot("7-dark"); ok("follows dark mode without closing", alive())
+    shell("am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT https://makerworld.com/en/models/1 -n studio.plinth/.MainActivity"); time.sleep(5); shot("8-shared")
     ok("takes a shared link without closing", alive())
 crash = [l for l in adb("logcat", "-d", "-b", "crash").splitlines() if "studio.plinth" in l]
 ok("never crashed", not crash, "\n".join(crash[:20]))

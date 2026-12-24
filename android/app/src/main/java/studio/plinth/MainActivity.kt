@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -165,7 +166,8 @@ class MainActivity : AppCompatActivity() {
         }
         val input = pairing.findViewById<EditText>(R.id.pairUrlInput)
         pairing.findViewById<View>(R.id.connectButton).setOnClickListener { pair(input.text.toString()) }
-        input.setOnEditorActionListener { _, action, _ -> (action == EditorInfo.IME_ACTION_GO).also { if (it) pair(input.text.toString()) } }
+        // The Go key on the screen, or Enter on a real keyboard.
+        input.setOnEditorActionListener { _, action, key -> (action == EditorInfo.IME_ACTION_GO || key?.action == KeyEvent.ACTION_DOWN).also { if (it) pair(input.text.toString()) } }
         pairing.findViewById<View>(R.id.retryButton).setOnClickListener { find() }
         pairing.findViewById<View>(R.id.addButton).setOnClickListener { addComputer() }
         pairing.findViewById<View>(R.id.cancelButton).setOnClickListener { stopAdding() }
@@ -309,8 +311,6 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
-            // The page is already made for phones; a large system font would push its buttons off the screen.
-            textZoom = 100
         }
         page.addJavascriptInterface(FromPage(), "PlinthAndroid")
         page.webViewClient = object : WebViewClient() {

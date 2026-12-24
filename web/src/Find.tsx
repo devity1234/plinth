@@ -46,7 +46,7 @@ export function Find() {
       <p className="mt-4 max-w-xl text-muted-foreground">
         {shell
           ? "The site opens inside Plinth. Sign in there once, find something, then press the site's own print or download button. The model lands here, gets the same checks as everything else and waits for your approval."
-          : "The site opens in a new tab. Download the model there, then drop the file here. In the Plinth app for computers and iPhone, the site's own print button does this for you."}
+          : "The site opens in a new tab. Download the model there, then drop the file here. In the Plinth apps for computers and phones, the site's own print button does this for you."}
       </p>
     </Page>
   );
