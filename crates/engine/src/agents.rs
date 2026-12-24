@@ -26,7 +26,7 @@ pub fn cli(provider: &str) -> Option<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
     let common = |exe: &str| vec![home.join(".local/bin").join(exe), PathBuf::from("/opt/homebrew/bin").join(exe), PathBuf::from("/usr/local/bin").join(exe)];
     match provider {
-        "claude" => find(&["claude"], &[common("claude"), vec![home.join(".local/bin/claude.exe")]].concat()),
+        "claude" => find(&["claude"], &[common("claude"), vec![home.join(".claude/local/claude"), home.join(".local/bin/claude.exe")]].concat()),
         "codex" => find(&["codex"], &[common("codex"), vec![home.join("AppData/Local/Programs/OpenAI/Codex/bin/codex.exe"), home.join("AppData/Roaming/npm/codex.cmd")]].concat()),
         "antigravity" => find(&["agy"], &[common("agy"), vec![home.join("AppData/Local/agy/bin/agy.exe")]].concat()),
         _ => None,
@@ -39,6 +39,12 @@ pub fn start(exe: &Path) -> Command {
     // Leftovers from a surrounding Claude Code session change how a nested one behaves.
     for (k, _) in std::env::vars() {
         if k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_") {
+            c.env_remove(k);
+        }
+    }
+    // Inside a Linux AppImage, bundled Ubuntu libraries in LD_LIBRARY_PATH crash host binaries (curl, bash, claude, etc.).
+    if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
+        for k in ["LD_LIBRARY_PATH", "LD_PRELOAD", "APPIMAGE", "APPDIR", "OWD", "ARGV0", "GSETTINGS_SCHEMA_DIR", "GTK_PATH", "GIO_EXTRA_MODULES"] {
             c.env_remove(k);
         }
     }

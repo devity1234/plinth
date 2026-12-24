@@ -140,18 +140,36 @@ async fn work(app: &Shared, id: &str, w: &Way, codes: mpsc::Receiver<String>) ->
 }
 
 async fn install(w: &Way) -> Result<()> {
+    let mut script_file = None;
     let mut c = if cfg!(windows) {
         let mut c = agents::start("powershell".as_ref());
         c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &format!("$ProgressPreference='SilentlyContinue'; irm {} | iex", w.windows)]);
         c
     } else {
+        // Download the installer in Rust so we never depend on host curl or AppImage TLS libraries.
+        let body = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()?
+            .get(w.unix)
+            .send()
+            .await
+            .with_context(|| format!("Could not download the {} installer", w.name))?
+            .error_for_status()
+            .with_context(|| format!("The {} installer download failed", w.name))?
+            .text()
+            .await?;
+        let path = std::env::temp_dir().join(format!("plinth-install-{}.sh", std::process::id()));
+        tokio::fs::write(&path, body).await?;
+        script_file = Some(path.clone());
         let mut c = agents::start("bash".as_ref());
-        // Downloaded whole before it runs, so a dropped connection never runs half a script.
-        c.args(["-c", "set -e; s=$(curl -fsSL --retry 2 \"$0\"); bash -c \"$s\"", w.unix]);
+        c.arg(&path);
         c
     };
     c.env("CODEX_NON_INTERACTIVE", "1").stdin(Stdio::null());
     let out = c.output().await.with_context(|| format!("The {} installer could not start", w.name))?;
+    if let Some(path) = script_file {
+        let _ = tokio::fs::remove_file(path).await;
+    }
     if !out.status.success() {
         let all = [out.stderr, out.stdout].concat();
         bail!("{} could not be installed: {}", w.name, last_line(&String::from_utf8_lossy(&all)));
