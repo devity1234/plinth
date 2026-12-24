@@ -25,44 +25,19 @@ jobs:
       - uses: swatinem/rust-cache@v2
       - run: mkdir -p web/dist && cargo test -p plinth-engine --lib
 
-  desktop:
+  # One job each, so a slow queue for Macs does not hold up trying the others.
+  windows:
     if: ${{ !inputs.run }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, args: "--bundles nsis,msi" }
-          - { os: macos-latest, args: "--target universal-apple-darwin --bundles dmg" }
-          - { os: ubuntu-22.04, args: "--bundles appimage,rpm,deb" }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}" }
-      - uses: swatinem/rust-cache@v2
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
-      - run: npm ci
-        working-directory: web
-      - run: web/node_modules/.bin/tauri build ${{ matrix.args }}
-        shell: bash
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-          NO_STRIP: "true"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: plinth-${{ matrix.os }}
-          if-no-files-found: error
-          # 'Plinth*' leaves out the packaging tools that end up next to the AppImage.
-          path: |
-            target/**/release/bundle/**/Plinth*.exe
-            target/**/release/bundle/**/Plinth*.msi
-            target/**/release/bundle/**/Plinth*.dmg
-            target/**/release/bundle/**/Plinth*.deb
-            target/**/release/bundle/**/Plinth*.rpm
-            target/**/release/bundle/**/Plinth*.AppImage
+    uses: ./.github/workflows/desktop.yml
+    with: { os: windows-latest, args: "--bundles nsis,msi" }
+  mac:
+    if: ${{ !inputs.run }}
+    uses: ./.github/workflows/desktop.yml
+    with: { os: macos-latest, args: "--target universal-apple-darwin --bundles dmg" }
+  linux:
+    if: ${{ !inputs.run }}
+    uses: ./.github/workflows/desktop.yml
+    with: { os: ubuntu-22.04, args: "--bundles appimage,rpm,deb" }
 
   # An unsigned app for sideloading (AltStore, SideStore, Sideloadly), and one for the simulator that the test opens.
   ios:
@@ -120,8 +95,8 @@ jobs:
   # ------------------------------------------------ every app is installed and opened on its own system
 
   try-windows:
-    needs: desktop
-    if: ${{ !cancelled() && (inputs.run || needs.desktop.result == 'success') }}
+    needs: windows
+    if: ${{ !cancelled() && (inputs.run || needs.windows.result == 'success') }}
     runs-on: windows-latest
     timeout-minutes: 40
     permissions: { actions: read, contents: read }
@@ -148,8 +123,8 @@ jobs:
 
   # The phone apps pair with the desktop app of the same build, so both sides are tried together.
   try-mac-and-iphone:
-    needs: [desktop, ios]
-    if: ${{ !cancelled() && (inputs.run || (needs.desktop.result == 'success' && needs.ios.result == 'success')) }}
+    needs: [mac, ios]
+    if: ${{ !cancelled() && (inputs.run || (needs.mac.result == 'success' && needs.ios.result == 'success')) }}
     runs-on: macos-15
     timeout-minutes: 60
     permissions: { actions: read, contents: read }
@@ -175,8 +150,8 @@ jobs:
         with: { name: seen-on-mac-and-iphone, path: seen }
 
   try-ubuntu:
-    needs: desktop
-    if: ${{ !cancelled() && (inputs.run || needs.desktop.result == 'success') }}
+    needs: linux
+    if: ${{ !cancelled() && (inputs.run || needs.linux.result == 'success') }}
     strategy:
       fail-fast: false
       matrix: { os: [ubuntu-22.04, ubuntu-24.04] }
@@ -203,8 +178,8 @@ jobs:
         with: { name: "seen-on-${{ matrix.os }}", path: seen }
 
   try-android:
-    needs: [desktop, android]
-    if: ${{ !cancelled() && (inputs.run || (needs.desktop.result == 'success' && needs.android.result == 'success')) }}
+    needs: [linux, android]
+    if: ${{ !cancelled() && (inputs.run || (needs.linux.result == 'success' && needs.android.result == 'success')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -241,14 +216,14 @@ jobs:
         with: { name: "seen-on-android-${{ matrix.api }}", path: seen }
 
   try-fedora:
-    needs: desktop
-    if: ${{ !cancelled() && (inputs.run || needs.desktop.result == 'success') }}
+    needs: linux
+    if: ${{ !cancelled() && (inputs.run || needs.linux.result == 'success') }}
     uses: ./.github/workflows/fedora.yml
     permissions: { actions: read, contents: read }
     with: { run: "${{ inputs.run || github.run_id }}", artifact: plinth-ubuntu-22.04 }
 
   release:
-    needs: [test, desktop, ios, android, try-windows, try-mac-and-iphone, try-ubuntu, try-android, try-fedora]
+    needs: [test, windows, mac, linux, ios, android, try-windows, try-mac-and-iphone, try-ubuntu, try-android, try-fedora]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions: { contents: write }
