@@ -129,7 +129,11 @@ jobs:
   try-mac-and-iphone:
     needs: [mac, ios]
     if: ${{ !cancelled() && (inputs.run || (needs.mac.result == 'success' && needs.ios.result == 'success')) }}
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      # One Mac with an Apple chip and one with an Intel chip.
+      matrix: { os: [macos-15, macos-15-intel] }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions: { actions: read, contents: read }
     steps:
@@ -151,7 +155,7 @@ jobs:
           python3 release/iphone.py simulator/Plinth.app
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: seen-on-mac-and-iphone, path: seen }
+        with: { name: "seen-on-mac-and-iphone-${{ matrix.os }}", path: seen }
 
   try-ubuntu:
     needs: linux
