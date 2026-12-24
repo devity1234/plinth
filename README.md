@@ -1,33 +1,51 @@
-# Plinth
+# Plinth — AI-Powered 3D Printing Dashboard for Snapmaker
 
-From an idea to a finished 3D print, for Snapmaker printers.
+From an idea to a finished 3D print, for Snapmaker printers. Describe what you want, paste a link, or drop a file—Plinth builds, verifies, slices, and previews it before anything ever touches your build plate.
 
-Describe something, paste a link or drop a file. Plinth builds the model, checks it three times
-(solid, printable, seen from 18 sides), slices it and then asks you. Nothing prints until you
-approve it and confirm that the plate is empty.
+## What Plinth Does
 
-## Use it
+- **Prompt-to-Print with Your Existing AI Subscriptions** — Uses the AI accounts you are already signed in to (**Claude**, **Codex**, **Antigravity**) through a composer and model picker built on [T3 Code](https://github.com/pingdotgg/t3code). No extra API bills required.
+- **Automatic 3-Stage Quality Checks** — Every generated or imported model is checked three times before slicing:
+  1. **Manifold / Solid** geometry verification
+  2. **Printability** analysis (overhangs, wall thickness, bed adhesion)
+  3. **18-Angle Visual Check & Auto-Repair** to catch and fix defects automatically
+- **Mandatory Preview & Approval Gate** — Nothing prints without your explicit sign-off. Inspect the sliced preview, approve the job, and confirm the build plate is clear before starting.
+- **Live 3D Toolpath Progress & Countdown** — Watch your print progress in real time with a live 3D toolpath visualization and remaining-time countdown.
+- **One-Click MakerWorld & Printables Import** — Browse and import models directly from Plinth's built-in browser ("Find models"), or install the included Chrome/Edge extension (`extension/` folder via `chrome://extensions` → Developer mode → *Load unpacked*) to send models straight from your browser.
+- **Snapmaker LAN & Cloud Support** — Connect to your Snapmaker over LAN or Cloud, organize jobs with a drag-and-drop print queue, and iterate freely with full remix/edit history.
+- **iOS & Android Companion Apps** — Control your printer and generate models from your phone. The companion apps proxy through your PC or Mac (enable *"Let other devices connect"* in Settings and scan the QR code), letting you use your desktop AI subscriptions on mobile.
 
-- **Windows:** run the installer in `target/release/bundle/nsis`.
-- **Mac and Linux:** `npm ci` in `web`, then `web/node_modules/.bin/tauri build` in this folder.
-- **iPhone and iPad:** open `ios/Plinth.xcodeproj` in Xcode 16 or newer, choose your team under
-  Signing, and press Run. On the computer: Settings, "Let other devices connect", scan the code.
-- **Without a window:** `cargo run --release -p plinthd`
+## Download & Install
 
-On first start, press Install to fetch Snapmaker Orca and the CAD kernel. Blender comes from blender.org.
-Plinth uses the AI subscriptions you are already signed in to (Claude Code, Codex, Antigravity).
+Grab the latest prebuilt installers and packages from the [**Releases page**](https://github.com/devity1234/plinth/releases):
 
-## MakerWorld and other sites
+- **Windows:** Download and run the `.exe` (NSIS) or `.msi` installer.
+- **Linux:** Download the universal `.AppImage`, `.rpm` (Fedora/RHEL), or `.deb` (Ubuntu/Debian) package.
+- **macOS:** Download the universal `.dmg` (Apple Silicon & Intel) and drag Plinth to Applications.
+- **Android:** Download and install the `.apk` companion app.
+- **iOS:** Sideload the `.ipa`, or open `ios/Plinth.xcodeproj` in Xcode 16+, select your signing team, and press Run.
 
-"Find models" opens the site inside Plinth. Sign in there once and press the site's own print button:
-the model lands in Plinth. To get the same in Chrome or Edge, open `chrome://extensions`, switch on
-Developer mode, choose "Load unpacked" and pick the `extension` folder. The desktop app must be installed.
+> **First run:** Click **Install** on first launch to fetch Snapmaker Orca and the CAD kernel automatically. Blender is installed separately from [blender.org](https://www.blender.org).
 
-## Work on it
+## Development
 
-    cd web && npm ci && npm run dev      # interface on port 5199
-    cargo run -p plinthd                 # engine on port 7337
-    cargo test -p plinth-engine --lib    # tests
+```bash
+cd web && npm ci && npm run dev      # Web UI on port 5199
+cargo run -p plinthd                 # Headless engine on port 7337
+cargo test -p plinth-engine --lib    # Run engine unit tests
+```
 
-`docs/PLINTH_DOCS.txt` describes every part. The composer and model picker come from
-[T3 Code](https://github.com/pingdotgg/t3code) (MIT).
+To build a desktop bundle locally:
+
+```bash
+cd web && npm ci && cd ..
+web/node_modules/.bin/tauri build
+```
+
+See `docs/PLINTH_DOCS.txt` for detailed architecture documentation.
+
+## Open Source & License
+
+Plinth is open-source software licensed under the [MIT License](LICENSE).
+
+The composer and model picker are adapted from [T3 Code](https://github.com/pingdotgg/t3code) (MIT).

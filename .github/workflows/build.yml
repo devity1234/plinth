@@ -18,9 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, args: "" }
-          - { os: macos-latest, args: "--target universal-apple-darwin" }
-          - { os: ubuntu-22.04, args: "" }
+          - { os: windows-latest, args: "--bundles nsis,msi" }
+          - { os: macos-latest, args: "--target universal-apple-darwin --bundles dmg" }
+          - { os: ubuntu-22.04, args: "--bundles appimage,rpm,deb" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +35,9 @@ jobs:
         working-directory: web
       - run: web/node_modules/.bin/tauri build ${{ matrix.args }}
         shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
       - uses: actions/upload-artifact@v4
         with:
           name: plinth-${{ matrix.os }}
@@ -46,11 +49,96 @@ jobs:
             target/**/release/bundle/**/*.rpm
             target/**/release/bundle/**/*.AppImage
 
-  # Builds for the simulator, which needs no Apple account.
+  # Builds an unsigned release IPA for sideloading (AltStore, SideStore, Sideloadly).
   ios:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - run: xcodebuild -project ios/Plinth.xcodeproj -scheme Plinth -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Build unsigned Release iOS app
+        run: |
+          xcodebuild \
+            -project ios/Plinth.xcodeproj \
+            -scheme Plinth \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Plinth.app Payload/Plinth.app
+          zip -r Plinth-iOS-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
-        with: { name: plinth-ios-simulator, path: build/Build/Products/Debug-iphonesimulator/Plinth.app }
+        with:
+          name: plinth-ios
+          path: Plinth-iOS-unsigned.ipa
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build Release APK
+        working-directory: android
+        run: gradle assembleRelease
+      - name: Prepare APK artifact
+        run: |
+          APK_PATH=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "No release APK found" >&2
+            exit 1
+          fi
+          cp "$APK_PATH" Plinth-Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plinth-android
+          path: Plinth-Android.apk
+
+  release:
+    needs: [desktop, ios, android]
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Collect release files
+        run: |
+          mkdir -p dist-release
+          find release-assets -type f \( \
+            -name '*.exe' -o \
+            -name '*.msi' -o \
+            -name '*.dmg' -o \
+            -name '*.AppImage' -o \
+            -name '*.rpm' -o \
+            -name '*.deb' -o \
+            -name '*.ipa' -o \
+            -name '*.apk' \
+          \) -exec cp -v {} dist-release/ \;
+          ls -la dist-release
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.2.0' }}
+          name: Plinth ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.2.0' }} — AI 3D Printing Dashboard
+          files: dist-release/*
+          fail_on_unmatched_files: false
+          body: |
+            ## Plinth — AI 3D Printing Dashboard
+
+            Optimized multi-platform release builds:
+
+            - **Windows**: `.exe` (NSIS installer) and `.msi`
+            - **Linux**: `.AppImage` (portable), `.rpm` (Fedora / RHEL), and `.deb` (Debian / Ubuntu)
+            - **macOS**: Universal `.dmg` (Apple Silicon & Intel)
+            - **Android**: `Plinth-Android.apk`
+            - **iOS**: `Plinth-iOS-unsigned.ipa` (unsigned — sideload via AltStore, SideStore, or Sideloadly)

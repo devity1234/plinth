@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Plinth</string>
+    <string name="pair_title">Connect to your computer</string>
+    <string name="pair_looking_title">Looking for your computer</string>
+    <string name="pair_subtitle">Open Plinth on your Mac or PC, go to Settings, turn on “Let other devices connect”, and paste the pairing link or enter your host and token below.</string>
+    <string name="pair_looking_subtitle">This takes a moment.</string>
+    <string name="pair_url_hint">Pairing link (http://192.168.1.20:7337/#pair=…)</string>
+    <string name="pair_host_hint">Host or IP (e.g. 192.168.1.20:7337)</string>
+    <string name="pair_token_hint">Pairing token</string>
+    <string name="pair_connect">Connect</string>
+    <string name="pair_retry">Try again</string>
+    <string name="pair_forget">Use another computer</string>
+    <string name="pair_or_manual">Or enter host and token manually</string>
+    <string name="pair_error_invalid">That is not a valid Plinth pairing link or host/token.</string>
+    <string name="pair_error_refused">Your computer no longer knows this phone. Pair it again.</string>
+    <string name="pair_error_unreachable">Your computer does not answer. Check that Plinth is open there and that both devices are on the same network, or that Tailscale is on when you are away.</string>
+    <string name="download_started">Downloading %1$s…</string>
+</resources>

@@ -477,3 +477,89 @@
                 duration, countdown, clock, ago, plain, inkOn, plateOf, cn
 [NOTES]         Follows the system's light and dark. Usage: <Button look="solid">Print</Button>
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Connecting subscriptions (added in 0.2.0)
+[FILE]          crates/engine/src/connect.rs
+[TYPE]          Server System
+[PURPOSE]       One press installs an AI program if it is missing and opens its own sign-in page.
+[DEPENDENCIES]  agents, tokio, regex
+[BRIDGES]       POST /providers/{id}/connect | client->server | empty | starts, answers at once
+                DELETE /providers/{id}/connect | client->server | empty | cancels
+                POST /providers/{id}/code | client->server | { code } | a code shown by the sign-in page
+                event "connect" | server->client | { id, text, url, code, error } or { id, done }
+                event "providers" | server->client | the full list of subscriptions, once one is connected
+[DATA KEYS]     N/A (not saved; GET /state lists what is being connected right now as "connecting")
+[PUBLIC API]    start(app, id) -> Result : begins in the background
+                cancel(app, id) : stops and forgets it
+                code(app, id, code) -> Result : passes the code on
+[NOTES]         Plinth never sees a password. The program keeps its own sign-in, the same one it uses in a terminal.
+                Installers are the makers' own: claude.ai, chatgpt.com/codex and antigravity.google. A forgotten sign-in ends after 15 minutes.
+                ids: claude, codex, antigravity.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Connect button
+[FILE]          web/src/Connect.tsx
+[TYPE]          UI Component
+[PURPOSE]       The button and progress text for connecting a subscription.
+[DEPENDENCIES]  lib/store, ui/kit
+[BRIDGES]       N/A (see Connecting subscriptions)
+[DATA KEYS]     N/A
+[PUBLIC API]    ConnectButton({ p }) : Connect, Cancel or Try again
+                ConnectStatus({ p, className }) : what is happening, the sign-in link and the code field
+[NOTES]         State: store.connecting, by subscription id.
+                Shown on the first screen, in the model picker and in Settings. Usage: <ConnectStatus p={provider} /><ConnectButton p={provider} />
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Programs, changes in 0.2.0
+[FILE]          crates/engine/src/tools.rs
+[TYPE]          Server System
+[PURPOSE]       Installs what Plinth builds on without needing anything on the system first.
+[DEPENDENCIES]  reqwest, sha2, zip, tar (Mac and Linux), uv (fetched when missing)
+[BRIDGES]       N/A (see Programs)
+[DATA KEYS]     N/A
+[PUBLIC API]    install(app, id) -> Result : id is slicer, cad or blender
+[NOTES]         The CAD kernel no longer needs Python on the system: uv brings Python 3.12 into Plinth's own folder.
+                On Fedora, Blender comes from Fedora through dnf; the system asks for the password in its own window.
+                Every download is checked against the checksum its maker publishes on GitHub.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Fedora version
+[FILE]          fedora/install.sh, .github/workflows/fedora.yml, src-tauri/tauri.conf.json (linux.rpm)
+[TYPE]          Installer
+[PURPOSE]       Installs or updates Plinth on Fedora with one pasted line.
+[DEPENDENCIES]  curl, dnf, sudo
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    install.sh : run through the line in README.md
+[NOTES]         install.sh has two blanks, @FROM@ (where the files are) and @SHA256@ (checksum of plinth.rpm), filled in by fedora/publish.sh.
+                Built on Fedora 43 so it also runs on newer ones. 64-bit Intel and AMD only.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Fedora test
+[FILE]          fedora/test.sh, test.py, standin-codex
+[TYPE]          Test
+[PURPOSE]       Plays a new Fedora user on an empty system: installs, connects, designs, slices, approves and prints on the virtual printer.
+[DEPENDENCIES]  Xvfb, xdotool, ImageMagick
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    bash fedora/test.sh : needs fedora/out/plinth.rpm and a throwaway Fedora container
+[NOTES]         Runs on every push on Fedora 43, 44 and 45. The real sign-in pages are opened, but nobody signs in; after that a stand-in with fixed answers replaces Codex.
+                Pictures of each step are kept with the run.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Drawing on Linux
+[FILE]          src-tauri/src/main.rs (mod linux)
+[TYPE]          Client System
+[PURPOSE]       Keeps the window from closing at once on computers with NVIDIA's own driver.
+[DEPENDENCIES]  WebKitGTK
+[BRIDGES]       N/A
+[DATA KEYS]     starting (empty file in the data folder) : exists only during the first seconds : tells the next start that the window did not survive
+[PUBLIC API]    N/A
+[NOTES]         Only changes anything when NVIDIA's driver is loaded or the last start failed. Variables someone sets themselves win.
+──────────────────────────────────────────

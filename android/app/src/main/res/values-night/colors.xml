@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="plinth_bg">#181D21</color>
+    <color name="plinth_surface">#22292F</color>
+    <color name="plinth_on_surface">#F4F6F7</color>
+    <color name="plinth_on_surface_secondary">#9AA5AE</color>
+    <color name="plinth_accent">#F4F6F7</color>
+    <color name="plinth_on_accent">#181D21</color>
+    <color name="plinth_error">#EF9A9A</color>
+</resources>
