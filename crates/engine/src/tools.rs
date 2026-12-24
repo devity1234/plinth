@@ -91,7 +91,18 @@ pub fn profiles(slicer: &Path) -> Option<PathBuf> {
 }
 
 pub async fn install(app: &App, id: &str) -> Result<()> {
-    let Ok(_turn) = app.installing.try_lock() else { bail!("Another program is still being installed. Try again when it is done.") };
+    let at = list(app).iter().position(|t| t.id == id).context("Plinth does not know that program")?;
+    let _turn = match app.installing[at].try_lock() {
+        Ok(turn) => turn,
+        Err(_) => {
+            // Asked for twice, for example from the computer and a phone: the first one did the work for both.
+            let turn = app.installing[at].lock().await;
+            if list(app)[at].path.is_some() {
+                return Ok(());
+            }
+            turn
+        }
+    };
     std::fs::create_dir_all(app.dir.join("tools"))?;
     match id {
         "cad" => install_cad(app).await,

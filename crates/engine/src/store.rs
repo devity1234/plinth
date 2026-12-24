@@ -29,8 +29,8 @@ pub struct App {
     pub connecting: Mutex<HashMap<String, Connecting>>,
     /// One model program at a time: Blender and the CAD kernel each want the whole computer.
     pub kernel: tokio::sync::Semaphore,
-    /// Two installs of the same program would trip over each other's files.
-    pub installing: tokio::sync::Mutex<()>,
+    /// Two installs of the same program would trip over each other's files. Different programs can go side by side.
+    pub installing: [tokio::sync::Mutex<()>; 3],
 }
 
 pub type Shared = Arc<App>;

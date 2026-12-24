@@ -857,6 +857,7 @@
 [NOTES]         Snapmaker's slicer needs Ubuntu 24.04, Debian 13, Fedora 40 or later. Plinth itself also opens on Ubuntu 22.04.
                 When another program has port 7337, Plinth takes a free one. With phones allowed it asks to close that program instead, because phones know the usual port.
                 A second Plinth on the same data never starts.
+                Different programs install side by side. The same one asked for twice is installed once.
                 Closing the window with work in the queue keeps Plinth in the tray, and says so once. Without a tray it quits.
                 Other websites can't ask Plinth anything any more. Only its own page and the phone apps can.
                 Printers report every second. Windows only hear about it when something changed.
