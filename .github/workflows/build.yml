@@ -83,8 +83,9 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+      # The build machine already has the Android SDK. The old setup step asked for a package Google removed.
       - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.10.2" }
       - name: Build Release APK
         working-directory: android
         run: gradle assembleRelease
@@ -102,8 +103,9 @@ jobs:
           path: Plinth-Android.apk
 
   release:
-    needs: [desktop, ios, android]
-    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    # Only a version tag publishes, and only when every app built: a half-empty release helps nobody.
+    needs: [test, desktop, ios, android]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -114,7 +116,8 @@ jobs:
       - name: Collect release files
         run: |
           mkdir -p dist-release
-          find release-assets -type f \( \
+          # 'Plinth*' leaves out the packaging tools that end up next to the AppImage.
+          find release-assets -type f -name 'Plinth*' \( \
             -name '*.exe' -o \
             -name '*.msi' -o \
             -name '*.dmg' -o \
@@ -128,10 +131,10 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.2.0' }}
-          name: Plinth ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.2.0' }} — AI 3D Printing Dashboard
+          tag_name: ${{ github.ref_name }}
+          name: Plinth ${{ github.ref_name }} — AI 3D Printing Dashboard
           files: dist-release/*
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
           body: |
             ## Plinth — AI 3D Printing Dashboard
 

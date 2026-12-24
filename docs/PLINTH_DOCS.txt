@@ -671,3 +671,15 @@
 [PUBLIC API]    N/A
 [NOTES]         Designs live on the computer that made them, so another computer shows its own library.
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Release builds on GitHub
+[FILE]          .github/workflows/build.yml
+[TYPE]          Build workflow
+[PURPOSE]       Builds Plinth for Windows, Mac, Linux, iPhone and Android, and publishes them together as one release.
+[DEPENDENCIES]  GitHub Actions, Tauri, Xcode, Gradle 8.10.2, Android SDK (already on the build machine)
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    N/A
+[NOTES]         Starting it by hand only builds and tests; nothing is published. A tag that starts with "v" also publishes, but only when every app built and the tests passed.
+──────────────────────────────────────────
