@@ -50,6 +50,8 @@ jobs:
         run: |
           xcodebuild -project ios/Plinth.xcodeproj -scheme Plinth -sdk iphoneos -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          # Newer than many iPhones: an app that needs it closes while it starts.
+          if otool -L build/Build/Products/Release-iphoneos/Plinth.app/Plinth | grep libswiftWebKit; then exit 1; fi
           mkdir Payload && cp -R build/Build/Products/Release-iphoneos/Plinth.app Payload/
           zip -qr Plinth-iPhone-unsigned.ipa Payload
       - name: Build for the simulator

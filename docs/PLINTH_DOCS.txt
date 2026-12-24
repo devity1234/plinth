@@ -841,6 +841,7 @@
                 SiteModel.form(file, page, edge) -> file : the upload as a file, so a large model does not have to fit in memory
 [NOTES]         Every answer of the computer brings its newest addresses, so a new Wi-Fi does not need a new scan.
                 The first tries fail while iOS asks about the local network, so it keeps trying for a while.
+                Never use Swift-only WebKit calls such as callAsyncJavaScript(in:in:). They need libswiftWebKit, which many iPhones lack, and the app then closes while it starts. The build checks this.
                 The key goes to addresses that were paired before. On a strange network another device can have the same address, so only use Plinth on networks you trust or over Tailscale.
 ──────────────────────────────────────────
 

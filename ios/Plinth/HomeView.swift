@@ -60,10 +60,16 @@ final class Bridge: ObservableObject {
         caught = nil
         switch what {
         case .link(let file, let from):
-            page?.callAsyncJavaScript("plinthCaught(file, from)", arguments: ["file": file, "from": from], in: nil, in: .page)
+            call("plinthCaught", [file, from])
         case .designs(let ids):
-            page?.callAsyncJavaScript("plinthLanded(ids)", arguments: ["ids": ids], in: nil, in: .page)
+            call("plinthLanded", [ids])
         }
+    }
+
+    /// Not callAsyncJavaScript(in:in:): that needs a library many iPhones don't have, and the app then closes while it starts.
+    private func call(_ name: String, _ given: [Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: given), let list = String(data: data, encoding: .utf8) else { return }
+        page?.evaluateJavaScript("void \(name)(...\(list))", completionHandler: nil)
     }
 }
 
