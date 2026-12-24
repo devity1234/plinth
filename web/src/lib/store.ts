@@ -191,7 +191,9 @@ export function applyTheme(theme = use.getState().theme) {
   const dark = theme === "dark" || (theme === "system" && darkQuery.matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   // The bars around the page belong to the phone.
-  (window as { PlinthAndroid?: { theme?(dark: boolean): void } }).PlinthAndroid?.theme?.(dark);
+  const phone = window as { PlinthAndroid?: { theme?(dark: boolean): void }; webkit?: { messageHandlers?: { plinth?: { postMessage(m: unknown): void } } } };
+  phone.PlinthAndroid?.theme?.(dark);
+  phone.webkit?.messageHandlers?.plinth?.postMessage({ theme });
 }
 darkQuery.addEventListener("change", () => applyTheme());
 

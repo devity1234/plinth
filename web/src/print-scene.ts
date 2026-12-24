@@ -156,6 +156,12 @@ export class Print {
     const l = p.layerAt(f), from = p.end(l - 1), to = p.end(l);
     const fresh = l !== this.layer;
     if (fresh) this.enter(l, from, to);
+    // A layer without lines, as some printer files have between two others: the nozzle has nowhere to be.
+    if (from === to) {
+      this.reach(from);
+      this.nozzle.visible = false;
+      return fresh;
+    }
     const t0 = p.until(l - 1), t1 = p.until(l);
     const want = THREE.MathUtils.clamp((f - t0) / (t1 - t0 || 1), 0, 1) * this.lengths[to - from];
     let a = 0, b = to - from;
@@ -165,14 +171,19 @@ export class Print {
       else b = m;
     }
     const i = f >= 1 ? to : from + a;
-    const shown = below(this.outerAt, i);
-    this.outer.forEach((m, b) => (m.count = Math.max(0, Math.min(BLOCK, shown - b * BLOCK))));
-    this.inner.count = below(this.innerAt, i);
+    this.reach(i);
     const k = Math.min(i, Math.max(to - 1, 0)), part = (want - this.lengths[k - from]) / (this.lengths[k - from + 1] - this.lengths[k - from] || 1);
     const c = (o: number) => p.xy[k * 4 + o] / 50;
     this.nozzle.position.set(c(0) + (c(2) - c(0)) * part, c(1) + (c(3) - c(1)) * part, this.z);
     this.nozzle.visible = f > 0 && f < 1;
     return fresh;
+  }
+
+  /** Draws every line before this one. */
+  private reach(i: number) {
+    const shown = below(this.outerAt, i);
+    this.outer.forEach((m, b) => (m.count = Math.max(0, Math.min(BLOCK, shown - b * BLOCK))));
+    this.inner.count = below(this.innerAt, i);
   }
 
   private enter(l: number, from: number, to: number) {

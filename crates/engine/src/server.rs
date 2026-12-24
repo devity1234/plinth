@@ -4,7 +4,7 @@ use crate::{agents, connect, links, model::*, path, pipeline, printers, queue, s
 use anyhow::{bail, Context, Result};
 use axum::{
     body::Body,
-    extract::{ws, DefaultBodyLimit, Multipart, Path, Query, Request, State, WebSocketUpgrade},
+    extract::{ws, ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State, WebSocketUpgrade},
     http::{header, HeaderMap, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -84,8 +84,6 @@ pub fn router(app: Shared) -> Router {
         .nest("/api", api)
         .fallback(ui)
         .layer(DefaultBodyLimit::max(512 << 20))
-        // Any page may ask, but only one that knows the token gets an answer.
-        .layer(tower_http::cors::CorsLayer::very_permissive().allow_credentials(false).allow_origin(tower_http::cors::Any).allow_headers(tower_http::cors::Any).allow_methods(tower_http::cors::Any))
         .with_state(app)
 }
 
@@ -164,9 +162,13 @@ async fn connect_code(State(app): S, Path(id): Path<String>, Json(b): Json<Value
     done()
 }
 
-async fn settings(State(app): S, Json(change): Json<Value>) -> Answer {
+async fn settings(State(app): S, ConnectInfo(from): ConnectInfo<std::net::SocketAddr>, Json(change): Json<Value>) -> Answer {
     let mut now = serde_json::to_value(app.settings())?;
     for (k, v) in change.as_object().context("expected settings")? {
+        // These name programs that Plinth will run here, so only someone sitting here gets to say which.
+        if k.ends_with("Path") && now[k] != *v && !from.ip().is_loopback() {
+            bail_with("Change this on the computer itself")?;
+        }
         now[k] = v.clone();
     }
     let new: Settings = serde_json::from_value(now).context("That setting is not valid")?;
@@ -391,9 +393,11 @@ async fn approve(State(app): S, Path((id, n)): Path<(String, u32)>, Json(a): Jso
     if let Some(p) = &printer {
         options.machine = p.machine.clone();
     }
-    let as_seen = v.status == Status::Approve && v.slice.is_some_and(|s| s.options == options);
+    let as_seen = v.status == Status::Approve && v.slice.as_ref().is_some_and(|s| s.options == options);
+    // Another printer may need the model cut into other parts. Nobody has seen those yet, so it asks once more.
+    let same = v.slice.is_none_or(|s| s.options.machine == options.machine);
     app.edit_version(&id, n, |v| {
-        (v.options, v.approved) = (options, true);
+        (v.options, v.approved) = (options, same);
         v.auto_print = printer.map(|p| p.id);
         if as_seen {
             v.status = Status::Ready;
@@ -473,8 +477,8 @@ fn idle(app: &App, id: &str, n: u32) -> Result<Version> {
         bail!("This version is still being worked on");
     }
     // Slicing again replaces the printer file a queued job is about to send.
-    if app.saved.lock().queue.iter().any(|j| j.design == id && j.version == n && matches!(j.state, JobState::Waiting | JobState::Sending)) {
-        bail!("This version is waiting in the print queue. Take it out of the queue first.");
+    if app.saved.lock().queue.iter().any(|j| j.design == id && j.version == n && matches!(j.state, JobState::Waiting | JobState::Sending | JobState::Printing)) {
+        bail!("This version is printing or waiting in the queue. Remix it, or wait until it is done.");
     }
     Ok(v)
 }
@@ -485,7 +489,10 @@ async fn reslice(State(app): S, Path((id, n)): Path<(String, u32)>, Json(o): Jso
         bail_with("There is no finished model to slice")?;
     }
     if let Some(o) = o {
-        app.edit_version(&id, n, |v| v.options = o);
+        app.edit_version(&id, n, |v| {
+            v.approved &= v.options.machine == o.machine;
+            v.options = o;
+        });
     }
     pipeline::spawn(&app, &id, n, pipeline::From::Slice);
     done()
@@ -569,7 +576,8 @@ async fn paint(State(app): S, Path((id, n)): Path<(String, u32)>, Json(mut p): J
         crate::render::write_thumb(&dir, None, &own)
     })
     .await??;
-    app.edit_version(&id, n, |v| v.paint = colours);
+    // It looks different now, so it needs a new yes.
+    app.edit_version(&id, n, |v| (v.paint, v.approved) = (colours, false));
     pipeline::spawn(&app, &id, n, pipeline::From::Slice);
     done()
 }
@@ -604,7 +612,7 @@ async fn file(State(app): S, Path((id, n, name)): Path<(String, u32, String)>, Q
     }
     let Ok(f) = tokio::fs::File::open(path).await else { return Ok(StatusCode::NOT_FOUND.into_response()) };
     let kind = mime_guess::from_path(&name).first_or_octet_stream().to_string();
-    let mut r = Response::builder().header(header::CONTENT_TYPE, kind).header(header::CONTENT_LENGTH, f.metadata().await?.len()).header(header::CACHE_CONTROL, "no-cache");
+    let mut r = Response::builder().header(header::X_CONTENT_TYPE_OPTIONS, "nosniff").header(header::CONTENT_SECURITY_POLICY, "sandbox").header(header::CONTENT_TYPE, kind).header(header::CONTENT_LENGTH, f.metadata().await?.len()).header(header::CACHE_CONTROL, "no-cache");
     if q.contains_key("download") {
         let title: String = d.title.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
         let ext = name.rsplit('.').next().unwrap_or("");
@@ -696,8 +704,10 @@ struct AddPrinter {
 }
 async fn add_printer(State(app): S, Json(a): Json<AddPrinter>) -> Answer {
     let mut link = a.link;
-    if let Link::Lan { url, .. } = &mut link {
-        *url = printers::lan_url(url)?;
+    match &mut link {
+        Link::Lan { url, .. } => *url = printers::lan_url(url)?,
+        Link::Sm2 { host, .. } => *host = printers::host_of(host)?.to_string(),
+        _ => {}
     }
     let same = |p: &Printer| match (&p.link, &link) {
         (Link::Lan { url: a, .. }, Link::Lan { url: b, .. }) => a == b,
@@ -744,13 +754,19 @@ async fn drop_printer(State(app): S, Path(id): Path<String>) -> Answer {
     done()
 }
 async fn plate_clear(State(app): S, Path(id): Path<String>, Json(b): Json<Value>) -> Answer {
-    let busy = app.live.lock().get(&id).is_some_and(|l| matches!(l.state.as_str(), "printing" | "paused"));
-    if busy {
-        bail_with("The printer is still printing")?;
+    let clear = b["clear"].as_bool().unwrap_or(true);
+    let state = app.live.lock().get(&id).map(|l| l.state.clone()).unwrap_or_default();
+    // A yes given now must not wait for later, when it may no longer be true.
+    match state.as_str() {
+        _ if !clear => {}
+        "idle" | "done" | "cancelled" => {}
+        "printing" | "paused" => bail_with("The printer is still printing")?,
+        "error" => bail_with("The printer reports a problem. Solve that first.")?,
+        _ => bail_with("The printer does not answer")?,
     }
     app.change(|a| {
         if let Some(p) = a.printers.iter_mut().find(|p| p.id == id) {
-            p.plate_clear = b["clear"].as_bool().unwrap_or(true);
+            p.plate_clear = clear;
         }
     });
     done()
@@ -763,7 +779,7 @@ async fn printer_action(State(app): S, Path((id, action)): Path<(String, String)
 async fn camera(State(app): S, Path(id): Path<String>) -> std::result::Result<Response, Fail> {
     let p = app.printer(&id).context("That printer is gone")?;
     let (kind, b) = printers::camera(&app, &p.link).await?;
-    Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-store".into())], b).into_response())
+    Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-store".into()), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()), (header::CONTENT_SECURITY_POLICY, "sandbox".into())], b).into_response())
 }
 async fn discover() -> Json<Value> {
     Json(json!(printers::discover().await))

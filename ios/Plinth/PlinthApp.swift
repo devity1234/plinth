@@ -5,6 +5,7 @@ import SwiftUI
 @main
 struct PlinthApp: App {
     @StateObject private var computer = Computer()
+    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
@@ -15,6 +16,10 @@ struct PlinthApp: App {
                 } else {
                     PairView(computer: computer)
                 }
+            }
+            .onChange(of: phase) { now in
+                // At home and on the road the computer has different addresses.
+                if now == .active { computer.find() }
             }
         }
     }

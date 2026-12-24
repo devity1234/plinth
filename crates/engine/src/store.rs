@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 pub struct App {
     pub dir: PathBuf,
     pub saved: Mutex<Saved>,
+    saving: Mutex<()>,
     pub designs: Mutex<HashMap<String, Design>>,
     pub live: Mutex<HashMap<String, Live>>,
     pub events: broadcast::Sender<String>,
@@ -28,6 +29,8 @@ pub struct App {
     pub connecting: Mutex<HashMap<String, Connecting>>,
     /// One model program at a time: Blender and the CAD kernel each want the whole computer.
     pub kernel: tokio::sync::Semaphore,
+    /// Two installs of the same program would trip over each other's files.
+    pub installing: tokio::sync::Mutex<()>,
 }
 
 pub type Shared = Arc<App>;
@@ -35,13 +38,27 @@ pub type Shared = Arc<App>;
 /// Replaces the file in one step, so a crash never leaves half a file behind.
 pub fn write_atomic(path: &Path, body: &[u8]) -> Result<()> {
     let tmp = path.with_extension(format!("tmp{}", rand::random::<u32>()));
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path).with_context(|| format!("saving {}", path.display()))
+    let mut r = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path));
+    // On Windows a virus scanner or backup may hold the old file for a moment.
+    for _ in 0..if cfg!(windows) { 10 } else { 0 } {
+        if r.is_ok() || !tmp.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        r = std::fs::rename(&tmp, path);
+    }
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r.with_context(|| format!("saving {}", path.display()))
 }
 
 impl App {
     pub fn open(dir: PathBuf) -> Result<Shared> {
         std::fs::create_dir_all(dir.join("designs"))?;
+        // The pairing key and the Snapmaker sign-in are in here. Other people on this computer have no business with them.
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
         let mut saved: Saved = match std::fs::read(dir.join("app.json")) {
             Ok(b) => {
                 let raw: serde_json::Value = serde_json::from_slice(&b).context("app.json is damaged")?;
@@ -78,6 +95,7 @@ impl App {
                     for v in &mut d.versions {
                         if v.status == Status::Working {
                             v.status = Status::Cancelled;
+                            v.approved = false;
                             v.error = Some("Plinth closed before this finished.".into());
                             for s in &mut v.stages {
                                 if s.state == StageState::Running {
@@ -95,6 +113,8 @@ impl App {
             cloud: Account::load(dir.join("snapmaker-account.json")),
             dir,
             saved: Mutex::new(saved),
+            saving: Default::default(),
+            installing: Default::default(),
             designs: Mutex::new(designs),
             live: Default::default(),
             events: broadcast::channel(512).0,
@@ -125,6 +145,8 @@ impl App {
     }
 
     fn save(&self) {
+        // Held until it is written, so an older state never lands on top of a newer one.
+        let _turn = self.saving.lock();
         let body = serde_json::to_vec_pretty(&*self.saved.lock()).expect("state serialises");
         if let Err(e) = write_atomic(&self.dir.join("app.json"), &body) {
             tracing::error!("could not save app.json: {e:#}");

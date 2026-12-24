@@ -30,6 +30,12 @@ pub fn list(app: &App) -> Vec<Tool> {
 pub fn command(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut c = Command::new(exe);
     c.kill_on_drop(true);
+    // Inside a Linux AppImage, its own libraries crash programs of the computer (Blender, curl, claude and so on).
+    if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
+        for k in ["LD_LIBRARY_PATH", "LD_PRELOAD", "APPIMAGE", "APPDIR", "OWD", "ARGV0", "PYTHONHOME", "PYTHONPATH", "PERLLIB", "QT_PLUGIN_PATH", "GSETTINGS_SCHEMA_DIR", "GDK_PIXBUF_MODULE_FILE", "GTK_DATA_PREFIX", "GTK_EXE_PREFIX", "GTK_IM_MODULE_FILE", "GTK_PATH", "GTK_THEME", "GIO_EXTRA_MODULES"] {
+            c.env_remove(k);
+        }
+    }
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
     c
@@ -85,6 +91,7 @@ pub fn profiles(slicer: &Path) -> Option<PathBuf> {
 }
 
 pub async fn install(app: &App, id: &str) -> Result<()> {
+    let Ok(_turn) = app.installing.try_lock() else { bail!("Another program is still being installed. Try again when it is done.") };
     std::fs::create_dir_all(app.dir.join("tools"))?;
     match id {
         "cad" => install_cad(app).await,
@@ -156,7 +163,8 @@ async fn download(app: &App, id: &str, project: &str, wanted: &str, dir: &Path) 
     let total = r.content_length().unwrap_or(0).max(1);
     let (mut got, mut shown, mut hash) = (0u64, 0u64, Sha256::new());
     let mut out = tokio::fs::File::create(&file).await?;
-    while let Some(chunk) = r.chunk().await? {
+    // A connection that went quiet would otherwise hold the install forever.
+    while let Some(chunk) = tokio::time::timeout(std::time::Duration::from_secs(60), r.chunk()).await.context("The download stopped. Check your internet connection and try again.")?? {
         out.write_all(&chunk).await?;
         hash.update(&chunk);
         got += chunk.len() as u64;
@@ -289,7 +297,18 @@ async fn install_slicer(app: &App) -> Result<()> {
     std::fs::remove_file(&file)?;
     let exe = slicer(app).context("The slicer unpacked, but its program is missing")?;
     profiles(&exe).context("The slicer unpacked, but its printer profiles are missing")?;
+    if cfg!(target_os = "linux") {
+        let out = command(&exe).arg("--help").output().await?;
+        if let Some(why) = too_old(&String::from_utf8_lossy(&out.stderr)) {
+            bail!("{why}");
+        }
+    }
     Ok(())
+}
+
+/// Snapmaker builds its slicer for recent Linux systems only. Older ones can't even start it.
+pub fn too_old(said: &str) -> Option<&'static str> {
+    (said.contains("GLIBC") && said.contains("not found")).then_some("Snapmaker's slicer needs a newer Linux than this one: Ubuntu 24.04, Debian 13, Fedora 40 or later. Everything else in Plinth works here.")
 }
 
 #[cfg(test)]

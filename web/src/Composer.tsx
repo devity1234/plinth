@@ -1,7 +1,7 @@
 import { ArrowUpIcon, BoxIcon, PaperclipIcon, PrinterIcon, SlidersHorizontalIcon, SquareIcon, XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, attempt, focusComposer, go, setPick, takeFiles, parts, use } from "./lib/store";
-import { follow, linkIn } from "./lib/links";
+import { follow, linkIn, shell } from "./lib/links";
 import type { Design, Engine, Options, Version } from "./lib/types";
 import { cn } from "./lib/utils";
 import { ModelPicker } from "./ModelPicker";
@@ -116,7 +116,7 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
             className="scroll block min-h-[52px] w-full resize-none bg-transparent px-4 pt-3.5 max-sm:min-h-0 max-sm:pt-2 pb-1.5 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground max-sm:text-base"
           />
           <div className="flex items-center gap-0.5 px-2 pb-2">
-            <input ref={files} type="file" multiple hidden accept="image/*,.stl,.obj,.3mf" onChange={(e) => { void takeFiles([...(e.target.files ?? [])]); e.target.value = ""; }} />
+            <input ref={files} type="file" multiple hidden accept={shell === "ios" ? undefined : "image/*,.stl,.obj,.3mf"} onChange={(e) => { void takeFiles([...(e.target.files ?? [])]); e.target.value = ""; }} />
             <ComposerControl className="size-8 shrink-0" aria-label="Add a picture or a model" title="Add a picture or a model" onClick={() => files.current?.click()}>
               <ComposerControlIcon icon={PaperclipIcon} />
             </ComposerControl>

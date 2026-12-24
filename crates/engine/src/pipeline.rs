@@ -152,6 +152,8 @@ impl Job {
         self.edit(|v| {
             v.status = status;
             v.error = error.clone();
+            // A yes was for a print that did not come about. Trying again must not send it off without a new one.
+            v.approved = false;
             for s in &mut v.stages {
                 if s.state == StageState::Running {
                     s.state = if status == Status::Cancelled { StageState::Idle } else { StageState::Failed };
@@ -264,10 +266,10 @@ impl Job {
         match painted {
             Some(colours) => self.edit(|v| v.paint = colours),
             // Paint sticks to the triangles it was put on, so it only survives if the same model came out again.
-            None if !first.paint.is_empty() && crate::paint::load(&dir).is_none() => self.edit(|v| v.paint.clear()),
+            None if crate::paint::load(&dir).is_none() => self.edit(|v| v.paint.clear()),
             None => {}
         }
-        let (m, d, colour) = (mesh.clone(), dir.clone(), first.options.colour.clone());
+        let (m, d, colour) = (mesh.clone(), dir.clone(), self.get()?.options.colour);
         tokio::task::spawn_blocking(move || render::write_thumb(&d, Some(&m), &colour)).await??;
         let s = mesh.size();
         self.stage("model", StageState::Passed, format!("{:.0} × {:.0} × {:.0} mm", s[0], s[1], s[2]), vec![]);

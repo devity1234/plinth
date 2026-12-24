@@ -184,6 +184,7 @@ export class Painter {
   load(p: PaintFile | null) {
     this.now = { faces: new Map(Object.entries(p?.faces ?? {}).map(([i, code]) => [+i, read(code)])), colours: [...(p?.colours ?? [])] };
     this.past = [];
+    this.drawn.clear();
   }
   /** Other colours in the same places. */
   recolour(colours: readonly string[]) {

@@ -38,11 +38,17 @@ async fn base(app: &App, link: &Link) -> Result<(String, String)> {
 pub fn lan_url(typed: &str) -> Result<String> {
     let t = typed.trim().trim_end_matches('/');
     let t = t.strip_prefix("http://").unwrap_or(t);
-    let host = t.split('/').next().unwrap_or("");
+    let host = host_of(t)?;
+    Ok(if host.contains(':') { format!("http://{host}") } else { format!("http://{host}:7125") })
+}
+
+/// Only a name or address: the rest of a typed address must not reach the calls to the printer.
+pub fn host_of(typed: &str) -> Result<&str> {
+    let host = typed.trim().split('/').next().unwrap_or("");
     if host.is_empty() || host.contains([' ', '@', '?', '#', '\\']) {
         bail!("Type the printer's IP address, for example 192.168.1.50");
     }
-    Ok(if host.contains(':') { format!("http://{host}") } else { format!("http://{host}:7125") })
+    Ok(host)
 }
 
 /// Checks that something answers before the printer is saved. Returns its name.
@@ -98,8 +104,9 @@ fn klipper_live(s: &Value) -> Live {
         elapsed: ps["print_duration"].as_f64().unwrap_or(0.0) as u32,
         layer: layer("current_layer"),
         layers: layer("total_layer"),
-        nozzles: ["extruder", "extruder1", "extruder2", "extruder3"].iter().filter(|k| s[**k].is_object()).map(|k| [f(&s[*k]["temperature"]), f(&s[*k]["target"])]).collect(),
-        bed: s["heater_bed"].is_object().then(|| [f(&s["heater_bed"]["temperature"]), f(&s["heater_bed"]["target"])]),
+        // Whole degrees: the last digits never rest, and nobody reads them.
+        nozzles: ["extruder", "extruder1", "extruder2", "extruder3"].iter().filter(|k| s[**k].is_object()).map(|k| [f(&s[*k]["temperature"]).round(), f(&s[*k]["target"])]).collect(),
+        bed: s["heater_bed"].is_object().then(|| [f(&s["heater_bed"]["temperature"]).round(), f(&s["heater_bed"]["target"])]),
         filaments: filaments(&s["print_task_config"]),
     }
 }
@@ -120,6 +127,11 @@ fn filaments(c: &Value) -> Vec<Filament> {
 fn holds(f: &Filament, material: &str) -> bool {
     let base = f.material.to_uppercase();
     let base = base.split([' ', '-']).next().unwrap_or("");
+    // Support material is called after the plastic it is for, and falls apart as a print of its own.
+    let support = |s: &str| s.to_uppercase().contains("SUPPORT");
+    if support(&f.material) != support(material) {
+        return false;
+    }
     f.loaded && !base.is_empty() && material.split('@').next().unwrap_or("").to_uppercase().split([' ', '-']).any(|w| w == base)
 }
 
@@ -485,6 +497,7 @@ mod tests {
         let mut p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true, spools: vec![] };
         assert!(wrong_filament(&p, &l, "Snapmaker PLA SnapSpeed @U1").unwrap().contains("holds PETG"));
         assert!(wrong_filament(&p, &l, "Generic PETG-CF @U1").is_none());
+        assert!(wrong_filament(&p, &l, "Snapmaker PETG Support @U1").is_some());
         p.tool = 1;
         assert!(wrong_filament(&p, &l, "Snapmaker PLA @U1").unwrap().contains("no filament"));
         p.tool = 3;

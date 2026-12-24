@@ -28,15 +28,26 @@ fn main() {
         .setup(setup)
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {
-                if w.label() == "main" && w.try_state::<Shared>().is_some_and(|s| needed(&s)) {
+                // Without the icon in the tray there would be no way to quit it any more.
+                if w.label() == "main" && w.app_handle().tray_by_id("plinth").is_some() && w.try_state::<Shared>().is_some_and(|s| needed(&s)) {
                     api.prevent_close();
                     let _ = w.hide();
+                    // Some desktops hide such icons, so say where it went. Once is enough.
+                    static SAID: std::sync::Once = std::sync::Once::new();
+                    SAID.call_once(|| {
+                        let _ = w.app_handle().notification().builder().title("Plinth is still working").body("Your queue and your phone need it. Open Plinth again to get the window back.").show();
+                    });
                 }
             }
         })
-        .run(tauri::generate_context!());
-    if let Err(e) = run {
-        fail(&e.to_string());
+        .build(tauri::generate_context!());
+    match run {
+        Ok(app) => app.run(|app, e| {
+            if let (tauri::RunEvent::Exit, Some(s)) = (e, app.try_state::<Shared>()) {
+                tauri::async_runtime::block_on(plinth_engine::stop(&s));
+            }
+        }),
+        Err(e) => fail(&e.to_string()),
     }
 }
 
@@ -96,7 +107,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // The page comes from the engine itself, so every system treats both as the same place.
     let home = json!({ "base": running.url, "token": running.token, "shell": "desktop" });
     let opener = handle.clone();
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(running.url.parse()?))
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(running.url.parse()?))
         .title("Plinth")
         .inner_size(1360.0, 860.0)
         .min_inner_size(380.0, 560.0)
@@ -125,18 +136,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             true
         })
         .build()?;
+    // On a small screen the bottom of the window would be under the taskbar.
+    if window.current_monitor().ok().flatten().is_some_and(|m| { let s = m.size().to_logical::<f64>(m.scale_factor()); s.width < 1400.0 || s.height < 940.0 }) {
+        let _ = window.maximize();
+    }
 
-    let menu = Menu::with_items(app, &[&MenuItem::with_id(app, "open", "Open Plinth", true, None::<&str>)?, &MenuItem::with_id(app, "quit", "Quit Plinth", true, None::<&str>)?])?;
-    TrayIconBuilder::new()
-        .icon(app.default_window_icon().cloned().ok_or("no icon")?)
-        .tooltip("Plinth")
-        .menu(&menu)
-        .on_menu_event(|app, e| match e.id().as_ref() {
-            "open" => show(app),
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .build(app)?;
+    if let Err(e) = tray(app) {
+        eprintln!("no icon in the tray: {e}");
+    }
 
     // Links from the browser extension, also the one that started Plinth.
     for url in app.deep_link().get_current().ok().flatten().unwrap_or_default() {
@@ -146,6 +153,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.deep_link().on_open_url(move |e| e.urls().iter().for_each(|u| { web::take(&h, u); }));
 
     tauri::async_runtime::spawn(listen(handle, running.app));
+    Ok(())
+}
+
+fn tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let menu = Menu::with_items(app, &[&MenuItem::with_id(app, "open", "Open Plinth", true, None::<&str>)?, &MenuItem::with_id(app, "quit", "Quit Plinth", true, None::<&str>)?])?;
+    TrayIconBuilder::with_id("plinth")
+        .icon(app.default_window_icon().cloned().ok_or("no icon")?)
+        .tooltip("Plinth")
+        .menu(&menu)
+        .on_menu_event(|app, e| match e.id().as_ref() {
+            "open" => show(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .build(app)?;
     Ok(())
 }
 

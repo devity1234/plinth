@@ -217,8 +217,8 @@ function Past({ j }: { j: Job }) {
       <div className="min-w-0 flex-1">
         <p className="truncate font-medium">{j.title}</p>
         <p className={cn("truncate text-[13px] text-muted-foreground", j.state === "failed" && "text-bad")}>
-          {j.state === "done" ? `Printed${took !== null && took >= 1 ? ` in ${duration(took)}` : ""}` : j.state === "cancelled" ? "Stopped" : (j.error ?? "Failed")}
-          {j.endedAt && j.state !== "failed" && `, ${ago(j.endedAt)}`}
+          {j.state === "done" ? `Printed${took !== null && took >= 1 ? ` in ${duration(took)}` : ""}` : j.state === "cancelled" ? `Stopped${j.error ? `. ${j.error}` : ""}` : (j.error ?? "Failed")}
+          {j.endedAt && j.state !== "failed" && !j.error && `, ${ago(j.endedAt)}`}
         </p>
       </div>
       {design && <IconButton label={`Print ${j.title} again`} onClick={() => attempt(() => api(`/queue/${j.id}/again`, "POST"), "Added to the queue")}><RotateCwIcon /></IconButton>}

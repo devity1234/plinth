@@ -33,7 +33,7 @@ export function App() {
 
   if (link === "unpaired" || (link !== "open" && !known)) return <Connect />;
   return (
-    <div className="flex h-dvh pt-[env(safe-area-inset-top)] max-md:flex-col">
+    <div className="flex h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] max-md:flex-col md:pb-[env(safe-area-inset-bottom)]">
       <Side view={view} />
       <main className="relative min-h-0 min-w-0 flex-1">
         {view.name === "studio" && <Studio id={view.design} n={view.version} />}

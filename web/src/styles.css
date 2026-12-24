@@ -82,6 +82,8 @@
 }
 
 @layer base {
+  /* iPhones zoom the whole page into a field with smaller text. */
+  @media (pointer: coarse) { input:not([type="range"]), textarea, select { font-size: 16px !important; } }
   html, body, #root { height: 100%; }
   body {
     margin: 0;

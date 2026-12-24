@@ -4,11 +4,14 @@ import WebKit
 /// A browser for model sites. The person signs in there as always; when they press the site's own
 /// print or download button, the model goes to Plinth.
 struct SiteBrowser: View {
-    let home: Home
-    let start: URL
-    let done: (Bridge.Caught) -> Void
-    @StateObject private var model = SiteModel()
+    private let start: URL
+    @StateObject private var model: SiteModel
     @Environment(\.dismiss) private var dismiss
+
+    init(home: Home, start: URL, done: @escaping (Bridge.Caught) -> Void) {
+        self.start = start
+        _model = StateObject(wrappedValue: SiteModel(home: home, done: done))
+    }
 
     var body: some View {
         NavigationStack {
@@ -36,10 +39,6 @@ struct SiteBrowser: View {
                     Button("OK", role: .cancel) {}
                 } message: { Text(model.problem ?? "") }
         }
-        .onAppear {
-            model.home = home
-            model.done = done
-        }
     }
 }
 
@@ -50,10 +49,15 @@ final class SiteModel: NSObject, ObservableObject {
     @Published var busy = false
     @Published var problem: String?
     weak var web: WKWebView?
-    var home: Home?
-    var done: ((Bridge.Caught) -> Void)?
+    private let home: Home
+    private let done: (Bridge.Caught) -> Void
     private var files: [ObjectIdentifier: URL] = [:]
     private var watches: [NSKeyValueObservation] = []
+
+    init(home: Home, done: @escaping (Bridge.Caught) -> Void) {
+        self.home = home
+        self.done = done
+    }
 
     func watch(_ web: WKWebView) {
         self.web = web
@@ -72,43 +76,33 @@ final class SiteModel: NSObject, ObservableObject {
         let scheme = url.scheme?.lowercased() ?? ""
         if Self.slicers.contains(scheme) {
             // It could not catch this one. The computer can read it as it is.
-            done?(.link(file: url.absoluteString, page: here))
+            done(.link(file: url.absoluteString, page: here))
             return true
         }
         guard scheme == "plinth", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let file = items.first(where: { $0.name == "file" })?.value else { return false }
-        done?(.link(file: file, page: items.first(where: { $0.name == "page" })?.value ?? here))
+        done(.link(file: file, page: items.first(where: { $0.name == "page" })?.value ?? here))
         return true
     }
 
     /// Sends a downloaded file to the computer.
     private func send(_ file: URL, from page: String) async {
-        guard let home else { return }
         busy = true
         defer {
             busy = false
-            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            Downloads.drop(file)
         }
         do {
             let edge = "plinth-\(UUID().uuidString)"
-            var body = Data()
-            func field(_ head: String, _ value: Data) {
-                body.append(Data("--\(edge)\r\nContent-Disposition: form-data; \(head)\r\n\r\n".utf8))
-                body.append(value)
-                body.append(Data("\r\n".utf8))
-            }
-            field("name=\"page\"", Data(page.utf8))
-            let name = file.lastPathComponent.replacingOccurrences(of: "\"", with: "")
-            field("name=\"file\"; filename=\"\(name)\"", try Data(contentsOf: file))
-            body.append(Data("--\(edge)--\r\n".utf8))
-            var request = URLRequest(url: home.base.appendingPathComponent("api/import"), timeoutInterval: 120)
+            let body = try await Task.detached { try Self.form(file, page: page, edge: edge) }.value
+            var request = URLRequest(url: home.base.appendingPathComponent("api/import"), timeoutInterval: 300)
             request.httpMethod = "POST"
             request.setValue("Bearer \(home.token)", forHTTPHeaderField: "Authorization")
             request.setValue("multipart/form-data; boundary=\(edge)", forHTTPHeaderField: "Content-Type")
-            let (data, _) = try await URLSession.shared.upload(for: request, from: body)
-            let answer = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let (data, _) = try await URLSession.shared.upload(for: request, fromFile: body)
+            let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             if let ids = answer?["ids"] as? [String], !ids.isEmpty {
-                done?(.designs(ids))
+                done(.designs(ids))
             } else {
                 problem = answer?["error"] as? String ?? "Plinth could not use that file."
             }
@@ -116,17 +110,35 @@ final class SiteModel: NSObject, ObservableObject {
             problem = "The file did not reach your computer. \(error.localizedDescription)"
         }
     }
+
+    /// The form as a file next to the model, copied in pieces: models can be larger than the memory a phone gives an app.
+    private nonisolated static func form(_ file: URL, page: String, edge: String) throws -> URL {
+        let made = file.deletingLastPathComponent().appendingPathComponent("\(edge).form")
+        FileManager.default.createFile(atPath: made.path, contents: nil)
+        let out = try FileHandle(forWritingTo: made), model = try FileHandle(forReadingFrom: file)
+        defer {
+            try? out.close()
+            try? model.close()
+        }
+        func write(_ text: String) throws { try out.write(contentsOf: Data(text.utf8)) }
+        try write("--\(edge)\r\nContent-Disposition: form-data; name=\"page\"\r\n\r\n\(page)\r\n")
+        try write("--\(edge)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(file.lastPathComponent)\"\r\n\r\n")
+        while let piece = try model.read(upToCount: 1 << 20), !piece.isEmpty { try out.write(contentsOf: piece) }
+        try write("\r\n--\(edge)--\r\n")
+        return made
+    }
 }
 
 extension SiteModel: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         if let url = action.request.url, take(url) { return .cancel }
         if action.shouldPerformDownload { return .download }
-        return ["http", "https", "about", "blob", "data"].contains(action.request.url?.scheme ?? "") ? .allow : .cancel
+        return ["http", "https", "about", "blob", "data"].contains(action.request.url?.scheme?.lowercased() ?? "") ? .allow : .cancel
     }
 
     func webView(_ web: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-        response.canShowMIMEType ? .allow : .download
+        let head = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
+        return head.hasPrefix("attachment") || !response.canShowMIMEType ? .download : .allow
     }
 
     func webView(_ web: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
@@ -152,7 +164,7 @@ extension SiteModel: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        files.removeValue(forKey: ObjectIdentifier(download))
+        if let file = files.removeValue(forKey: ObjectIdentifier(download)) { Downloads.drop(file) }
         busy = false
         problem = error.localizedDescription
     }

@@ -24,7 +24,10 @@ fn find(names: &[&str], extra: &[PathBuf]) -> Option<PathBuf> {
 /// Apps started from a dock or menu do not get the terminal's PATH, so the usual places are tried too.
 pub fn cli(provider: &str) -> Option<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
-    let common = |exe: &str| vec![home.join(".local/bin").join(exe), PathBuf::from("/opt/homebrew/bin").join(exe), PathBuf::from("/usr/local/bin").join(exe)];
+    let mut places: Vec<PathBuf> = [".local/bin", ".volta/bin", ".bun/bin", ".npm-global/bin"].iter().map(|d| home.join(d)).chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]).collect();
+    // nvm keeps one folder per version of node.
+    places.extend(std::fs::read_dir(home.join(".nvm/versions/node")).into_iter().flatten().flatten().map(|e| e.path().join("bin")));
+    let common = |exe: &str| places.iter().map(|d| d.join(exe)).collect::<Vec<_>>();
     match provider {
         "claude" => find(&["claude"], &[common("claude"), vec![home.join(".claude/local/claude"), home.join(".local/bin/claude.exe")]].concat()),
         "codex" => find(&["codex"], &[common("codex"), vec![home.join("AppData/Local/Programs/OpenAI/Codex/bin/codex.exe"), home.join("AppData/Roaming/npm/codex.cmd")]].concat()),
@@ -42,10 +45,12 @@ pub fn start(exe: &Path) -> Command {
             c.env_remove(k);
         }
     }
-    // Inside a Linux AppImage, bundled Ubuntu libraries in LD_LIBRARY_PATH crash host binaries (curl, bash, claude, etc.).
-    if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
-        for k in ["LD_LIBRARY_PATH", "LD_PRELOAD", "APPIMAGE", "APPDIR", "OWD", "ARGV0", "GSETTINGS_SCHEMA_DIR", "GTK_PATH", "GIO_EXTRA_MODULES"] {
-            c.env_remove(k);
+    // One installed with npm needs the node next to it, which an app started from a dock does not find by itself.
+    if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        let all = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&old));
+        if let Ok(path) = std::env::join_paths(all) {
+            c.env("PATH", path);
         }
     }
     c

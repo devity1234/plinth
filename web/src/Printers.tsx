@@ -30,6 +30,7 @@ function Card({ p }: { p: Printer }) {
   const [remove, setRemove] = useState(false);
   const [name, setName] = useState(p.name);
   const running = live?.state === "printing" || live?.state === "paused";
+  const sending = use((s) => s.queue.some((j) => j.printer === p.id && j.state === "sending"));
   useEffect(() => void (edit && api<string[]>("/machines").then(setMachines).catch(() => {})), [edit]);
 
   return (
@@ -61,7 +62,7 @@ function Card({ p }: { p: Printer }) {
         </div>
       )}
       {live && live.nozzles.length > 0 && <Heads p={p} live={live} />}
-      {!running && <div className="border-t"><PlateCheck p={p} live={live} /></div>}
+      {!running && !sending && <div className="border-t"><PlateCheck p={p} live={live} /></div>}
 
       <Modal open={edit} onClose={() => setEdit(false)} title="Change printer">
         <div className="grid gap-4">

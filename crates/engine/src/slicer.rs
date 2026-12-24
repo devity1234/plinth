@@ -317,6 +317,9 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats, paint
     let made = work.join("out/plate_1.gcode");
     if !made.is_file() {
         let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        if let Some(why) = tools::too_old(&text) {
+            bail!("{why}");
+        }
         let why = text.lines().rev().find(|l| l.contains("[error]") || l.contains("error")).unwrap_or("it gave no reason");
         bail!("The slicer could not prepare this model: {}", why.rsplit(']').next().unwrap_or(why).trim());
     }

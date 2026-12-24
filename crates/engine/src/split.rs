@@ -119,6 +119,9 @@ pub fn split(soup: &[[V3; 3]], codes: &BTreeMap<u32, String>, room: V3) -> Resul
     if parts.len() > 1 {
         parts.iter_mut().for_each(|p| stand(p, room));
     }
+    if parts.is_empty() {
+        bail!("This model could not be cut into parts. Try it a little smaller, or ask the AI for a simpler shape.");
+    }
     let count = parts.len();
     let mut items: Vec<(Piece, bool)> = parts.into_iter().map(|p| (p, true)).collect();
     // Large ones first, and the pins into whatever gaps are left.
@@ -171,7 +174,10 @@ fn places(m: &Mesh, a: usize, room: f32) -> Vec<f32> {
                 let bare = s.regions().iter().filter(|r| !s.spots(r, &[]).iter().any(|c| c.1 >= (HOLES[1].0 + WALL) as f64)).count();
                 (bare * 4 + usize::from(sliver) * 3 + s.loops.len(), (d - even).abs())
             };
-            tries.into_iter().map(|d| (d, score(d))).min_by(|x, y| x.1 .0.cmp(&y.1 .0).then(x.1 .1.total_cmp(&y.1 .1))).map_or(even, |x| x.0)
+            let best = tries.into_iter().map(|d| (d, score(d))).min_by(|x, y| x.1 .0.cmp(&y.1 .0).then(x.1 .1.total_cmp(&y.1 .1))).map_or(even, |x| x.0);
+            // Exactly on a flat face there is no telling which side it belongs to, so the cut moves a hair away from it.
+            let on = |d: f32| m.v.iter().any(|p| (p[a] - d).abs() < 0.004);
+            (0..8).map(|k| best + k as f32 * 0.01).find(|d| !on(*d)).unwrap_or(best)
         })
         .collect()
 }

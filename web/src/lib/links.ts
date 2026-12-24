@@ -13,7 +13,7 @@ export function tellPhone(what: "add" | "lost") {
   else if (shell === "ios") native.webkit?.messageHandlers?.plinth?.postMessage({ [what]: true });
 }
 
-use.subscribe((s, was) => { if (s.link === "lost" && was.link !== "lost") tellPhone("lost"); });
+use.subscribe((s, was) => { if (s.link !== was.link && (s.link === "lost" || s.link === "unpaired")) tellPhone("lost"); });
 
 /** The address, when the text is nothing but a link. */
 export function linkIn(text: string): string | null {

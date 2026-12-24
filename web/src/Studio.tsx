@@ -32,7 +32,6 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   const design = use((s) => (id ? s.designs[id] : undefined));
   const defaults = use((s) => s.settings?.defaults);
   const queue = use((s) => s.queue);
-  const live = use((s) => s.live);
   const version = design && (design.versions.find((v) => v.n === n) ?? newest(design));
   const [angle, setAngle] = useState<Angle | null>(null);
   const [colour, setColour] = useState<string | null>(null);
@@ -63,10 +62,12 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   const jobs = version ? queue.filter((j) => j.design === id && j.version === version.n) : [];
   const job = jobs.find(busy) ?? jobs.find((j) => j.state === "waiting") ?? jobs.at(-1);
   const printing = job?.state === "printing" ? job : undefined;
-  const now = printing && live[printing.printer];
+  const now = use((s) => (printing ? s.live[printing.printer] : undefined));
   const plates = version?.status !== "working" && version?.slice ? version.parts?.plates : undefined;
   // Until someone picks a plate it is the one on the printer. The whole thing has no lines to watch, only a plate has.
-  const pick = plates && (chosen === undefined ? (printing?.plate ?? null) : chosen);
+  const wish = chosen === undefined ? (printing?.plate ?? null) : chosen;
+  // Slicing it again can leave fewer plates than there were.
+  const pick = plates && (wish && wish <= plates.length ? wish : null);
   const plate = plates && preview && !pick ? 1 : pick;
   const onIt = !!now && (printing!.plate ?? null) === (plate ?? null);
   const lines = version?.slice && (onIt || preview) ? pathUrl(design!, version, plate) : null;

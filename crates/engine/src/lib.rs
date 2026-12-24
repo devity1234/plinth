@@ -22,7 +22,9 @@ pub mod store;
 pub mod tools;
 
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf};
+
+type Router = axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr>;
 
 /// So the window can listen along without its own copy of tokio.
 pub use tokio::sync::broadcast::error as events;
@@ -46,17 +48,47 @@ pub fn data_dir() -> PathBuf {
 
 /// Opens the data folder, starts the queue and serves the interface. Keeps running in the background.
 pub async fn start(dir: PathBuf, port: u16) -> Result<Running> {
+    // First of all: two engines on one data folder would overwrite each other's queue.
+    let door = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
+    if door.is_err() && is_plinth(port).await {
+        anyhow::bail!("Plinth is already running on this computer. Close the other one first.");
+    }
     let app = store::App::open(dir)?;
+    let local = match door {
+        Ok(l) => l,
+        // Paired phones know the usual port, so with them another one would only look like Plinth is off.
+        Err(_) if app.settings().remote => anyhow::bail!("Another program uses port {port}, which your phone needs to reach Plinth. Close that program and open Plinth again."),
+        Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.context("This computer did not give Plinth a port to work on")?,
+    };
+    let port = local.local_addr()?.port();
     app.port.store(port, std::sync::atomic::Ordering::Relaxed);
-    let router = server::router(app.clone());
-    let local = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("Port {port} is taken. Is Plinth already open?"))?;
-    let url = format!("http://{}", local.local_addr()?);
+    let router = server::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let url = format!("http://127.0.0.1:{port}");
     let token = app.saved.lock().token.clone();
     let r = router.clone();
     tokio::spawn(async move { axum::serve(local, r).await });
     tokio::spawn(remote(app.clone(), router, port));
     tokio::spawn(queue::run(app.clone()));
     Ok(Running { url, token, app })
+}
+
+/// Whether the program behind a port is another Plinth.
+async fn is_plinth(port: u16) -> bool {
+    let ask = reqwest::Client::new().get(format!("http://127.0.0.1:{port}/api/state")).timeout(std::time::Duration::from_secs(3)).send();
+    match ask.await {
+        Ok(r) => r.text().await.is_ok_and(|t| t.contains("This device is not paired")),
+        Err(_) => false,
+    }
+}
+
+/// Ends what is running, so no AI or slicer keeps working after Plinth is gone.
+pub async fn stop(app: &store::Shared) {
+    let running: Vec<_> = app.running.lock().values().cloned().collect();
+    if running.is_empty() {
+        return;
+    }
+    running.iter().for_each(|t| t.cancel());
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
 }
 
 /// This computer's own addresses at home and on a private network such as Tailscale. Never public ones.
@@ -75,7 +107,7 @@ pub fn addresses() -> Vec<String> {
 }
 
 /// Opens the door to other devices only while the user has it switched on.
-async fn remote(app: store::Shared, router: axum::Router, port: u16) {
+async fn remote(app: store::Shared, router: Router, port: u16) {
     let mut doors: std::collections::HashMap<String, tokio::task::JoinHandle<()>> = Default::default();
     loop {
         // Looked up again and again: a laptop changes networks.

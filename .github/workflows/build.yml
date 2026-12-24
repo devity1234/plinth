@@ -115,8 +115,11 @@ jobs:
         run: |
           Start-Process "$env:LOCALAPPDATA\Plinth\uninstall.exe" -ArgumentList /S -Wait
           $msi = (Get-ChildItem built -Recurse -Filter 'Plinth*.msi').FullName
-          Start-Process msiexec -ArgumentList "/i `"$msi`" /qn" -Wait
-          python release/desktop.py opens -- "$env:ProgramFiles\Plinth\plinth.exe"
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v msi.log" -Wait -PassThru; "msiexec said $($p.ExitCode)"
+          # It goes where Plinth was before, so look in both places.
+          $exe = (Get-ChildItem $env:ProgramFiles, "$env:LOCALAPPDATA\Plinth" -Recurse -Depth 1 -Filter plinth.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName; "installed at $exe"
+          if (-not $exe) { Get-Content msi.log -Tail 60; exit 1 }
+          python release/desktop.py opens -- $exe
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: seen-on-windows, path: seen }
@@ -154,7 +157,11 @@ jobs:
     if: ${{ !cancelled() && (inputs.run || needs.linux.result == 'success') }}
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-22.04, ubuntu-24.04] }
+      matrix:
+        include:
+          - { os: ubuntu-24.04, how: full }
+          # Snapmaker's slicer needs a newer system than this one, so here Plinth only has to open and say so.
+          - { os: ubuntu-22.04, how: opens }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     permissions: { actions: read, contents: read }
@@ -167,12 +174,13 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q "$PWD"/$(find built -name 'Plinth*.deb') xvfb imagemagick xdotool
           (Xvfb :9 -screen 0 1440x900x24 >/dev/null 2>&1 &); sleep 2
-          python3 release/desktop.py full -- plinth
+          # A real desktop has a session bus. Without one every program waits half a minute for it.
+          dbus-run-session -- python3 release/desktop.py ${{ matrix.how }} -- plinth
       - name: The AppImage
         if: ${{ !cancelled() }}
         run: |
           chmod +x $(find built -name 'Plinth*.AppImage')
-          APPIMAGE_EXTRACT_AND_RUN=1 python3 release/desktop.py opens -- "$PWD"/$(find built -name 'Plinth*.AppImage')
+          APPIMAGE_EXTRACT_AND_RUN=1 dbus-run-session -- python3 release/desktop.py opens -- "$PWD"/$(find built -name 'Plinth*.AppImage')
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "seen-on-${{ matrix.os }}", path: seen }

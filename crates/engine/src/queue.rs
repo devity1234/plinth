@@ -22,6 +22,9 @@ pub fn add(app: &App, design: &str, n: u32, printer: &str, copies: u32, only: Op
         Some(_) => vec![(Some(1), d.title.clone(), s.minutes, s.grams)],
         None => vec![(None, d.title.clone(), s.minutes, s.grams)],
     };
+    if plates.is_empty() {
+        bail!("This print has no plate {} any more. Queue the whole print again.", only.unwrap_or(1));
+    }
     app.change(|a| {
         for (plate, title, minutes, grams) in (0..copies.clamp(1, 50)).flat_map(|_| plates.clone()) {
             let id = uuid::Uuid::new_v4().simple().to_string();
@@ -101,6 +104,8 @@ async fn watch(app: Shared, id: String) {
             Ok(live) => {
                 misses = 0;
                 publish(&app, &id, live.clone());
+                // Asking took a moment, in which the person may have taken their yes back.
+                let Some(p) = app.printer(&id) else { return };
                 if !live.filaments.is_empty() && live.filaments != p.spools {
                     let spools = live.filaments.clone();
                     app.change(|a| {
@@ -110,8 +115,8 @@ async fn watch(app: Shared, id: String) {
                     });
                 }
                 follow(&app, &p, &live);
-                // Whoever started it, something is on the plate now.
-                if p.plate_clear && matches!(live.state.as_str(), "printing" | "paused") {
+                // Whoever started it, something is on the plate now. After an error nobody knows.
+                if p.plate_clear && matches!(live.state.as_str(), "printing" | "paused" | "error") {
                     used(&app, &id);
                 }
                 if let Some(job) = next(&app, &p, &live) {
@@ -148,8 +153,11 @@ fn used(app: &App, id: &str) {
 }
 
 fn publish(app: &App, id: &str, live: Live) {
-    app.emit("live", serde_json::json!({ "id": id, "live": live }));
-    app.live.lock().insert(id.into(), live);
+    let before = app.live.lock().insert(id.into(), live.clone());
+    // An idle printer says the same every second. Windows only need to hear what is new.
+    if before.as_ref() != Some(&live) {
+        app.emit("live", serde_json::json!({ "id": id, "live": live }));
+    }
 }
 
 /// Matches what the printer reports to the job that is running on it.
@@ -213,43 +221,108 @@ async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
             }
         })
         .await?;
-        // The upload takes a while. Check that nobody cancelled it or used the plate in the meantime.
-        let still = app.saved.lock().queue.iter().any(|j| j.id == job.id && j.state == JobState::Sending);
-        if !still {
-            return Ok(false);
-        }
+        // The upload takes a while, in which someone may have used the printer.
         let now = printers::status(app, &p.link).await?;
         if !matches!(now.state.as_str(), "idle" | "done" | "cancelled") {
             bail!("The printer got busy with something else");
         }
-        // From here on the plate counts as used, even if the start fails halfway.
-        app.change(|s| {
-            if let Some(p) = s.printers.iter_mut().find(|x| x.id == p.id) {
-                p.plate_clear = false;
-            }
-            if let Some(j) = s.queue.iter_mut().find(|j| j.id == job.id) {
-                (j.state, j.file, j.started_at, j.sent) = (JobState::Printing, name.clone(), Some(chrono::Utc::now()), 1.0);
-            }
-        });
-        printers::start(app, p, &name, &tools).await?;
-        anyhow::Ok(true)
+        if app.change(|s| claim(s, &p.id, &job.id, &name)) {
+            printers::start(app, p, &name, &tools).await?;
+        }
+        anyhow::Ok(())
     }
     .await;
     if let Err(e) = r {
-        edit_job(app, &job.id, |j| {
-            (j.state, j.error, j.ended_at) = (JobState::Failed, Some(format!("{e:#}")), Some(chrono::Utc::now()));
-        });
+        app.change(|s| failed(s, &p.id, &job.id, format!("{e:#}")));
+    }
+}
+
+/// The last look before a print starts: is it still wanted, and does the yes for the plate still stand? Takes the yes,
+/// so from here on the plate counts as used, even if the start fails halfway.
+fn claim(s: &mut Saved, printer: &str, job: &str, file: &str) -> bool {
+    let Some(j) = s.queue.iter_mut().find(|j| j.id == job && j.state == JobState::Sending) else { return false };
+    let clear = s.printers.iter_mut().find(|p| p.id == printer).is_some_and(|p| std::mem::take(&mut p.plate_clear));
+    if clear {
+        (j.state, j.file, j.started_at, j.sent) = (JobState::Printing, file.into(), Some(chrono::Utc::now()), 1.0);
+    } else {
+        (j.state, j.sent) = (JobState::Waiting, 0.0);
+    }
+    clear
+}
+
+/// A yes counts for one print. When that one fails, the next has to ask again.
+fn failed(s: &mut Saved, printer: &str, job: &str, why: String) {
+    if let Some(p) = s.printers.iter_mut().find(|p| p.id == printer) {
+        p.plate_clear = false;
+    }
+    // Someone may have cancelled it in the meantime. Then it stays cancelled.
+    if let Some(j) = s.queue.iter_mut().find(|j| j.id == job && matches!(j.state, JobState::Sending | JobState::Printing)) {
+        (j.state, j.error, j.ended_at) = (JobState::Failed, Some(why), Some(chrono::Utc::now()));
     }
 }
 
 pub async fn cancel(app: &App, id: &str) -> Result<()> {
     let job = app.saved.lock().queue.iter().find(|j| j.id == id).cloned().context("That job is gone")?;
-    if job.state == JobState::Printing {
-        let p = app.printer(&job.printer).context("That printer is gone")?;
-        printers::action(app, &p, "cancel").await?;
+    let mut note = None;
+    if let (JobState::Printing, Some(p)) = (job.state, app.printer(&job.printer)) {
+        let live = app.live.lock().get(&p.id).cloned().unwrap_or(Live { state: "offline".into(), ..Default::default() });
+        let fresh = job.started_at.is_some_and(|t| chrono::Utc::now() - t < chrono::Duration::seconds(20));
+        let running = matches!(live.state.as_str(), "printing" | "paused");
+        // Never stops a print that somebody else started after this one.
+        if (running && (live.file == job.file || live.file.is_empty())) || (fresh && !running) {
+            printers::action(app, &p, "cancel").await?;
+        } else if live.state == "offline" {
+            // Otherwise a printer that never comes back would hold this job forever.
+            note = Some("The printer did not answer, so it may still be printing. Check it yourself.".to_string());
+        }
     }
     if matches!(job.state, JobState::Printing | JobState::Sending | JobState::Waiting) {
-        edit_job(app, id, |j| (j.state, j.ended_at) = (JobState::Cancelled, Some(chrono::Utc::now())));
+        app.change(|s| {
+            if job.state == JobState::Sending {
+                failed(s, &job.printer, id, String::new());
+            }
+            if let Some(j) = s.queue.iter_mut().find(|j| j.id == id) {
+                (j.state, j.error, j.ended_at) = (JobState::Cancelled, note, Some(chrono::Utc::now()));
+            }
+        });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(clear: bool, state: JobState) -> Saved {
+        let mut s = Saved::default();
+        s.printers.push(Printer { id: "p".into(), name: "p".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: clear, spools: vec![] });
+        for id in ["a", "b"] {
+            s.queue.push(Job { id: id.into(), design: "d".into(), version: 1, plate: None, title: "Cube".into(), printer: "p".into(), file: "x".into(), state: if id == "a" { state } else { JobState::Waiting }, added_at: chrono::Utc::now(), started_at: None, ended_at: None, minutes: 1, grams: 1.0, sent: 0.5, error: None });
+        }
+        s
+    }
+
+    #[test]
+    fn a_yes_counts_for_one_print() {
+        let mut s = saved(true, JobState::Sending);
+        assert!(claim(&mut s, "p", "a", "f"));
+        assert!(s.queue[0].state == JobState::Printing && !s.printers[0].plate_clear);
+
+        // Failing on the way takes the yes with it, so the next print cannot start on its own.
+        let mut s = saved(true, JobState::Sending);
+        failed(&mut s, "p", "a", "no network".into());
+        assert!(s.queue[0].state == JobState::Failed && !s.printers[0].plate_clear && s.queue[1].state == JobState::Waiting);
+    }
+
+    #[test]
+    fn a_yes_taken_back_during_the_upload_stops_the_start() {
+        let mut s = saved(false, JobState::Sending);
+        assert!(!claim(&mut s, "p", "a", "f"));
+        assert!(s.queue[0].state == JobState::Waiting);
+        // Cancelled during the upload: neither started nor turned into a failure later.
+        let mut s = saved(true, JobState::Cancelled);
+        assert!(!claim(&mut s, "p", "a", "f"));
+        failed(&mut s, "p", "a", "late".into());
+        assert!(s.queue[0].state == JobState::Cancelled && s.queue[0].error.is_none());
+    }
 }

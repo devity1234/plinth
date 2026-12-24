@@ -45,6 +45,8 @@ export class Scene {
   /** Paint sits a hair in front of the surface it is on. */
   private coat = new THREE.MeshStandardMaterial({ roughness: 0.62, side: THREE.DoubleSide, vertexColors: true, clippingPlanes: [this.below], polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   painter: Painter | null = null;
+  /** The model that can be painted on. Getting ready for that takes a while for a large one, so it waits until it is needed. */
+  private bare: THREE.BufferGeometry | null = null;
   private paint: PaintFile | null = null;
   private brush: Brush | null = null;
   private stroke: { last: Hit | null; down: [number, number]; to: number } | null = null;
@@ -269,7 +271,7 @@ export class Scene {
     const turn = ++this.loading;
     this.aim = null;
     // Paint that arrives from here on is for the new model, not for the one still on screen.
-    this.painter = null;
+    this.painter = this.bare = null;
     if (!url) {
       this.clear();
       return;
@@ -281,12 +283,9 @@ export class Scene {
     this.box.copy(g.boundingBox!);
     const solid = new THREE.Mesh(g, this.solid);
     solid.castShadow = solid.receiveShadow = true;
-    this.painter = new Painter(g.attributes.position.array as Float32Array, g.attributes.normal.array as Float32Array);
-    const coat = new THREE.Mesh(this.painter.geometry, this.coat);
-    coat.receiveShadow = true;
-    // Its size changes with every stroke; measuring it each time costs more than drawing it.
-    coat.frustumCulled = false;
-    this.model.add(solid, new THREE.Mesh(g, this.ghost), coat);
+    this.bare = g;
+    this.model.add(solid, new THREE.Mesh(g, this.ghost));
+    if (this.brush) this.ready();
     this.setPaint(this.paint);
     this.loaded++;
     this.light();
@@ -296,9 +295,20 @@ export class Scene {
     this.wake(1600);
   }
 
+  private ready() {
+    const g = this.bare;
+    if (this.painter || !g) return;
+    this.painter = new Painter(g.attributes.position.array as Float32Array, g.attributes.normal.array as Float32Array);
+    const coat = new THREE.Mesh(this.painter.geometry, this.coat);
+    coat.receiveShadow = true;
+    // Its size changes with every stroke; measuring it each time costs more than drawing it.
+    coat.frustumCulled = false;
+    this.model.add(coat);
+  }
   /** Paint that was saved with the model. */
   setPaint(p: PaintFile | null) {
     this.paint = p;
+    if (p && Object.keys(p.faces).length) this.ready();
     if (!this.painter) return;
     this.painter.load(p);
     this.painter.draw();
@@ -320,6 +330,10 @@ export class Scene {
     // On a phone the view grows and shrinks with the painting tools, so the model is fitted to it again.
     if (!b !== !this.brush) this.refit = performance.now() + 600;
     this.brush = b;
+    if (b && !this.painter) {
+      this.ready();
+      this.setPaint(this.paint);
+    }
     this.stroke = null;
     this.controls.enabled = true;
     this.renderer.domElement.style.cursor = b ? "crosshair" : "";
@@ -430,7 +444,7 @@ export class Scene {
       m.geometry.dispose();
       this.model.remove(m);
     }
-    this.painter = null;
+    this.painter = this.bare = null;
     this.loaded++;
     this.wake();
   }
@@ -558,7 +572,17 @@ export class Scene {
     this.resize.disconnect();
     this.controls.dispose();
     this.clear();
+    this.scene.traverse((o) => {
+      const { geometry, material } = o as THREE.Mesh;
+      geometry?.dispose();
+      for (const m of [material].flat()) m?.dispose();
+      (o as THREE.InstancedMesh).isInstancedMesh && (o as THREE.InstancedMesh).dispose();
+    });
+    for (const m of [this.solid, this.ghost, this.coat]) m.dispose();
+    this.sun.dispose();
     this.renderer.dispose();
+    // Browsers only allow a few 3D views at a time and are slow to notice that one is gone.
+    this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
 }

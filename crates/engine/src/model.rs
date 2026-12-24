@@ -297,7 +297,7 @@ pub struct Printer {
     pub spools: Vec<Filament>,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Live {
     /// offline, idle, printing, paused, done, cancelled, error

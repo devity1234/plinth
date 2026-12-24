@@ -29,7 +29,6 @@ sha2 = "0.10"
 spade = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
-tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 which = "7"
