@@ -5,26 +5,30 @@ from lib import *
 def adb(*a, **k): return subprocess.run(["adb", *a], capture_output=True, text=True, errors="replace", **k).stdout
 def shell(line): return adb("shell", line)
 def shot(name): (OUT / f"android-{name}.png").write_bytes(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)
+def press(n):
+    a = [int(x) for x in re.findall(r"\d+", n.get("bounds"))]; shell(f"input tap {(a[0] + a[2]) // 2} {(a[1] + a[3]) // 2}")
 def seen():
     """Everything on the screen, also inside the page. Android refuses while something moves, so ask again."""
     for _ in range(5):
         if "dumped" in shell("uiautomator dump /sdcard/ui.xml 2>&1"):
-            try: return list(xml.fromstring(shell("cat /sdcard/ui.xml")).iter("node"))
-            except xml.ParseError: pass
+            try: nodes = list(xml.fromstring(shell("cat /sdcard/ui.xml")).iter("node"))
+            except xml.ParseError: continue
+            hung = next((n.get("text") for n in nodes if "isn't responding" in n.get("text", "").replace("\u2019", "'")), "")
+            # The emulator's own start screen likes to hang and puts a question over everything. About Plinth it would be a real failure.
+            if not hung or hung.startswith("Plinth"): return nodes
+            print("  the emulator says:", hung); press(next(n for n in nodes if n.get("text") == "Wait"))
         time.sleep(1)
     return []
 def words(): return " | ".join(t for n in seen() for t in (n.get("text"), n.get("content-desc")) if t)
 def tap(what):
     """By the id of a button of the app, or the words on something in the page."""
-    n = next(n for n in seen() if n.get("resource-id", "").endswith("/" + what) or (n.get("text") or n.get("content-desc") or "").startswith(what)); a = [int(x) for x in re.findall(r"\d+", n.get("bounds"))]
-    shell(f"input tap {(a[0] + a[2]) // 2} {(a[1] + a[3]) // 2}")
+    press(next(n for n in seen() if n.get("resource-id", "").endswith("/" + what) or (n.get("text") or n.get("content-desc") or "").startswith(what)))
 def alive(): return shell("pidof studio.plinth").strip()
 def page(): return until(lambda: any(w in words() for w in ("New design", "Describe something", "What are we printing")), 60, 1)
 
 paired = "opens" not in sys.argv
 sdk = shell("getprop ro.build.version.sdk").strip(); print("Android", shell("getprop ro.build.version.release").strip(), "SDK", sdk)
 adb("logcat", "-c")
-# The emulator's own start screen likes to hang and then puts a question over everything.
 shell("settings put global hide_error_dialogs 1")
 ok("installs", "Success" in adb("install", "-r", "Plinth-Android.apk")); print(re.findall(r"version(?:Name|Code)=\S+", shell("dumpsys package studio.plinth")))
 shell("am start -W -n studio.plinth/.MainActivity"); time.sleep(5); shot("1-first-start")
