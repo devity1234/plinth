@@ -1,0 +1,322 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { STLLoader } from "three/addons/loaders/STLLoader.js";
+import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
+import { Print, Toolpath } from "./print-scene";
+
+const css = (name: string) => new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue(name).trim());
+
+/** How far along the print is: what the printer says, or a place in the preview. */
+export type Moment = { live: true; progress: number; layer: number | null } | { live: false; at: number; playing: boolean };
+/** Seconds the preview takes from the first line to the last. */
+const PLAY = 24;
+
+/** The build plate with the model on it. Draws only when something changes, so an open window costs nothing. */
+export class Scene {
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(32, 1, 1, 6000);
+  private controls: OrbitControls;
+  private plate: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  private sun = new THREE.DirectionalLight(0xffffff, 2.6);
+  private below = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+  private above = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  private solid = new THREE.MeshStandardMaterial({ roughness: 0.62, side: THREE.DoubleSide, clippingPlanes: [this.below] });
+  private ghost = new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.16, depthWrite: false, clippingPlanes: [this.above] });
+  private model = new THREE.Group();
+  private box = new THREE.Box3(new THREE.Vector3(-45, -45, 0), new THREE.Vector3(45, 45, 60));
+  private frame = 0;
+  private until = 0;
+  private built = 0;
+  private goal = 1;
+  private print: Print | null = null;
+  private tools: string[] | null = null;
+  private moment: Moment | null = null;
+  /** Share of the print time on screen. */
+  private f = 0;
+  private told = { f: 0, at: 0, rate: 0 };
+  private before = 0;
+  private colour = "#2F6FDE";
+  onPlay?: (f: number, layer: number, layers: number) => void;
+  private flight: { from: THREE.Spherical; to: THREE.Spherical; at: number } | null = null;
+  private loading = 0;
+  /** Set when the user picks an angle, so a model that finishes loading later doesn't turn it back. */
+  private aim: [number, number] | null = null;
+  private lift = 0;
+  private calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  private resize: ResizeObserver;
+
+  constructor(private host: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.localClippingEnabled = true;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.domElement.className = "block size-full touch-none outline-none";
+    host.append(this.renderer.domElement);
+
+    this.camera.up.set(0, 0, 1);
+    this.camera.position.set(210, -330, 210);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.09;
+    this.controls.addEventListener("change", () => this.wake());
+    this.controls.addEventListener("start", () => (this.flight = null));
+
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.radius = 6;
+    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.normalBias = 0.4;
+    const rim = new THREE.DirectionalLight(0xffffff, 0.9);
+    rim.position.set(-200, 260, 120);
+    const front = new THREE.DirectionalLight(0xffffff, 0.8);
+    front.position.set(-160, -260, 60);
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a949c, 1.7), this.sun, this.sun.target, rim, front, this.model);
+
+    this.plate = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.ShaderMaterial({
+        transparent: true,
+        uniforms: { size: { value: new THREE.Vector2(270, 270) }, base: { value: new THREE.Color() }, line: { value: new THREE.Color() } },
+        vertexShader: `varying vec2 p; uniform vec2 size; void main(){ p = position.xy * size; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 0., 1.); }`,
+        fragmentShader: `varying vec2 p; uniform vec2 size; uniform vec3 base; uniform vec3 line;
+          float grid(float s){ vec2 c = p / s; vec2 w = fwidth(c); vec2 g = abs(fract(c - .5) - .5) / w; return (1. - min(min(g.x, g.y), 1.)) * (1. - smoothstep(.15, .5, max(w.x, w.y))); }
+          void main(){
+            float r = 9.; vec2 q = abs(p) - size * .5 + r; float d = length(max(q, 0.)) + min(max(q.x, q.y), 0.) - r;
+            float edge = 1. - smoothstep(0., fwidth(d), d);
+            float ink = max(grid(10.) * .22, grid(50.) * .5);
+            ink = max(ink, (1. - smoothstep(0., fwidth(d) * 1.4, abs(d + .8))) * .9);
+            gl_FragColor = vec4(mix(base, line, ink), edge);
+            #include <colorspace_fragment>
+          }`,
+      }),
+    );
+    this.plate.frustumCulled = false;
+    this.plate.position.z = -0.15;
+    const shade = new THREE.Mesh(new THREE.PlaneGeometry(1200, 1200), new THREE.ShadowMaterial({ opacity: 0.28 }));
+    shade.receiveShadow = true;
+    shade.position.z = -0.05;
+    this.scene.add(this.plate, shade);
+
+    this.theme();
+    this.resize = new ResizeObserver(() => this.fitWindow());
+    this.resize.observe(host);
+    this.fitWindow();
+    this.look(38, 27, true);
+  }
+
+  /** Pixels at the bottom covered by the composer; the model is centred in what is left. */
+  setLift(px: number) {
+    this.lift = px;
+    this.fitWindow();
+  }
+  private fitWindow() {
+    const { clientWidth: w, clientHeight: h } = this.host;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.setViewOffset(w, h, 0, this.lift / 2, w, h);
+    this.camera.updateProjectionMatrix();
+    this.wake();
+  }
+
+  theme() {
+    this.plate.material.uniforms.base.value = css("--plate");
+    this.plate.material.uniforms.line.value = css("--plate-line");
+    this.wake();
+  }
+  setPlate(w: number, d: number) {
+    this.plate.material.uniforms.size.value.set(w, d);
+    this.wake();
+  }
+  setColour(hex: string) {
+    this.colour = hex;
+    this.print?.setColour(hex);
+    this.solid.color.set(hex);
+    this.ghost.color.set(hex);
+    this.wake();
+  }
+  /** 1 shows the model whole, 0 only its outline. */
+  setBuilt(x: number) {
+    this.goal = x;
+    if (this.calm) this.built = x;
+    this.wake(1500);
+  }
+
+  /** The real lines of the sliced print. `tools` gives a colour per toolhead for prints with several. */
+  async loadPrint(url: string | null, tools: string[] | null = null) {
+    const turn = ++this.loadingPrint;
+    this.dropPrint();
+    this.tools = tools;
+    if (!url) return;
+    const r = await fetch(url);
+    if (!r.ok) throw new Error("no toolpath");
+    const path = new Toolpath(await r.arrayBuffer());
+    if (turn !== this.loadingPrint) return;
+    this.print = new Print(path, this.colour, this.tools);
+    this.scene.add(this.print.group);
+    if (!this.model.children.length) this.measure(path);
+    this.setMoment(this.moment);
+  }
+  private loadingPrint = 0;
+  private dropPrint() {
+    if (this.print) this.scene.remove(this.print.group);
+    this.print?.dispose();
+    this.print = null;
+    this.wake();
+  }
+  /** A print from another app has no model, so its lines say how large it is. */
+  private measure(p: Toolpath) {
+    const r = [0, 0];
+    for (let i = 0; i < p.lines * 4; i++) r[i & 1] = Math.max(r[i & 1], Math.abs(p.xy[i]) / 50);
+    this.box.set(new THREE.Vector3(-r[0], -r[1], 0), new THREE.Vector3(r[0], r[1], p.z(p.layers - 1)));
+    this.light();
+    this.look(38, 27);
+  }
+
+  /** Null shows the model itself instead of the print. */
+  setMoment(m: Moment | null) {
+    const first = !this.moment;
+    this.moment = m;
+    if (m?.live && this.print) {
+      const p = this.print.path;
+      let f = m.progress;
+      // Printers count progress in different ways, but the layer number is certain.
+      if (m.layer) f = THREE.MathUtils.clamp(f, p.until(Math.min(m.layer, p.layers) - 2), p.until(Math.min(m.layer, p.layers) - 1));
+      const now = performance.now(), gap = now - this.told.at;
+      const rate = !first && gap > 100 && gap < 9000 && f > this.told.f ? (f - this.told.f) / gap : this.told.rate;
+      this.told = { f, at: now, rate: first ? 0 : this.told.rate * 0.6 + rate * 0.4 };
+      if (first) this.f = f;
+    } else if (m && !m.live) this.f = m.at;
+    this.wake(400);
+  }
+
+  /** Turns to a side the user asked for. */
+  show(turn: number, tilt: number) {
+    this.aim = [turn, tilt];
+    this.look(turn, tilt);
+  }
+
+  async load(url: string | null) {
+    const turn = ++this.loading;
+    this.aim = null;
+    if (!url) {
+      this.clear();
+      return;
+    }
+    let g: THREE.BufferGeometry = await new STLLoader().loadAsync(url);
+    if (turn !== this.loading) return;
+    g.deleteAttribute("normal");
+    g = toCreasedNormals(g, 0.6);
+    g.computeBoundingBox();
+    const b = g.boundingBox!;
+    g.translate(-(b.min.x + b.max.x) / 2, -(b.min.y + b.max.y) / 2, -b.min.z);
+    g.computeBoundingBox();
+    this.clear();
+    this.box.copy(g.boundingBox!);
+    const solid = new THREE.Mesh(g, this.solid);
+    solid.castShadow = solid.receiveShadow = true;
+    this.model.add(solid, new THREE.Mesh(g, this.ghost));
+    this.light();
+    // A new model grows from the plate, the way it will be printed.
+    this.built = this.calm ? this.goal : 0;
+    this.look(...(this.aim ?? ([38, 27] as [number, number])));
+    this.wake(1600);
+  }
+  private light() {
+    const r = this.radius();
+    this.sun.position.set(r * 1.6, -r * 1.3, r * 3.2);
+    this.sun.target.position.set(0, 0, 0);
+    Object.assign(this.sun.shadow.camera, { left: -r * 1.7, right: r * 1.7, top: r * 1.7, bottom: -r * 1.7, near: 1, far: r * 8 });
+    this.sun.shadow.camera.updateProjectionMatrix();
+  }
+  private clear() {
+    for (const m of [...this.model.children] as THREE.Mesh[]) {
+      m.geometry.dispose();
+      this.model.remove(m);
+    }
+    this.wake();
+  }
+  private radius = () => Math.max(this.box.getSize(new THREE.Vector3()).length() / 2, 12);
+
+  /** Turns to an angle in degrees: 0 is the front, positive tilt looks from above. */
+  private look(turn: number, tilt: number, now = false) {
+    const centre = new THREE.Vector3(0, 0, this.box.max.z / 2);
+    const usable = Math.max(0.35, 1 - this.lift / (this.host.clientHeight || 1));
+    const fov = 2 * Math.atan(Math.tan((this.camera.fov * Math.PI) / 360) * Math.min(this.camera.aspect, usable));
+    const dist = (this.radius() / Math.sin(fov / 2)) * 1.12;
+    const t = (turn * Math.PI) / 180, e = (Math.min(89.5, Math.max(-89.5, tilt)) * Math.PI) / 180;
+    // phi from the z axis, theta around it.
+    const to = new THREE.Spherical(dist, Math.PI / 2 - e, t);
+    const o = this.camera.position.clone().sub(this.controls.target);
+    const from = new THREE.Spherical(o.length(), Math.acos(THREE.MathUtils.clamp(o.z / o.length(), -1, 1)), Math.atan2(o.x, -o.y));
+    while (from.theta - to.theta > Math.PI) from.theta -= 2 * Math.PI;
+    while (to.theta - from.theta > Math.PI) from.theta += 2 * Math.PI;
+    this.controls.target.copy(centre);
+    if (now || this.calm) this.place(to);
+    else this.flight = { from, to, at: performance.now() };
+    this.wake(900);
+  }
+  private place(s: THREE.Spherical) {
+    const { radius: r, phi, theta } = s;
+    this.camera.position.set(r * Math.sin(phi) * Math.sin(theta), -r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi)).add(this.controls.target);
+    this.camera.lookAt(this.controls.target);
+  }
+
+  private wake(ms = 250) {
+    this.until = Math.max(this.until, performance.now() + ms);
+    this.frame ||= requestAnimationFrame(this.draw);
+  }
+  private draw = (now: number) => {
+    this.frame = 0;
+    if (this.flight) {
+      const x = Math.min(1, (now - this.flight.at) / 700);
+      const k = 1 - (1 - x) ** 4;
+      const { from: a, to: b } = this.flight;
+      this.place(new THREE.Spherical(a.radius + (b.radius - a.radius) * k, a.phi + (b.phi - a.phi) * k, a.theta + (b.theta - a.theta) * k));
+      if (x >= 1) this.flight = null;
+    } else this.controls.update();
+    this.built += (this.goal - this.built) * 0.075;
+    if (Math.abs(this.goal - this.built) < 0.001) this.built = this.goal;
+    const watching = !!this.print && !!this.moment;
+    if (watching) this.advance(now);
+    this.before = now;
+    const z = watching ? this.print!.z : this.built >= 1 ? 1e6 : this.built * this.box.max.z;
+    this.below.constant = z;
+    this.above.constant = -z;
+    // While it grows in for the first time there is nothing to compare with, so no ghost.
+    this.ghost.visible = watching ? this.f < 1 : this.goal < 1;
+    this.solid.visible = !watching;
+    if (this.print) this.print.group.visible = watching;
+    this.renderer.render(this.scene, this.camera);
+    const moving = watching && (this.moment!.live ? this.told.rate > 0 && now - this.told.at < 6000 : this.moment!.playing && this.f < 1);
+    if (now < this.until || this.flight || this.built !== this.goal || moving) this.frame = requestAnimationFrame(this.draw);
+  };
+
+  private advance(now: number) {
+    const m = this.moment!, step = Math.min(100, now - this.before);
+    if (m.live) {
+      // Between two reports the nozzle keeps going at the speed seen so far.
+      const target = Math.min(1, this.told.f + this.told.rate * Math.min(now - this.told.at, 2500));
+      this.f += (target - this.f) * (1 - Math.exp(-step / 260));
+    } else if (m.playing) {
+      this.f = Math.min(1, this.f + step / 1000 / PLAY);
+      this.onPlay?.(this.f, this.print!.layer + 1, this.print!.path.layers);
+    }
+    this.print!.at(this.f);
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.frame);
+    this.frame = -1;
+    this.loading++;
+    this.loadingPrint++;
+    this.dropPrint();
+    this.resize.disconnect();
+    this.controls.dispose();
+    this.clear();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

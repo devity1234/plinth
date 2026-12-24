@@ -1,0 +1,20 @@
+[package]
+name = "plinth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "From an idea to a finished 3D print"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+plinth-engine = { path = "../crates/engine" }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

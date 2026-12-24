@@ -1,0 +1,124 @@
+@import "tailwindcss";
+@import "@fontsource-variable/instrument-sans/wdth.css";
+
+/* The interface is neutral so the only strong colour on screen is the plastic:
+   --filament is set from the design being shown. */
+@custom-variant dark (&:is([data-theme="dark"] *));
+
+:root {
+  color-scheme: light;
+  --bench: #e6e9eb;
+  --plate: #f3f5f6;
+  --plate-line: #a9b3ba;
+  --background: #f4f6f7;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --foreground: #171c20;
+  --muted-foreground: #5b666e;
+  --accent: rgb(23 28 32 / 6%);
+  --border: rgb(23 28 32 / 11%);
+  --ring: #2f6fde;
+  --ink: #171c20;
+  --ink-foreground: #ffffff;
+  --good: #14794a;
+  --warn: #8f5a00;
+  --bad: #bd2c22;
+  --filament: #2f6fde;
+  --glass-opacity: 86%;
+  --glass-blur: 14px;
+  --glass-saturation: 1.1;
+  --control-radius: 9px;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bench: #20262b;
+  --plate: #2c343a;
+  --plate-line: #56636c;
+  --background: #181d21;
+  --card: #262d33;
+  --popover: #2a3238;
+  --foreground: #eef1f3;
+  --muted-foreground: #9eabb4;
+  --accent: rgb(255 255 255 / 7%);
+  --border: rgb(255 255 255 / 10%);
+  --ring: #7eacff;
+  --ink: #eef1f3;
+  --ink-foreground: #171c20;
+  --good: #5fd39a;
+  --warn: #f0b95a;
+  --bad: #ff8b80;
+}
+
+@theme inline {
+  --font-sans: "Instrument Sans Variable", system-ui, sans-serif;
+  --color-bench: var(--bench);
+  --color-background: var(--background);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-ink: var(--ink);
+  --color-ink-foreground: var(--ink-foreground);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-filament: var(--filament);
+  --surface-raised: var(--card);
+  --appearance-contrast-border-boost: 0%;
+  --shadow-composer: 0 1px 2px rgb(0 0 0 / 6%), 0 18px 40px -22px rgb(10 20 30 / 45%);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+:root { --surface-raised: var(--card); --appearance-contrast-border-boost: 0%; --chat-content-max-width: 46rem; }
+
+/* From T3 Code. */
+@utility glass-backdrop {
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+}
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+  }
+  * { border-color: var(--border); -webkit-tap-highlight-color: transparent; }
+  button:not(:disabled), [role="button"], select { cursor: pointer; }
+  h1, h2, h3 { font-stretch: 92%; letter-spacing: -0.01em; text-wrap: balance; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  ::selection { background: color-mix(in srgb, var(--ring) 30%, transparent); }
+}
+
+.scroll { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent; }
+
+/* A finished layer has the width of the object; the running one is being drawn. */
+@keyframes extrude { from { transform: scaleX(0.04); } to { transform: scaleX(1); } }
+.extruding { transform-origin: left; animation: extrude 1.9s var(--ease-drawer) infinite; }
+
+/* Base UI popups and dialogs. */
+.pop { transition: opacity 0.14s ease-out, transform 0.2s var(--ease-drawer); transform-origin: var(--transform-origin); }
+.pop[data-starting-style], .pop[data-ending-style] { opacity: 0; transform: scale(0.97) translateY(4px); }
+.veil { transition: opacity 0.18s ease-out; }
+.veil[data-starting-style], .veil[data-ending-style] { opacity: 0; }
+
+input[type="range"] { appearance: none; background: none; height: 24px; width: 100%; }
+input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(to right, var(--foreground) var(--fill, 0%), var(--border) var(--fill, 0%)); }
+input[type="range"]::-moz-range-track { height: 4px; border-radius: 4px; background: linear-gradient(to right, var(--foreground) var(--fill, 0%), var(--border) var(--fill, 0%)); }
+input[type="range"]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--card); border: 1.5px solid var(--foreground); }
+input[type="range"]::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; background: var(--card); border: 1.5px solid var(--foreground); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

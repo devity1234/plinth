@@ -1,0 +1,6 @@
+target/
+node_modules/
+web/dist/*
+!web/dist/.gitkeep
+src-tauri/gen/
+fedora/out/

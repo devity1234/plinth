@@ -1,0 +1,262 @@
+//! Drives Snapmaker Orca without its window, using Snapmaker's own profiles.
+
+use crate::{checks::*, model::*, store::App, tools};
+use anyhow::{bail, Context, Result};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+type Profile = Map<String, Value>;
+pub struct Profiles {
+    all: HashMap<(&'static str, String), Profile>,
+}
+
+static CACHE: Mutex<Option<(PathBuf, Arc<Profiles>)>> = Mutex::new(None);
+
+pub fn load(app: &App) -> Result<Arc<Profiles>> {
+    let exe = tools::slicer(app).context("Snapmaker Orca is not installed. Install it in Settings.")?;
+    let root = tools::profiles(&exe).context("Snapmaker Orca's printer profiles are missing. Install it again in Settings.")?;
+    let mut cache = CACHE.lock();
+    if let Some((p, c)) = &*cache {
+        if *p == root {
+            return Ok(c.clone());
+        }
+    }
+    let mut all = HashMap::new();
+    for kind in ["machine", "process", "filament"] {
+        let mut dirs = vec![root.join(kind)];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d)?.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "json") {
+                    let text = std::fs::read_to_string(&p)?;
+                    // Some of Snapmaker's files start with a byte order mark.
+                    let Ok(v) = serde_json::from_str::<Profile>(text.trim_start_matches('\u{feff}')) else { continue };
+                    let name = v.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                    all.insert((kind, name), v);
+                }
+            }
+        }
+    }
+    let p = Arc::new(Profiles { all });
+    *cache = Some((root, p.clone()));
+    Ok(p)
+}
+
+impl Profiles {
+    /// The profile with everything it inherits filled in; the command line slicer does not do that itself.
+    fn flat(&self, kind: &'static str, name: &str) -> Result<Profile> {
+        let mut chain = vec![];
+        let mut next = Some(name.to_string());
+        while let Some(n) = next {
+            let p = self.all.get(&(kind, n.clone())).with_context(|| format!("Snapmaker Orca has no profile called “{n}”"))?;
+            next = p.get("inherits").and_then(Value::as_str).filter(|s| !s.is_empty()).map(Into::into);
+            chain.push(p);
+            if chain.len() > 20 {
+                bail!("the profile “{name}” refers to itself");
+            }
+        }
+        let mut out = Profile::new();
+        for p in chain.into_iter().rev() {
+            out.extend(p.clone());
+        }
+        out.remove("inherits");
+        out.insert("from".into(), json!("system"));
+        Ok(out)
+    }
+
+    fn usable(&self, kind: &'static str) -> impl Iterator<Item = &String> {
+        self.all.iter().filter(move |((k, _), p)| *k == kind && p.get("instantiation").and_then(Value::as_str) == Some("true")).map(|((_, n), _)| n)
+    }
+
+    pub fn machines(&self) -> Vec<String> {
+        let mut v: Vec<_> = self.usable("machine").cloned().collect();
+        v.sort();
+        v
+    }
+
+    fn fitting(&self, kind: &'static str, machine: &str) -> Vec<String> {
+        let mut v: Vec<_> = self
+            .usable(kind)
+            .filter(|n| {
+                self.flat(kind, n).ok().is_some_and(|p| p.get("compatible_printers").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x == machine)))
+            })
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Materials and qualities that work on this machine.
+    pub fn choices(&self, machine: &str) -> Value {
+        json!({ "machine": machine, "materials": self.fitting("filament", machine), "qualities": self.fitting("process", machine) })
+    }
+
+    pub fn bed(&self, machine: &str) -> Result<Bed> {
+        let p = self.flat("machine", machine)?;
+        let pts: Vec<[f32; 2]> = p["printable_area"]
+            .as_array()
+            .context("the printer profile has no plate size")?
+            .iter()
+            .filter_map(|s| s.as_str()?.split_once('x').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?])))
+            .collect();
+        let span = |i: usize| pts.iter().map(|p| p[i]).fold(f32::MIN, f32::max) - pts.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
+        let number = |v: &Value| v.as_str().or_else(|| v[0].as_str()).and_then(|s| s.parse::<f32>().ok());
+        // A little room for the brim and the purge line.
+        Ok(Bed {
+            size: [span(0) - 6.0, span(1) - 6.0, number(&p["printable_height"]).unwrap_or(200.0)],
+            nozzle: number(&p["nozzle_diameter"]).unwrap_or(0.4),
+        })
+    }
+}
+
+/// Swaps in a material or quality that exists for the machine when the chosen one does not.
+pub fn fit_options(p: &Profiles, o: &mut SliceOptions) {
+    let nearest = |list: Vec<String>, want: &str, fallback: &str| {
+        if list.iter().any(|x| x == want) {
+            return want.to_string();
+        }
+        let stem = |s: &str| s.split('@').next().unwrap_or("").trim().to_string();
+        list.iter().find(|x| stem(x) == stem(want)).or_else(|| list.iter().find(|x| x.contains(fallback))).or(list.first()).cloned().unwrap_or_else(|| want.into())
+    };
+    o.material = nearest(p.fitting("filament", &o.machine), &o.material, "PLA");
+    o.quality = nearest(p.fitting("process", &o.machine), &o.quality, "Standard");
+}
+
+pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats) -> Result<(Slice, Vec<Check>)> {
+    let exe = tools::slicer(app).context("Snapmaker Orca is not installed. Install it in Settings.")?;
+    let p = load(app)?;
+    let supports = o.supports.unwrap_or(stats.needs_supports);
+    let mut process = p.flat("process", &o.quality)?;
+    process.insert("sparse_infill_density".into(), json!(format!("{}%", o.infill.min(100))));
+    process.insert("enable_support".into(), json!(if supports { "1" } else { "0" }));
+    if supports {
+        process.insert("support_type".into(), json!("tree(auto)"));
+    }
+    if stats.needs_brim {
+        process.insert("brim_type".into(), json!("outer_only"));
+        process.insert("brim_width".into(), json!("5"));
+    }
+    let mut filament = p.flat("filament", &o.material)?;
+    filament.insert("filament_colour".into(), json!([o.colour]));
+
+    let work = dir.join("slicing");
+    if work.exists() {
+        std::fs::remove_dir_all(&work)?;
+    }
+    std::fs::create_dir_all(&work)?;
+    std::fs::write(work.join("machine.json"), serde_json::to_vec(&p.flat("machine", &o.machine)?)?)?;
+    std::fs::write(work.join("process.json"), serde_json::to_vec(&process)?)?;
+    std::fs::write(work.join("filament.json"), serde_json::to_vec(&filament)?)?;
+    // Orca writes the input path into the printer file, so it gets a plain name in its own folder.
+    std::fs::copy(dir.join("model.stl"), work.join("model.stl"))?;
+
+    // The slicer likes to turn parts on the plate. What was approved on screen should be what prints,
+    // so it may only do that when the part would not fit otherwise.
+    let bed = p.bed(&o.machine)?;
+    let turn = stats.size[0] > bed.size[0] || stats.size[1] > bed.size[1];
+    let mut c = tools::command(&exe);
+    c.current_dir(&work)
+        .args(["--slice", "0", "--arrange", "1", if turn { "--allow-rotations=1" } else { "--allow-rotations=0" }, "--load-settings", "machine.json;process.json", "--load-filaments", "filament.json", "--outputdir", "out", "--debug", "2", "model.stl"]);
+    std::fs::create_dir_all(work.join("out"))?;
+    let out = tokio::time::timeout(std::time::Duration::from_secs(600), c.output()).await.context("The slicer took longer than 10 minutes")??;
+    let made = work.join("out/plate_1.gcode");
+    if !made.is_file() {
+        let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        let why = text.lines().rev().find(|l| l.contains("[error]") || l.contains("error")).unwrap_or("it gave no reason");
+        bail!("The slicer could not prepare this model: {}", why.rsplit(']').next().unwrap_or(why).trim());
+    }
+    let code = std::fs::read_to_string(&made)?;
+    let (mut slice, checks) = read_gcode(&code, o, bed, supports)?;
+    slice.cost = slice.grams / 1000.0 * app.settings().price_per_kg;
+    std::fs::rename(&made, dir.join("print.gcode"))?;
+    std::fs::remove_dir_all(&work)?;
+    Ok((slice, checks))
+}
+
+/// Reads the finished printer file back and checks it, instead of trusting that the slicer got it right.
+pub fn read_gcode(code: &str, o: &SliceOptions, bed: Bed, supports: bool) -> Result<(Slice, Vec<Check>)> {
+    let (mut minutes, mut grams, mut mm, mut layers) = (0u32, 0f32, 0f32, 0u32);
+    let (mut lo, mut hi, mut top, mut hottest) = ([f32::MAX; 2], [f32::MIN; 2], 0f32, 0f32);
+    let (mut pos, mut printing) = ([0f32; 3], false);
+    let after = |l: &str| l.split('=').nth(1).and_then(|x| x.trim().split([',', ' ']).next()?.parse::<f32>().ok()).unwrap_or(0.0);
+    for line in code.lines() {
+        if let Some(rest) = line.strip_prefix("M73 P0 R") {
+            minutes = minutes.max(rest.split(' ').next().and_then(|x| x.parse().ok()).unwrap_or(0));
+        } else if line.starts_with("; total filament used [g]") {
+            grams = after(line);
+        } else if line.starts_with("; filament used [mm]") {
+            mm = after(line);
+        } else if line.starts_with(";LAYER_CHANGE") {
+            layers += 1;
+            printing = true;
+        } else if line.starts_with("; EXECUTABLE_BLOCK_END") || line.starts_with(";TYPE:Custom") {
+            printing = false;
+        } else if line.starts_with(";TYPE:") {
+            printing = true;
+        } else if line.starts_with("M104") || line.starts_with("M109") {
+            hottest = line.split(' ').find_map(|w| w.strip_prefix('S')?.parse::<f32>().ok()).unwrap_or(0.0).max(hottest);
+        } else if ["G0 ", "G1 ", "G2 ", "G3 "].iter().any(|g| line.starts_with(g)) {
+            let mut push = false;
+            for w in line.split(';').next().unwrap_or("").split(' ').skip(1) {
+                let Some(v) = w.get(1..).and_then(|x| x.parse::<f32>().ok()) else { continue };
+                match w.as_bytes()[0] {
+                    b'X' => pos[0] = v,
+                    b'Y' => pos[1] = v,
+                    b'Z' => pos[2] = v,
+                    b'E' => push = v > 0.0,
+                    _ => {}
+                }
+            }
+            if push && printing {
+                for i in 0..2 {
+                    lo[i] = lo[i].min(pos[i]);
+                    hi[i] = hi[i].max(pos[i]);
+                }
+                top = top.max(pos[2]);
+            }
+        }
+    }
+    if layers == 0 || grams <= 0.0 {
+        bail!("The slicer produced an empty print");
+    }
+    let inside = lo[0] > -1.0 && lo[1] > -1.0 && hi[0] < bed.size[0] + 7.0 && hi[1] < bed.size[1] + 7.0 && top <= bed.size[2] + 0.5;
+    let ok = |name: &str, good: bool, yes: String, no: String| Check { name: name.into(), level: if good { Level::Ok } else { Level::Fail }, detail: if good { yes } else { no } };
+    let checks = vec![
+        ok("Stays on the plate", inside, "Every line lands inside the print area".into(), "The printer file leaves the print area".into()),
+        ok("Safe temperature", hottest > 150.0 && hottest <= 320.0, format!("Nozzle peaks at {hottest:.0} °C"), format!("The printer file asks for {hottest:.0} °C")),
+        ok("Complete", true, format!("{layers} layers"), String::new()),
+    ];
+    Ok((Slice { options: o.clone(), minutes, grams, metres: mm / 1000.0, cost: 0.0, layers, supports }, checks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BED: Bed = Bed { size: [264.0, 264.0, 270.0], nozzle: 0.4 };
+    fn file(x: &str, temp: &str) -> String {
+        format!("M73 P0 R13\n;TYPE:Custom\nM109 S{temp}\nG1 X-40 Y5 E9\n;LAYER_CHANGE\n;TYPE:Outer wall\nG1 X{x} Y20 Z0.2 E1\nG1 X30 Y30 E.5\n; EXECUTABLE_BLOCK_END\n; filament used [mm] = 2967.57\n; total filament used [g] = 8.85\n")
+    }
+
+    #[test]
+    fn reads_totals_and_ignores_the_purge_line() {
+        let (s, c) = read_gcode(&file("20", "220"), &Settings::default().defaults, BED, false).unwrap();
+        assert_eq!((s.minutes, s.layers, s.grams), (13, 1, 8.85));
+        assert!(!failed(&c), "{c:?}");
+    }
+
+    #[test]
+    fn catches_moves_off_the_plate_and_wild_heat() {
+        let o = Settings::default().defaults;
+        assert!(failed(&read_gcode(&file("400", "220"), &o, BED, false).unwrap().1));
+        assert!(failed(&read_gcode(&file("20", "450"), &o, BED, false).unwrap().1));
+        assert!(read_gcode("G28\n", &o, BED, false).is_err());
+    }
+}

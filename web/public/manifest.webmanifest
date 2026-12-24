@@ -1,0 +1,1 @@
+{ "name": "Plinth", "short_name": "Plinth", "display": "standalone", "start_url": "/", "background_color": "#20262b", "theme_color": "#20262b", "icons": [{ "src": "/icon.png", "sizes": "512x512", "type": "image/png" }, { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }] }

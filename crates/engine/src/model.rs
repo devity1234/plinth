@@ -1,0 +1,345 @@
+//! Everything that is saved to disk or sent to the interface.
+
+use crate::checks::{Check, Stats};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub type Time = DateTime<Utc>;
+
+/// Which AI answers: a subscription, one of its models and how hard it thinks.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct Pick {
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// Let the AI choose between the two.
+    Auto,
+    Cad,
+    Blender,
+    /// A file the user dropped in; there is no script behind it.
+    Import,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Working,
+    /// Passed every check and is sliced. Nothing more happens until the user has looked at it and approved.
+    Approve,
+    /// Approved and sliced: may be printed.
+    Ready,
+    /// A check still fails; the user decides.
+    Review,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum StageState {
+    Idle,
+    Running,
+    Passed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Stage {
+    pub id: String,
+    pub state: StageState,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub checks: Vec<Check>,
+}
+
+pub const STAGES: [&str; 5] = ["model", "mesh", "print", "angles", "slice"];
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Issue {
+    /// 1-based numbers into render::VIEWS.
+    #[serde(default)]
+    pub views: Vec<usize>,
+    pub problem: String,
+    #[serde(default)]
+    pub fix: String,
+}
+
+/// A number the script exposes, so a design can be resized without asking the AI.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Param {
+    pub key: String,
+    #[serde(default)]
+    pub label: String,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    #[serde(default)]
+    pub step: Option<f64>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SliceOptions {
+    /// Orca profile names.
+    pub machine: String,
+    pub material: String,
+    pub quality: String,
+    #[serde(default = "default_infill")]
+    pub infill: u8,
+    /// None lets the overhang check decide.
+    #[serde(default)]
+    pub supports: Option<bool>,
+    #[serde(default = "default_colour")]
+    pub colour: String,
+}
+fn default_infill() -> u8 {
+    15
+}
+fn default_colour() -> String {
+    "#2F6FDE".into()
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Slice {
+    pub options: SliceOptions,
+    pub minutes: u32,
+    pub grams: f32,
+    pub metres: f32,
+    pub cost: f32,
+    pub layers: u32,
+    pub supports: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Version {
+    pub n: u32,
+    pub parent: Option<u32>,
+    /// What the user asked for in this version.
+    pub prompt: String,
+    pub kind: Kind,
+    pub engine: Engine,
+    pub pick: Option<Pick>,
+    pub created_at: Time,
+    pub status: Status,
+    pub stages: Vec<Stage>,
+    pub attempt: u32,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub params: Vec<Param>,
+    pub stats: Option<Stats>,
+    #[serde(default)]
+    pub issues: Vec<Issue>,
+    pub options: SliceOptions,
+    pub slice: Option<Slice>,
+    /// The user looked at the model and said yes. Without this it never gets into a print queue.
+    #[serde(default)]
+    pub approved: bool,
+    /// Goes to this printer's queue once it is approved.
+    pub auto_print: Option<String>,
+    #[serde(default)]
+    pub images: Vec<String>,
+    #[serde(default)]
+    pub log: Vec<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Prompt,
+    Edit,
+    Remix,
+    Resize,
+    Import,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Origin {
+    pub design: String,
+    pub version: u32,
+    pub title: String,
+}
+
+/// Where a model from the web came from, so its maker stays credited.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+pub struct Source {
+    pub url: String,
+    pub site: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub license: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Design {
+    pub id: String,
+    pub title: String,
+    pub created_at: Time,
+    pub updated_at: Time,
+    pub remixed_from: Option<Origin>,
+    #[serde(default)]
+    pub source: Option<Source>,
+    #[serde(default)]
+    pub starred: bool,
+    pub versions: Vec<Version>,
+}
+
+// ---------------------------------------------------------------- printers
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "via", rename_all = "lowercase")]
+pub enum Link {
+    /// Snapmaker U1 (or any Klipper printer) on this network.
+    Lan { url: String, #[serde(default)] key: String },
+    /// Snapmaker U1 through the user's Snapmaker account.
+    Cloud { serial: String, device: String },
+    /// Snapmaker 2.0 (A150, A250, A350) on this network.
+    Sm2 { host: String, #[serde(default)] token: String },
+    /// Pretend printer for trying things out.
+    Virtual,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Printer {
+    pub id: String,
+    pub name: String,
+    pub link: Link,
+    pub machine: String,
+    /// Toolhead that holds the filament to use, 0-based.
+    #[serde(default)]
+    pub tool: u8,
+    /// The user confirmed the plate is empty. Nothing starts without this.
+    #[serde(default)]
+    pub plate_clear: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    /// offline, idle, printing, paused, done, cancelled, error
+    pub state: String,
+    pub message: String,
+    pub file: String,
+    pub progress: f32,
+    pub elapsed: u32,
+    pub layer: Option<u32>,
+    pub layers: Option<u32>,
+    pub nozzles: Vec<[f32; 2]>,
+    pub bed: Option<[f32; 2]>,
+    /// What each toolhead holds, where the printer knows.
+    pub filaments: Vec<Filament>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq)]
+pub struct Filament {
+    pub material: String,
+    pub brand: String,
+    pub colour: String,
+    pub loaded: bool,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    Waiting,
+    Sending,
+    Printing,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub id: String,
+    pub design: String,
+    pub version: u32,
+    pub title: String,
+    pub printer: String,
+    pub state: JobState,
+    pub added_at: Time,
+    pub started_at: Option<Time>,
+    pub ended_at: Option<Time>,
+    /// Name of the file on the printer; how a running print is matched to its job.
+    pub file: String,
+    pub minutes: u32,
+    pub grams: f32,
+    #[serde(default)]
+    pub sent: f32,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+// ---------------------------------------------------------------- settings
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// Who does the all-angle check. None: the AI that made the model, in a fresh conversation.
+    pub reviewer: Option<Pick>,
+    pub max_attempts: u32,
+    /// Let other devices on this network (iPhone, laptop) connect with the pairing link.
+    pub remote: bool,
+    pub price_per_kg: f32,
+    pub currency: String,
+    pub defaults: SliceOptions,
+    pub slicer_path: Option<String>,
+    pub blender_path: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            reviewer: None,
+            max_attempts: 4,
+            remote: false,
+            price_per_kg: 20.0,
+            currency: "$".into(),
+            defaults: SliceOptions {
+                machine: "Snapmaker U1 (0.4 nozzle)".into(),
+                material: "Snapmaker PLA SnapSpeed @U1 0.4 nozzle".into(),
+                quality: "0.20mm Standard @Snapmaker U1 (0.4 nozzle)".into(),
+                infill: 15,
+                supports: None,
+                colour: default_colour(),
+            },
+            slicer_path: None,
+            blender_path: None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Saved {
+    pub token: String,
+    pub settings: Settings,
+    pub printers: Vec<Printer>,
+    pub queue: Vec<Job>,
+}
+
+/// One message to every open window.
+pub fn event(kind: &str, data: impl Serialize) -> String {
+    let data = serde_json::to_value(data).unwrap_or(Value::Null);
+    serde_json::json!({ "type": kind, "data": data }).to_string()
+}

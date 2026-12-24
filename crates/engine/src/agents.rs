@@ -1,0 +1,292 @@
+//! Talks to the AI subscriptions already signed in on this computer, through their own command line programs.
+//! Each question is a fresh conversation without tools: the AI only ever sends back text.
+
+use crate::{model::Pick, store::App, tools};
+use anyhow::{bail, Context, Result};
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+};
+
+const LIMIT: Duration = Duration::from_secs(20 * 60);
+
+fn find(names: &[&str], extra: &[PathBuf]) -> Option<PathBuf> {
+    names.iter().find_map(|n| which::which(n).ok()).or_else(|| extra.iter().find(|p| p.is_file()).cloned())
+}
+
+/// Apps started from a dock or menu do not get the terminal's PATH, so the usual places are tried too.
+pub fn cli(provider: &str) -> Option<PathBuf> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let common = |exe: &str| vec![home.join(".local/bin").join(exe), PathBuf::from("/opt/homebrew/bin").join(exe), PathBuf::from("/usr/local/bin").join(exe)];
+    match provider {
+        "claude" => find(&["claude"], &[common("claude"), vec![home.join(".local/bin/claude.exe")]].concat()),
+        "codex" => find(&["codex"], &[common("codex"), vec![home.join("AppData/Local/Programs/OpenAI/Codex/bin/codex.exe"), home.join("AppData/Roaming/npm/codex.cmd")]].concat()),
+        "antigravity" => find(&["agy"], &[common("agy"), vec![home.join("AppData/Local/agy/bin/agy.exe")]].concat()),
+        _ => None,
+    }
+}
+
+pub fn start(exe: &Path) -> Command {
+    let mut c = tools::command(exe);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Leftovers from a surrounding Claude Code session change how a nested one behaves.
+    for (k, _) in std::env::vars() {
+        if k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_") {
+            c.env_remove(k);
+        }
+    }
+    c
+}
+
+// ---------------------------------------------------------------- what can be picked
+
+pub async fn providers(app: &App, refresh: bool) -> Value {
+    let mut cache = app.providers.lock().await;
+    if let (Some(v), false) = (&*cache, refresh) {
+        return v.clone();
+    }
+    let (claude, codex, agy) = tokio::join!(claude_models(), codex_models(), antigravity_models());
+    let row = |id: &str, name: &str, r: Result<(Vec<Value>, String)>| match r {
+        Ok((models, plan)) => json!({ "id": id, "name": name, "ready": true, "plan": plan, "models": models }),
+        Err(e) => json!({ "id": id, "name": name, "ready": false, "installed": cli(id).is_some(), "problem": format!("{e:#}"), "models": [] }),
+    };
+    let v = json!([row("claude", "Claude", claude), row("codex", "Codex", codex), row("antigravity", "Antigravity", agy)]);
+    *cache = Some(v.clone());
+    v
+}
+
+/// Runs something short and returns what it said.
+async fn quick(exe: &Path, args: &[&str]) -> Result<std::process::Output> {
+    let mut c = start(exe);
+    c.args(args).stdin(Stdio::null());
+    Ok(tokio::time::timeout(Duration::from_secs(25), c.output()).await.context("The program did not answer")??)
+}
+
+async fn claude_models() -> Result<(Vec<Value>, String)> {
+    let exe = cli("claude").context("Not connected yet")?;
+    let mut c = start(&exe);
+    c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--no-chrome", "--strict-mcp-config", "--no-session-persistence", "--tools", ""]);
+    let mut child = c.spawn()?;
+    let mut stdin = child.stdin.take().context("no input")?;
+    stdin.write_all(b"{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}\n").await?;
+    let mut lines = BufReader::new(child.stdout.take().context("no output")?).lines();
+    let answer = tokio::time::timeout(Duration::from_secs(25), async {
+        while let Some(l) = lines.next_line().await? {
+            let v: Value = serde_json::from_str(&l).unwrap_or(Value::Null);
+            if v["type"] == "control_response" {
+                return Ok(v["response"]["response"].clone());
+            }
+        }
+        bail!("Claude Code closed without answering")
+    })
+    .await
+    .context("Claude Code did not answer")??;
+    if answer["account"].as_object().is_none_or(|a| a.is_empty()) {
+        bail!("Not signed in yet. Press Connect.");
+    }
+    let models = answer["models"]
+        .as_array()
+        .context("Claude Code listed no models")?
+        .iter()
+        // "default" repeats one of the others.
+        .filter(|m| m["value"] != "default")
+        .map(|m| json!({ "id": m["value"], "name": m["displayName"], "about": m["description"], "older": m["overflow"] == true, "efforts": m["supportedEffortLevels"].as_array().cloned().unwrap_or_default(), "defaultEffort": "medium" }))
+        .collect();
+    Ok((models, answer["account"]["subscriptionType"].as_str().unwrap_or("").to_string()))
+}
+
+async fn codex_models() -> Result<(Vec<Value>, String)> {
+    let exe = cli("codex").context("Not connected yet")?;
+    let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"));
+    // The sign-in can also be in the system's keyring; only then is it worth starting Codex to ask.
+    if !home.join("auth.json").is_file() && !quick(&exe, &["login", "status"]).await.is_ok_and(|o| o.status.success()) {
+        bail!("Not signed in yet. Press Connect.");
+    }
+    // Codex keeps its own current model list here and refreshes it whenever it runs. Right after signing in there is none.
+    let body = match std::fs::read(home.join("models_cache.json")) {
+        Ok(b) => b,
+        Err(_) => quick(&exe, &["debug", "models"]).await?.stdout,
+    };
+    let v: Value = serde_json::from_slice(&body)?;
+    let models = v["models"]
+        .as_array()
+        .context("Codex listed no models")?
+        .iter()
+        .filter(|m| m["visibility"] == "list")
+        .map(|m| {
+            let efforts: Vec<&Value> = m["supported_reasoning_levels"].as_array().into_iter().flatten().map(|r| &r["effort"]).collect();
+            json!({ "id": m["slug"], "name": m["display_name"], "about": m["description"], "older": false, "efforts": efforts, "defaultEffort": m["default_reasoning_level"] })
+        })
+        .collect();
+    Ok((models, "ChatGPT".into()))
+}
+
+async fn antigravity_models() -> Result<(Vec<Value>, String)> {
+    let exe = cli("antigravity").context("Not connected yet")?;
+    if !quick(&exe, &["login", "--status"]).await?.status.success() {
+        bail!("Not signed in yet. Press Connect.");
+    }
+    let out = quick(&exe, &["models"]).await?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if !out.status.success() {
+        bail!("Antigravity could not list its models");
+    }
+    let models: Vec<Value> = text
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['*', '-', ' ']))
+        .filter(|l| !l.is_empty() && !l.ends_with("...") && !l.ends_with(':'))
+        .map(|l| {
+            let id = l.split_whitespace().next().unwrap_or(l);
+            json!({ "id": id, "name": l, "about": "", "older": false, "efforts": ["low", "medium", "high"], "defaultEffort": "high" })
+        })
+        .collect();
+    if models.is_empty() {
+        bail!("Antigravity listed no models");
+    }
+    Ok((models, "Google".into()))
+}
+
+// ---------------------------------------------------------------- asking
+
+/// Sends one question and returns the whole answer. `on_text` gets it piece by piece where the program can stream.
+pub async fn ask(app: &App, pick: &Pick, system: &str, prompt: &str, images: &[PathBuf], on_text: impl Fn(&str) + Send) -> Result<String> {
+    let exe = cli(&pick.provider).with_context(|| format!("{} is not installed on this computer", pick.provider))?;
+    // An empty folder of its own: nothing nearby for the AI to read or pick up instructions from.
+    let room = app.dir.join("ai").join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir_all(&room)?;
+    let r = tokio::time::timeout(LIMIT, async {
+        match pick.provider.as_str() {
+            "claude" => ask_claude(&exe, &room, pick, system, prompt, images, on_text).await,
+            "codex" => ask_codex(&exe, &room, pick, system, prompt, images, on_text).await,
+            _ => ask_antigravity(&exe, &room, pick, system, prompt, images).await,
+        }
+    })
+    .await;
+    let _ = std::fs::remove_dir_all(&room);
+    let text = r.context("The AI took longer than 20 minutes")??;
+    if text.trim().is_empty() {
+        bail!("The AI sent back an empty answer");
+    }
+    Ok(text)
+}
+
+async fn stderr_tail(child: &mut Child) -> String {
+    let mut s = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), e.read_to_string(&mut s)).await;
+    }
+    s.trim().lines().last().unwrap_or("no reason given").chars().take(300).collect()
+}
+
+async fn ask_claude(exe: &Path, room: &Path, pick: &Pick, system: &str, prompt: &str, images: &[PathBuf], on_text: impl Fn(&str)) -> Result<String> {
+    std::fs::write(room.join("system.md"), system)?;
+    let mut content = vec![];
+    for p in images {
+        let kind = mime_guess::from_path(p).first_or(mime_guess::mime::IMAGE_PNG);
+        let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(p)?);
+        content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": kind.essence_str(), "data": data } }));
+    }
+    content.push(json!({ "type": "text", "text": prompt }));
+    let mut c = start(exe);
+    c.current_dir(room)
+        .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+        .args(["--safe-mode", "--no-chrome", "--strict-mcp-config", "--no-session-persistence", "--tools", ""])
+        .args(["--system-prompt-file", "system.md", "--model", &pick.model]);
+    if let Some(e) = &pick.effort {
+        c.args(["--effort", e]);
+    }
+    let mut child = c.spawn().context("Claude Code could not start")?;
+    let mut stdin = child.stdin.take().context("no input")?;
+    stdin.write_all(format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": content } })).as_bytes()).await?;
+    drop(stdin);
+    let mut lines = BufReader::new(child.stdout.take().context("no output")?).lines();
+    while let Some(l) = lines.next_line().await? {
+        let v: Value = serde_json::from_str(&l).unwrap_or(Value::Null);
+        if let Some(t) = v["event"]["delta"]["text"].as_str() {
+            on_text(t);
+        }
+        if v["type"] == "result" {
+            let text = v["result"].as_str().unwrap_or("").to_string();
+            if v["is_error"] == true {
+                bail!("Claude: {}", if text.is_empty() { "the request failed" } else { &text });
+            }
+            return Ok(text);
+        }
+    }
+    bail!("Claude stopped early: {}", stderr_tail(&mut child).await)
+}
+
+async fn ask_codex(exe: &Path, room: &Path, pick: &Pick, system: &str, prompt: &str, images: &[PathBuf], on_text: impl Fn(&str)) -> Result<String> {
+    let mut c = start(exe);
+    c.current_dir(room).args(["exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "-m", &pick.model]);
+    if let Some(e) = &pick.effort {
+        c.args(["--effort", e]);
+    }
+    for (i, p) in images.iter().enumerate() {
+        // Copied in under a plain name: the npm launcher on Windows is a batch file and is picky about arguments.
+        let name = format!("picture{}.{}", i + 1, p.extension().and_then(|e| e.to_str()).unwrap_or("png"));
+        std::fs::copy(p, room.join(&name))?;
+        c.args(["-i", &name]);
+    }
+    c.arg("-");
+    let mut child = c.spawn().context("Codex could not start")?;
+    let mut stdin = child.stdin.take().context("no input")?;
+    stdin.write_all(format!("{system}\n\nAnswer directly in your reply. Do not run commands or look at files.\n\n---\n\n{prompt}").as_bytes()).await?;
+    drop(stdin);
+    let mut lines = BufReader::new(child.stdout.take().context("no output")?).lines();
+    let (mut answer, mut problem) = (String::new(), String::new());
+    while let Some(l) = lines.next_line().await? {
+        let v: Value = serde_json::from_str(&l).unwrap_or(Value::Null);
+        match v["type"].as_str() {
+            Some("item.completed") if v["item"]["type"] == "agent_message" => {
+                answer = v["item"]["text"].as_str().unwrap_or("").to_string();
+                on_text(&answer);
+            }
+            Some("error") => problem = v["message"].as_str().unwrap_or("the request failed").to_string(),
+            Some("turn.failed") => problem = v["error"]["message"].as_str().unwrap_or("the request failed").to_string(),
+            _ => {}
+        }
+    }
+    if answer.is_empty() {
+        if problem.is_empty() {
+            problem = stderr_tail(&mut child).await;
+        }
+        bail!("Codex: {problem}");
+    }
+    Ok(answer)
+}
+
+async fn ask_antigravity(exe: &Path, room: &Path, pick: &Pick, system: &str, prompt: &str, images: &[PathBuf]) -> Result<String> {
+    // Its print mode takes text only, so long questions and pictures are left in the folder for it to read.
+    std::fs::write(room.join("task.md"), format!("{system}\n\n---\n\n{prompt}"))?;
+    let mut names = vec![];
+    for (i, p) in images.iter().enumerate() {
+        let name = format!("picture{}.{}", i + 1, p.extension().and_then(|e| e.to_str()).unwrap_or("png"));
+        std::fs::copy(p, room.join(&name))?;
+        names.push(name);
+    }
+    let mut ask = "Read task.md in this folder and reply with exactly what it asks for. Do not change any files.".to_string();
+    if !names.is_empty() {
+        ask += &format!(" The pictures it talks about are {}.", names.join(", "));
+    }
+    let mut c = start(exe);
+    c.current_dir(room).args(["--mode", "plan", "--sandbox", "--output-format", "json", "--model", &pick.model]);
+    if let Some(e) = &pick.effort {
+        c.args(["--effort", e]);
+    }
+    c.args(["--print", &ask]).stdin(Stdio::null());
+    let out = c.output().await.context("Antigravity could not start")?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if !out.status.success() {
+        bail!("Antigravity: {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("the request failed"));
+    }
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    Ok(["result", "response", "text"].iter().find_map(|k| v[k].as_str()).map(Into::into).unwrap_or(text))
+}

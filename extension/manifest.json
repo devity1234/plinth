@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Send to Plinth",
+  "version": "1.0",
+  "description": "The print button on model sites opens the model in Plinth.",
+  "icons": { "128": "icon.png" },
+  "content_scripts": [
+    {
+      "matches": ["https://*.makerworld.com/*", "https://makerworld.com/*", "https://*.printables.com/*", "https://*.thingiverse.com/*"],
+      "js": ["catch.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    }
+  ]
+}

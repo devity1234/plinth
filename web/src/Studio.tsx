@@ -1,0 +1,475 @@
+import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, CopyPlusIcon, DownloadIcon, EllipsisIcon, PrinterIcon, RotateCcwIcon, StarIcon, Trash2Icon, XIcon } from "lucide-react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Composer } from "./Composer";
+import { ConnectButton, ConnectStatus } from "./Connect";
+import { api, attempt, busy, fileUrl, focusComposer, go, install, newest, pathUrl, startRemix, use } from "./lib/store";
+import type { Check, Design, Job, Options, Stage, StageState, Version } from "./lib/types";
+import { ago, cn, duration, num, plain, plateOf } from "./lib/utils";
+import { effortName, ProviderIcon } from "./ModelPicker";
+import { PrintDialog } from "./PrintDialog";
+import { Slicing } from "./Slicing";
+import { Button, IconButton, Menu, MenuItem, Modal, Select, Slider } from "./ui/kit";
+import type { Moment } from "./studio-scene";
+import type { Angle, Play } from "./Viewer";
+import { Countdown, Player, Viewer } from "./Watch";
+
+const NAMES: Record<string, [string, string]> = {
+  model: ["Shape", "The AI writes the model and builds it"],
+  mesh: ["Solid", "Closed, no holes, nothing loose"],
+  print: ["Printable", "Fits, stands, walls thick enough"],
+  angles: ["Every angle", "The AI looks at it from 18 sides"],
+  slice: ["Slice", "Turned into layers for your printer"],
+  approve: ["Your OK", "Nothing prints before you approve it"],
+  printing: ["Print", "Starts when the plate is empty"],
+};
+// The same directions the engine takes its pictures from.
+const ANGLES: Angle[] = [[0, 8], [45, 8], [90, 8], [135, 8], [180, 8], [225, 8], [270, 8], [315, 8], [0, 90], [45, 40], [135, 40], [225, 40], [315, 40], [45, -35], [135, -35], [225, -35], [315, -35], [0, -90]].map(([turn, tilt]) => ({ turn, tilt }));
+
+const IDEAS = ["A phone stand with a slot for the charging cable", "A small dragon asleep on a pile of books", "A wall hook that holds two pairs of headphones", "A planter shaped like a low-poly fox"];
+
+export function Studio({ id, n }: { id?: string; n?: number }) {
+  const design = use((s) => (id ? s.designs[id] : undefined));
+  const defaults = use((s) => s.settings?.defaults);
+  const queue = use((s) => s.queue);
+  const live = use((s) => s.live);
+  const version = design && (design.versions.find((v) => v.n === n) ?? newest(design));
+  const [angle, setAngle] = useState<Angle | null>(null);
+  const [colour, setColour] = useState<string | null>(null);
+  const foot = useRef<HTMLDivElement>(null);
+  const [lift, setLift] = useState(150);
+  const [preview, setPreview] = useState<Extract<Moment, { live: false }> | null>(null);
+  // On a phone the question takes the place of the composer until the person wants a change.
+  const [changing, setChanging] = useState(false);
+  const tick = useRef<Play | null>(null);
+  const onPlay = useCallback<Play>((...x) => tick.current?.(...x), []);
+
+  useEffect(() => {
+    const o = new ResizeObserver(() => setLift(foot.current?.offsetHeight ?? 150));
+    if (foot.current) o.observe(foot.current);
+    return () => o.disconnect();
+  }, [!design]);
+  useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); }, [id, n]);
+
+  const job = version && [...queue].reverse().find((j) => j.design === id && j.version === version.n);
+  const printing = job?.state === "printing" ? job : undefined;
+  // While it prints, the picture shows how far the real thing is.
+  const built = printing ? Math.max(0.01, live[printing.printer]?.progress ?? 0) : 1;
+  const now = printing && live[printing.printer];
+  const lines = version?.slice && (printing || preview) ? pathUrl(design!, version) : null;
+  const moment: Moment | null = now ? { live: true, progress: now.progress, layer: now.layer } : version?.slice ? preview : null;
+  const hasModel = !!version && version.stages[0].state === "passed";
+  // Only the attempt number can change the file behind an address, so it is part of it.
+  // An edit shows what it started from, faintly, until its own model is there.
+  const before = !hasModel && version?.status === "working" ? design!.versions.find((v) => v.n === version.parent && v.stages[0].state === "passed") : undefined;
+  const source = hasModel ? version : before;
+  const url = source ? fileUrl(design!.id, source.n, "model.stl", `&a=${source.attempt}`) : null;
+  const options = version?.options ?? defaults;
+  const shown = colour ?? options?.colour ?? "#2F6FDE";
+
+  return (
+    <div className="flex h-full min-h-0 max-lg:flex-col" style={{ "--filament": shown } as CSSProperties}>
+      <section className="relative min-w-0 flex-1 bg-bench max-lg:flex-none max-lg:h-[42dvh]" style={design ? undefined : { height: "100%" }}>
+        <Suspense>
+          <Viewer url={url} colour={shown} plate={plateOf(options?.machine ?? "")} built={before ? 0 : built} print={lines} moment={moment} onPlay={onPlay} angle={angle} lift={design ? lift : 0} />
+        </Suspense>
+        {design && version && <Versions design={design} version={version} />}
+        {!design && <Welcome />}
+        {design && (
+          <div ref={foot} className="pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-3 pb-4 max-lg:px-3 max-lg:pb-3">
+            <div className="flex justify-center lg:mb-3">
+              {printing && now ? (
+                <p className="flex items-baseline gap-3 rounded-full border bg-card px-4 py-1.5 shadow-sm">
+                  <span className="text-lg font-semibold"><Countdown big minutes={printing.minutes} live={now} /></span>
+                  <span className="text-[13px] text-muted-foreground">{now.state === "paused" ? "paused" : "left"}{now.layer && now.layers ? `, layer ${num(now.layer)} of ${num(now.layers)}` : ""}</span>
+                </p>
+              ) : version?.slice && version.status !== "working" && <Player minutes={version.slice.minutes} moment={preview} onMoment={setPreview} tick={tick} />}
+            </div>
+            <div className="pointer-events-auto max-lg:hidden"><Composer design={design} version={version} /></div>
+          </div>
+        )}
+      </section>
+      {design && version && (
+        <>
+          <Panel key={`${design.id}/${version.n}`} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} />
+          <div className="shrink-0 border-t bg-background lg:hidden">
+            {version.status === "approve" && version.slice && !changing ? <Approve key={version.slice.options.machine} v={version} base={`/designs/${design.id}/${version.n}`} onChange={() => { setChanging(true); focusComposer(); }} /> : <div className="p-2.5"><Composer design={design} version={version} /></div>}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Welcome() {
+  return (
+    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-end px-4 pb-[max(1.25rem,6vh)]">
+      <h1 className="mb-5 text-center text-[clamp(1.7rem,4vw,2.5rem)] leading-tight font-semibold">What are we printing?</h1>
+      <Setup />
+      <div className="pointer-events-auto w-full"><Composer /></div>
+      <div className="pointer-events-auto mt-3.5 flex max-w-(--chat-content-max-width) flex-wrap justify-center gap-1.5 max-sm:hidden">
+        {IDEAS.map((t) => (
+          <button key={t} type="button" onClick={() => { use.setState({ draft: t }); focusComposer(); }} className="rounded-full border bg-card/80 px-3 py-1.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground">{t}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** First start: the two programs Plinth fetches by itself. */
+function Setup() {
+  const tools = use((s) => s.tools);
+  const installing = use((s) => s.installing);
+  const providers = use((s) => s.providers);
+  // Blender is only needed for figures, so it does not hold up the first start.
+  const missing = tools.filter((t) => t.id !== "blender" && t.installable && !t.path);
+  const unconnected = providers && !providers.some((p) => p.ready) ? providers : [];
+  if (!missing.length && !unconnected.length) return null;
+  const busy = missing.some((t) => installing[t.id]);
+  return (
+    <div className="pointer-events-auto mb-3 w-full max-w-(--chat-content-max-width) divide-y rounded-2xl border bg-card px-4">
+      {unconnected.length > 0 && (
+        <div className="grid gap-2.5 py-3.5">
+          <p className="font-medium">Connect a subscription you have</p>
+          {unconnected.map((p) => (
+            <div key={p.id} className="flex items-start justify-between gap-4">
+              <div className="flex min-w-0 gap-2.5"><ProviderIcon id={p.id} className="mt-1 shrink-0" /><div className="min-w-0"><p>{p.name}</p><ConnectStatus p={p} /></div></div>
+              <ConnectButton p={p} />
+            </div>
+          ))}
+        </div>
+      )}
+      {missing.length > 0 && (
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <div className="min-w-0">
+            <p className="font-medium">Get ready to print</p>
+            {missing.map((t) => <p key={t.id} className="truncate text-[13px] text-muted-foreground">{t.name}: {installing[t.id] || t.purpose.toLowerCase()}</p>)}
+          </div>
+          <Button look="solid" disabled={busy} onClick={() => missing.forEach((t) => void install(t.id, t.name))}>{busy ? "Installing" : missing.length > 1 ? "Install both" : "Install"}</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Versions({ design, version }: { design: Design; version: Version }) {
+  return (
+    <div className="absolute inset-x-0 top-0 flex gap-1.5 overflow-x-auto p-3 pr-6 [scrollbar-width:none]" role="tablist" aria-label="Versions">
+      {design.versions.map((v) => (
+        <button key={v.n} type="button" role="tab" aria-selected={v.n === version.n} title={v.prompt || "Dropped in"} onClick={() => go({ name: "studio", design: design.id, version: v.n })} className={cn("flex h-11 shrink-0 items-center gap-2 rounded-xl border bg-card/70 pr-3 pl-1.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-card", v.n === version.n && "bg-card text-foreground shadow-sm")}>
+          <Thumb design={design} version={v} className="size-8 rounded-lg" />
+          <span className="max-w-36 truncate">
+            <span className="font-medium">{v.n}</span> {v.kind === "import" ? "Dropped in" : v.kind === "prompt" ? "First version" : v.prompt}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Thumb({ design, version, className }: { design: Design; version: Version; className?: string }) {
+  const done = version.stages[0].state === "passed";
+  return (
+    <span className={cn("grid shrink-0 place-items-center overflow-hidden bg-bench", className)}>
+      {done ? <img src={fileUrl(design.id, version.n, "thumb.png", `&a=${version.attempt}${version.stages[1].state}`)} alt="" loading="lazy" className="size-full object-contain" onError={(e) => (e.currentTarget.style.visibility = "hidden")} onLoad={(e) => (e.currentTarget.style.visibility = "")} /> : <Beads version={version} className="w-1/2" />}
+    </span>
+  );
+}
+
+/** The pipeline as a tiny stack of layers. */
+export function Beads({ version, className }: { version: Version; className?: string }) {
+  return (
+    <span className={cn("grid w-6 gap-[3px]", className)} aria-hidden>
+      {version.stages.map((s) => <Bead key={s.id} state={s.state} thin />)}
+    </span>
+  );
+}
+function Bead({ state, thin, fill }: { state: StageState; thin?: boolean; fill?: number }) {
+  return (
+    <span className={cn("block overflow-hidden rounded-full bg-[color-mix(in_srgb,var(--foreground)_10%,transparent)]", thin ? "h-[3px]" : "h-[7px]")}>
+      <span
+        className={cn("block h-full rounded-full", state === "running" && fill === undefined && "extruding", (state === "running" || state === "passed") && "bg-filament", state === "failed" && "bg-bad")}
+        style={fill !== undefined ? { transform: `scaleX(${fill})`, transformOrigin: "left", transition: "transform .8s ease-out" } : undefined}
+      />
+    </span>
+  );
+}
+
+function Panel({ design, version: v, job, onAngle, onColour }: { design: Design; version: Version; job?: Job; onAngle: (i: number) => void; onColour: (c: string | null) => void }) {
+  const [print, setPrint] = useState(false);
+  const [remove, setRemove] = useState(false);
+  const live = use((s) => (job ? s.live[job.printer] : undefined));
+  const sent = use((s) => (job ? s.sending[job.id] : 0));
+  const working = v.status === "working";
+  const base = `/designs/${design.id}/${v.n}`;
+  const fix = () => {
+    use.setState({ remix: false, draft: `Fix this: ${v.issues.map((i) => i.problem).join(" ") || v.stages.filter((s) => s.state === "failed").flatMap((s) => s.checks.filter((c) => c.level === "fail").map((c) => c.detail)).join(" ") || v.error || ""}` });
+    focusComposer();
+  };
+  const okStage: Stage = { id: "approve", state: v.approved ? "passed" : v.status === "approve" ? "running" : "idle", detail: v.approved ? "Approved" : v.status === "approve" ? "Waiting for you" : "", checks: [] };
+  const printStage: Stage = {
+    id: "printing",
+    state: !job ? "idle" : busy(job) ? "running" : job.state === "done" ? "passed" : job.state === "failed" ? "failed" : "idle",
+    detail: !job ? "" : job.state === "printing" ? `${Math.round((live?.progress ?? 0) * 100)}%${live?.layer && live.layers ? `, layer ${num(live.layer)} of ${num(live.layers)}` : ""}` : job.state === "sending" ? `Sending the file, ${Math.round((sent ?? 0) * 100)}%` : job.state === "waiting" ? "Waiting in the queue" : job.state === "done" ? "Printed" : job.state === "failed" ? (job.error ?? "Failed") : "",
+    checks: [],
+  };
+
+  const approve = v.slice && v.status === "approve" && <Approve key={v.slice.options.machine} v={v} base={base} onChange={focusComposer} />;
+  const printBar = v.slice && v.status === "ready" && (
+    <footer className="shrink-0 border-t p-5 max-lg:mb-5 max-lg:rounded-xl max-lg:border max-lg:p-3.5">
+      <Facts slice={v.slice} />
+      <Button look="solid" className="h-11 w-full text-[15px]" onClick={() => setPrint(true)}><PrinterIcon />{job && ["waiting", "sending", "printing"].includes(job.state) ? "Print another" : "Print"}</Button>
+    </footer>
+  );
+
+  return (
+    <aside className="flex w-[372px] shrink-0 flex-col border-l bg-background max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:border-l-0">
+      <div className="scroll min-h-0 flex-1 p-5 max-lg:p-4">
+        <header className="mb-5">
+          <div className="flex items-start gap-1">
+            <Title design={design} />
+            <IconButton label={design.starred ? "Remove star" : "Star"} aria-pressed={design.starred} onClick={() => attempt(() => api(`/designs/${design.id}`, "PATCH", { starred: !design.starred }))}>
+              <StarIcon className={cn(design.starred && "fill-warn text-warn")} />
+            </IconButton>
+            <Menu trigger={<IconButton label="More"><EllipsisIcon /></IconButton>}>
+              <MenuItem onClick={() => startRemix(design.id, v.n)}><CopyPlusIcon />Remix as new design</MenuItem>
+              {!working && <MenuItem onClick={() => attempt(() => api(`${base}/retry`, "POST"), "Starting over")}><RotateCcwIcon />{v.engine === "import" ? "Check again" : "Make it again"}</MenuItem>}
+              {v.stages[0].state === "passed" && <Save design={design} v={v} file="model.stl">Save model (STL)</Save>}
+              {v.slice && <Save design={design} v={v} file="print.gcode">Save printer file (G-code)</Save>}
+              {v.stages[0].state === "passed" && v.engine !== "import" && <Save design={design} v={v} file="model.py">Save script (Python)</Save>}
+              <MenuItem danger onClick={() => setRemove(true)}><Trash2Icon />Delete design</MenuItem>
+            </Menu>
+          </div>
+          {v.prompt && <p className="mt-1.5 text-muted-foreground">{v.prompt}</p>}
+          {v.images.length > 0 && <div className="mt-2.5 flex gap-1.5">{v.images.map((f) => <img key={f} src={fileUrl(design.id, v.n, f)} alt="Reference" className="size-12 rounded-lg border object-cover" />)}</div>}
+          <p className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-muted-foreground">
+            {v.pick && v.kind !== "import" && <By v={v} />}
+            <span>{ago(v.createdAt)}</span>
+            {design.source && <a href={design.source.url} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">{design.source.site}{design.source.author && `, by ${design.source.author}`}</a>}
+            {design.source?.license && <span>Licence: {design.source.license}</span>}
+            {design.remixedFrom && <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => go({ name: "studio", design: design.remixedFrom!.design, version: design.remixedFrom!.version })}>from {design.remixedFrom.title}</button>}
+          </p>
+        </header>
+
+        <div className="lg:hidden">{printBar}</div>
+        <ol className="grid grid-cols-1 gap-3.5">
+          {[...v.stages, okStage, printStage].map((s) => (
+            <StageRow key={s.id} stage={s} v={v} design={design} fill={s.id === "printing" && job?.state === "printing" ? (live?.progress ?? 0) : undefined} onAngle={onAngle} />
+          ))}
+        </ol>
+
+        {v.status === "review" && (
+          <Notice title="A check still fails" text={`Plinth tried ${v.attempt} ${v.attempt === 1 ? "time" : "times"}. Look at the model, then decide. It won't print unless you approve it.`}>
+            <Button small look="solid" onClick={fix}>Describe a fix</Button>
+            <Button small onClick={() => attempt(() => api(`${base}/approve`, "POST", {}), "Approved. Slicing it now.")}>Approve it anyway</Button>
+          </Notice>
+        )}
+        {(v.status === "failed" || v.status === "cancelled") && (
+          <Notice title={v.status === "failed" ? "This version stopped" : "You stopped this version"} text={v.error ?? "Nothing was printed."}>
+            <Button small look="solid" onClick={() => attempt(() => api(`${base}/retry`, "POST"))}>Try again</Button>
+          </Notice>
+        )}
+
+        {v.notes && <Section title="Notes from the AI"><p className="whitespace-pre-line text-muted-foreground">{v.notes}</p></Section>}
+        {v.params.length > 0 && !working && <Sizes v={v} base={base} design={design} />}
+        {v.stages[2].state !== "idle" && !working && <Reslice v={v} base={base} onColour={onColour} />}
+        {v.log.length > 0 && (
+          <Section title="What was fixed on the way">
+            <ul className="grid gap-1.5 text-[13px] text-muted-foreground">{v.log.map((l, i) => <li key={i}>{l}</li>)}</ul>
+          </Section>
+        )}
+      </div>
+
+      <div className="max-lg:hidden">{approve || printBar}</div>
+      <PrintDialog design={design} version={v} open={print} onClose={() => setPrint(false)} />
+      <Modal open={remove} onClose={() => setRemove(false)} title={`Delete ${design.title}?`}>
+        <p className="mb-5 text-muted-foreground">This deletes {design.versions.length === 1 ? "the model" : `all ${design.versions.length} versions`} and the files on this computer. It can't be undone.</p>
+        <div className="flex justify-end gap-2">
+          <Button onClick={() => setRemove(false)}>Keep it</Button>
+          <Button look="danger" onClick={async () => { if (await attempt(() => api(`/designs/${design.id}`, "DELETE"), "Deleted")) go({ name: "library" }); }}>Delete design</Button>
+        </div>
+      </Modal>
+    </aside>
+  );
+}
+
+/** The one question Plinth always asks. */
+function Approve({ v, base, onChange }: { v: Version; base: string; onChange: () => void }) {
+  const printers = use((s) => s.printers);
+  const [on, setOn] = useState(v.autoPrint);
+  const [sent, setSent] = useState(false);
+  const p = printers.find((x) => x.id === on) ?? printers.find((x) => x.machine === v.slice!.options.machine) ?? printers[0];
+  const approve = async (printOn: string | null) => {
+    setSent(true);
+    const other = printOn && p.machine !== v.slice!.options.machine;
+    if (!(await attempt(() => api(`${base}/approve`, "POST", { printOn }), printOn ? (other ? `Approved. Slicing it for ${p.name}, then it joins the queue.` : `Approved. It is in the queue for ${p.name}.`) : "Approved"))) setSent(false);
+  };
+  return (
+    <footer className="shrink-0 border-t p-5 max-lg:border-t-0 max-lg:p-4">
+      <p className="text-base font-semibold max-lg:mb-2">Print this?</p>
+      <p className="mt-0.5 mb-3 max-lg:hidden text-[13px] text-muted-foreground">Every check passed. Turn it around, watch it print, then decide.</p>
+      <Facts slice={v.slice!} />
+      {printers.length > 1 && <Select label="Printer" className="mb-2" value={p.id} options={printers.map((x) => x.id)} format={(id) => printers.find((x) => x.id === id)?.name ?? ""} onChange={setOn} />}
+      <div className="grid gap-2">
+        {p && <Button look="solid" className="h-11 w-full min-w-0 text-[15px]" disabled={sent} onClick={() => approve(p.id)}><CheckIcon /><span className="truncate">Approve and print</span></Button>}
+        <div className="flex gap-2">
+          <Button look={p ? "soft" : "solid"} className="flex-1" disabled={sent} onClick={() => approve(null)}>{p ? "Approve, print later" : "Approve"}</Button>
+          <Button className="flex-1" onClick={() => { use.setState({ remix: false }); onChange(); }}>Change it</Button>
+        </div>
+      </div>
+    </footer>
+  );
+}
+
+function Facts({ slice: s }: { slice: NonNullable<Version["slice"]> }) {
+  const currency = use((x) => x.settings?.currency ?? "$");
+  return (
+    <dl className="mb-3 grid grid-cols-3 text-[13px] text-muted-foreground">
+      <Fact label="Time" value={duration(s.minutes)} />
+      <Fact label="Plastic" value={`${num(s.grams, 1)} g`} />
+      <Fact label="Cost" value={`${currency}${s.cost.toFixed(2)}`} />
+    </dl>
+  );
+}
+const Fact = ({ label, value }: { label: string; value: string }) => <div><dt>{label}</dt><dd className="text-base font-medium text-foreground">{value}</dd></div>;
+
+function Save({ design, v, file, children }: { design: Design; v: Version; file: string; children: ReactNode }) {
+  return <MenuItem render={<a href={fileUrl(design.id, v.n, file, "&download=1")} download />}><DownloadIcon />{children}</MenuItem>;
+}
+
+function By({ v }: { v: Version }) {
+  const name = use((s) => s.providers?.find((p) => p.id === v.pick!.provider)?.models.find((m) => m.id === v.pick!.model)?.name) ?? v.pick!.model;
+  return <span className="flex items-center gap-1.5"><ProviderIcon id={v.pick!.provider} className="size-3.5" />{name}{v.pick!.effort && `, ${effortName(v.pick!.effort).toLowerCase()}`}</span>;
+}
+
+function Title({ design }: { design: Design }) {
+  const [text, setText] = useState(design.title);
+  useEffect(() => setText(design.title), [design.title]);
+  const save = () => (text.trim() && text !== design.title ? attempt(() => api(`/designs/${design.id}`, "PATCH", { title: text })) : setText(design.title));
+  return (
+    <textarea aria-label="Name" rows={1} value={text} onChange={(e) => setText(e.target.value.replace(/\n/g, ""))} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }} className="-ml-1.5 field-sizing-content min-w-0 flex-1 resize-none rounded-lg bg-transparent px-1.5 text-xl leading-snug font-semibold [font-stretch:92%] outline-none hover:bg-accent focus:bg-accent" />
+  );
+}
+
+function Notice({ title, text, children }: { title: string; text: string; children: ReactNode }) {
+  return (
+    <div className="mt-5 rounded-xl border border-warn/35 bg-[color-mix(in_srgb,var(--warn)_9%,transparent)] p-3.5">
+      <p className="flex items-center gap-2 font-medium"><AlertTriangleIcon className="size-4 text-warn" />{title}</p>
+      <p className="mt-1 text-[13px] break-words text-muted-foreground">{text}</p>
+      <div className="mt-3 flex flex-wrap gap-2">{children}</div>
+    </div>
+  );
+}
+
+function Section({ title, children, extra }: { title: string; children: ReactNode; extra?: ReactNode }) {
+  return (
+    <section className="mt-6 border-t pt-5">
+      <div className="mb-3 flex items-center justify-between"><h3 className="font-semibold">{title}</h3>{extra}</div>
+      {children}
+    </section>
+  );
+}
+
+function StageRow({ stage: s, v, design, fill, onAngle }: { stage: Stage; v: Version; design: Design; fill?: number; onAngle: (i: number) => void }) {
+  const [name, about] = NAMES[s.id];
+  const stream = use((x) => x.stream[`${design.id}/${v.n}`]);
+  const views = use((x) => x.views);
+  const seen = s.id === "angles" && (s.state === "passed" || s.state === "failed" || s.detail.startsWith("Looking"));
+  const more = s.checks.length > 0 || seen;
+  const [open, setOpen] = useState<boolean | null>(null);
+  const shown = more && (open ?? s.state === "failed");
+  const flagged = new Set(v.issues.flatMap((i) => i.views));
+  return (
+    <li className="min-w-0">
+      <button type="button" disabled={!more} aria-expanded={more ? shown : undefined} onClick={() => setOpen(!shown)} className="block w-full cursor-default text-left enabled:cursor-pointer">
+        <Bead state={s.state} fill={fill} />
+        <span className="mt-1.5 flex items-baseline gap-2">
+          <span className={cn("shrink-0 font-medium", s.state === "idle" && "text-muted-foreground")}>{name}</span>
+          <span className={cn("min-w-0 flex-1 text-[13px] text-muted-foreground", s.id === "angles" && !shown ? "truncate" : "", s.state === "failed" && "text-bad")}>{s.detail || (s.state === "skipped" ? "Skipped" : s.state === "idle" ? about : "")}</span>
+          {s.state === "passed" && <CheckIcon className="size-3.5 shrink-0 self-center text-good" />}
+          {s.state === "failed" && <XIcon className="size-3.5 shrink-0 self-center text-bad" />}
+          {more && <ChevronDownIcon className={cn("size-3.5 shrink-0 self-center text-muted-foreground transition-transform duration-200", shown && "rotate-180")} />}
+        </span>
+      </button>
+      {s.id === "model" && s.state === "running" && stream && <Writing text={stream} />}
+      <div className={cn("grid transition-[grid-template-rows] duration-300 ease-drawer", shown ? "grid-rows-[1fr]" : "grid-rows-[0fr]")}>
+        <div className="min-h-0 overflow-hidden" inert={!shown}>
+          {s.checks.length > 0 && <ul className="mt-2 grid gap-1.5">{s.checks.map((c) => <CheckLine key={c.name} c={c} />)}</ul>}
+          {seen && shown && (
+            <>
+              {v.issues.length > 0 && <ul className="mt-2 grid gap-2 text-[13px]">{v.issues.map((i, k) => <li key={k} className="rounded-lg bg-accent px-2.5 py-2"><span className="block">{i.problem}</span>{i.fix && <span className="block text-muted-foreground">{i.fix}</span>}</li>)}</ul>}
+              <div className="mt-2.5 grid grid-cols-6 gap-1 p-0.5">
+                {ANGLES.map((_, i) => (
+                  <button key={i} type="button" title={views[i]} aria-label={`Look at it: ${views[i]}`} onClick={() => onAngle(i)} className={cn("overflow-hidden rounded-md border bg-white transition-transform hover:scale-105 active:scale-95", flagged.has(i + 1) && "outline-2 outline-bad")}>
+                    <img loading="lazy" src={fileUrl(design.id, v.n, `views/view${i + 1}.png`, `&a=${v.attempt}`)} alt="" className="aspect-square w-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function CheckLine({ c }: { c: Check }) {
+  return (
+    <li className="flex gap-2 text-[13px]">
+      {c.level === "ok" ? <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-good" /> : c.level === "warn" ? <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-warn" /> : <XIcon className="mt-0.5 size-3.5 shrink-0 text-bad" />}
+      <span><span className="font-medium">{c.name}</span> <span className="text-muted-foreground">{c.detail}</span></span>
+    </li>
+  );
+}
+
+function Writing({ text }: { text: string }) {
+  const box = useRef<HTMLPreElement>(null);
+  useEffect(() => { box.current!.scrollTop = 1e6; }, [text]);
+  return <pre ref={box} className="mt-2 max-h-24 overflow-hidden rounded-lg bg-accent px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground [mask-image:linear-gradient(transparent,black_45%)]">{text.slice(-900)}</pre>;
+}
+
+function Sizes({ v, base, design }: { v: Version; base: string; design: Design }) {
+  const start = useMemo(() => Object.fromEntries(v.params.map((p) => [p.key, p.value])), [v.params]);
+  const [now, setNow] = useState(start);
+  const changed = v.params.some((p) => now[p.key] !== p.value);
+  const apply = async () => {
+    const r = await attempt(() => api<{ version: number }>(`${base}/resize`, "POST", now));
+    if (r) go({ name: "studio", design: design.id, version: r.version });
+  };
+  return (
+    <Section title="Sizes">
+      <div className="grid gap-2.5">
+        {v.params.map((p) => <Slider key={p.key} label={p.label || p.key} value={now[p.key]} min={p.min} max={p.max} step={p.step || (p.max - p.min) / 100} onChange={(x) => setNow({ ...now, [p.key]: x })} />)}
+      </div>
+      {changed && (
+        <div className="mt-3 flex gap-2">
+          <Button small look="solid" onClick={apply}>Build at these sizes</Button>
+          <Button small look="ghost" onClick={() => setNow(start)}>Reset</Button>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function Reslice({ v, base, onColour }: { v: Version; base: string; onColour: (c: string | null) => void }) {
+  const [o, setO] = useState<Options>(v.options);
+  useEffect(() => setO(v.options), [v.options]);
+  const [open, setOpen] = useState(false);
+  const changed = JSON.stringify(o) !== JSON.stringify(v.options);
+  return (
+    <Section title="How it prints" extra={<Button small look="ghost" onClick={() => setOpen(!open)}>{open ? "Hide" : "Change"}</Button>}>
+      {!open ? (
+        <p className="text-muted-foreground">{plain(v.options.material)}, {plain(v.options.quality)}, {v.options.infill}% infill{v.slice?.supports ? ", with supports" : ""}</p>
+      ) : (
+        <>
+          <Slicing value={o} onChange={(x) => { setO(x); onColour(x.colour); }} />
+          {changed && (
+            <div className="mt-4 flex gap-2">
+              <Button small look="solid" onClick={() => attempt(() => api(`${base}/slice`, "POST", o), "Slicing again")}>Slice with these</Button>
+              <Button small look="ghost" onClick={() => { setO(v.options); onColour(null); }}>Reset</Button>
+            </div>
+          )}
+        </>
+      )}
+    </Section>
+  );
+}

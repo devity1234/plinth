@@ -1,0 +1,686 @@
+//! The HTTP and WebSocket interface. The desktop window, the phone and a browser all use this.
+
+use crate::{agents, connect, links, model::*, path, pipeline, printers, queue, slicer, store::*, tools};
+use anyhow::{bail, Context, Result};
+use axum::{
+    body::Body,
+    extract::{ws, DefaultBodyLimit, Multipart, Path, Query, Request, State, WebSocketUpgrade},
+    http::{header, HeaderMap, StatusCode, Uri},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, patch, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../web/dist"]
+#[allow_missing = true]
+struct Ui;
+
+struct Fail(anyhow::Error);
+impl<E: Into<anyhow::Error>> std::convert::From<E> for Fail {
+    fn from(e: E) -> Self {
+        Fail(e.into())
+    }
+}
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("{:#}", self.0) }))).into_response()
+    }
+}
+type Answer = std::result::Result<Json<Value>, Fail>;
+type S = State<Shared>;
+fn done() -> Answer {
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub fn router(app: Shared) -> Router {
+    let api = Router::new()
+        .route("/state", get(state))
+        .route("/events", get(events))
+        .route("/providers", get(providers))
+        .route("/providers/{id}/connect", post(connect).delete(stop_connecting))
+        .route("/providers/{id}/code", post(connect_code))
+        .route("/settings", patch(settings))
+        .route("/pairing", get(pairing))
+        .route("/tools/{id}/install", post(install))
+        .route("/machines", get(machines))
+        .route("/choices", get(choices))
+        .route("/designs", post(create))
+        .route("/import", post(import))
+        .route("/designs/{id}", patch(rename).delete(remove))
+        .route("/designs/{id}/{n}/resize", post(resize))
+        .route("/designs/{id}/{n}/slice", post(reslice))
+        .route("/designs/{id}/{n}/retry", post(retry))
+        .route("/designs/{id}/{n}/cancel", post(cancel))
+        .route("/files/{id}/{n}/{*name}", get(file))
+        .route("/queue", post(enqueue))
+        .route("/queue/{id}", patch(move_job).delete(drop_job))
+        .route("/designs/{id}/{n}/approve", post(approve))
+        .route("/link", post(follow))
+        .route("/browse", post(browse))
+        .route("/designs/{id}/{n}/path", get(design_path))
+        .route("/printers/{id}/path", get(printer_path))
+        .route("/queue/{id}/cancel", post(cancel_job))
+        .route("/queue/{id}/again", post(again))
+        .route("/printers", post(add_printer))
+        .route("/printers/discover", get(discover))
+        .route("/printers/{id}", patch(edit_printer).delete(drop_printer))
+        .route("/printers/{id}/clear", post(plate_clear))
+        .route("/printers/{id}/camera", get(camera))
+        .route("/printers/{id}/{action}", post(printer_action))
+        .route("/cloud", get(cloud))
+        .route("/cloud/code", post(cloud_code))
+        .route("/cloud/signin", post(cloud_signin))
+        .route("/cloud/signout", post(cloud_signout))
+        .layer(middleware::from_fn_with_state(app.clone(), guard));
+    Router::new()
+        .nest("/api", api)
+        .fallback(ui)
+        .layer(DefaultBodyLimit::max(512 << 20))
+        // Any page may ask, but only one that knows the token gets an answer.
+        .layer(tower_http::cors::CorsLayer::very_permissive().allow_credentials(false).allow_origin(tower_http::cors::Any).allow_headers(tower_http::cors::Any).allow_methods(tower_http::cors::Any))
+        .with_state(app)
+}
+
+/// Every call needs the token. Pictures and the event stream cannot send headers, so they carry it in the address.
+async fn guard(State(app): S, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, req: Request, next: Next) -> Response {
+    let given = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).map(String::from).or_else(|| q.get("token").cloned()).unwrap_or_default();
+    let want = app.saved.lock().token.clone();
+    // Compared without stopping early, so timing gives nothing away.
+    let same = given.len() == want.len() && given.bytes().zip(want.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) == 0;
+    if same {
+        next.run(req).await
+    } else {
+        (StatusCode::UNAUTHORIZED, Json(json!({ "error": "This device is not paired" }))).into_response()
+    }
+}
+
+async fn ui(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let (name, f) = match Ui::get(path) {
+        Some(f) => (path, Some(f)),
+        None => ("index.html", Ui::get("index.html")),
+    };
+    match f {
+        Some(f) => ([(header::CONTENT_TYPE, mime_guess::from_path(name).first_or_octet_stream().to_string())], f.data).into_response(),
+        None => (StatusCode::NOT_FOUND, "The interface was not built. Run: npm run build in web/").into_response(),
+    }
+}
+
+async fn state(State(app): S) -> Json<Value> {
+    let mut designs: Vec<Design> = app.designs.lock().values().cloned().collect();
+    designs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let live = app.live.lock().clone();
+    Json(json!({ "app": app.public(), "designs": designs, "live": live, "tools": tools::list(&app), "connecting": app.connecting.lock().values().map(|c| c.status.clone()).collect::<Vec<_>>(), "views": crate::render::VIEWS.iter().map(|v| v.name).collect::<Vec<_>>(), "platform": std::env::consts::OS }))
+}
+
+async fn events(State(app): S, up: WebSocketUpgrade) -> Response {
+    up.on_upgrade(move |mut s: ws::WebSocket| async move {
+        let mut rx = app.events.subscribe();
+        loop {
+            tokio::select! {
+                m = rx.recv() => match m {
+                    Ok(t) => if s.send(ws::Message::Text(t.into())).await.is_err() { return },
+                    // Fell behind: tell the window to load everything again.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => if s.send(ws::Message::Text(event("reload", ()).into())).await.is_err() { return },
+                    Err(_) => return,
+                },
+                m = s.recv() => if !matches!(m, Some(Ok(_))) { return },
+                _ = tokio::time::sleep(std::time::Duration::from_secs(20)) => if s.send(ws::Message::Ping(Default::default())).await.is_err() { return },
+            }
+        }
+    })
+}
+
+async fn providers(State(app): S, Query(q): Query<HashMap<String, String>>) -> Json<Value> {
+    Json(agents::providers(&app, q.contains_key("refresh")).await)
+}
+
+async fn connect(State(app): S, Path(id): Path<String>) -> Answer {
+    connect::start(&app, &id)?;
+    done()
+}
+async fn stop_connecting(State(app): S, Path(id): Path<String>) -> Answer {
+    connect::cancel(&app, &id);
+    done()
+}
+async fn connect_code(State(app): S, Path(id): Path<String>, Json(b): Json<Value>) -> Answer {
+    connect::code(&app, &id, b["code"].as_str().unwrap_or(""))?;
+    done()
+}
+
+async fn settings(State(app): S, Json(change): Json<Value>) -> Answer {
+    let mut now = serde_json::to_value(app.settings())?;
+    for (k, v) in change.as_object().context("expected settings")? {
+        now[k] = v.clone();
+    }
+    let new: Settings = serde_json::from_value(now).context("That setting is not valid")?;
+    app.change(|a| a.settings = new);
+    done()
+}
+
+/// The address another device opens to connect. Only useful once "remote" is on.
+/// "also" lists this computer's other addresses (a Tailscale one works from anywhere), for the iPhone app to try.
+async fn pairing(State(app): S) -> Answer {
+    let all = crate::addresses();
+    let first = local_ip_address::local_ip().map(|i| i.to_string()).ok().filter(|i| all.contains(i)).or(all.first().cloned()).context("This computer is not on a network")?;
+    let also: Vec<_> = all.into_iter().filter(|i| *i != first).collect();
+    let token = app.saved.lock().token.clone();
+    let tail = if also.is_empty() { String::new() } else { format!("&also={}", also.join(",")) };
+    Ok(Json(json!({ "url": format!("http://{first}:{}/#pair={token}{tail}", app.port()), "on": app.settings().remote, "away": also.iter().any(|a| a.starts_with("100.")) || first.starts_with("100.") })))
+}
+
+async fn install(State(app): S, Path(id): Path<String>) -> Answer {
+    tools::install(&app, &id).await?;
+    app.emit("tools", tools::list(&app));
+    done()
+}
+
+async fn machines(State(app): S) -> Answer {
+    Ok(Json(json!(slicer::load(&app)?.machines())))
+}
+async fn choices(State(app): S, Query(q): Query<HashMap<String, String>>) -> Answer {
+    let p = slicer::load(&app)?;
+    Ok(Json(p.choices(q.get("machine").context("which machine?")?)))
+}
+
+// ---------------------------------------------------------------- designs
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Create {
+    prompt: String,
+    pick: Pick,
+    #[serde(default)]
+    engine: Option<Engine>,
+    /// data: addresses of reference pictures
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default)]
+    print_on: Option<String>,
+    #[serde(default)]
+    from: Option<From>,
+    #[serde(default)]
+    options: Option<SliceOptions>,
+}
+#[derive(Deserialize)]
+struct From {
+    design: String,
+    version: u32,
+    /// A remix starts its own design; an edit adds a version.
+    remix: bool,
+}
+
+fn save_images(app: &App, id: &str, n: u32, images: &[String]) -> Result<Vec<String>> {
+    use base64::Engine as _;
+    let dir = app.folder(id, n);
+    std::fs::create_dir_all(&dir)?;
+    images
+        .iter()
+        .take(8)
+        .enumerate()
+        .map(|(i, data)| {
+            let b64 = data.split_once("base64,").context("That picture could not be read")?.1;
+            let img = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(b64)?).context("Use a PNG, JPEG or WebP picture")?;
+            // Phone photos are far larger than any AI looks at.
+            let img = if img.width().max(img.height()) > 1568 { img.resize(1568, 1568, image::imageops::FilterType::Triangle) } else { img };
+            let name = format!("reference{}.png", i + 1);
+            img.to_rgba8().save(dir.join(&name))?;
+            Ok(name)
+        })
+        .collect()
+}
+
+/// The options a new design starts with: the defaults, matched to the printer it will go to.
+fn starting_options(app: &App, printer: Option<&str>, given: Option<SliceOptions>) -> SliceOptions {
+    let mut o = given.unwrap_or(app.settings().defaults);
+    if let Some(p) = printer.and_then(|id| app.printer(id)) {
+        o.machine = p.machine;
+        if let Ok(profiles) = slicer::load(app) {
+            slicer::fit_options(&profiles, &mut o);
+        }
+    }
+    o
+}
+
+async fn create(State(app): S, Json(c): Json<Create>) -> Answer {
+    let prompt = c.prompt.trim().to_string();
+    if prompt.is_empty() {
+        bail_with("Say what to make first")?;
+    }
+    let engine = c.engine.unwrap_or(Engine::Auto);
+    let now = chrono::Utc::now();
+    let id;
+    let n;
+    match &c.from {
+        Some(f) => {
+            let src = app.design(&f.design).context("That design is gone")?;
+            let old = src.versions.iter().find(|v| v.n == f.version).context("That version is gone")?.clone();
+            if !app.folder(&src.id, old.n).join("model.stl").is_file() {
+                bail_with("That version has no model to build on yet")?;
+            }
+            id = if f.remix { uuid::Uuid::new_v4().simple().to_string() } else { src.id.clone() };
+            n = if f.remix { 1 } else { src.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1 };
+            // An edit keeps the engine: the script it changes is written for that one.
+            let engine = if old.engine == Engine::Import { Engine::Blender } else { old.engine };
+            let options = starting_options(&app, c.print_on.as_deref(), c.options.or(Some(old.options.clone())));
+            let mut v = pipeline::blank_version(n, prompt, if f.remix { Kind::Remix } else { Kind::Edit }, engine, Some(c.pick), options);
+            v.images = save_images(&app, &id, n, &c.images)?;
+            v.auto_print = c.print_on;
+            pipeline::inherit(&app, (&src.id, old.n), (&id, n))?;
+            if f.remix {
+                let origin = Origin { design: src.id.clone(), version: old.n, title: src.title.clone() };
+                app.put_design(Design { id: id.clone(), title: format!("{} remix", src.title), created_at: now, updated_at: now, remixed_from: Some(origin), source: src.source.clone(), starred: false, versions: vec![v] })?;
+            } else {
+                v.parent = Some(old.n);
+                app.edit_design(&id, |d| d.versions.push(v));
+            }
+        }
+        None => {
+            id = uuid::Uuid::new_v4().simple().to_string();
+            n = 1;
+            let options = starting_options(&app, c.print_on.as_deref(), c.options);
+            let title: String = prompt.chars().take(48).collect();
+            let mut v = pipeline::blank_version(1, prompt, Kind::Prompt, engine, Some(c.pick), options);
+            v.images = save_images(&app, &id, 1, &c.images)?;
+            v.auto_print = c.print_on;
+            app.put_design(Design { id: id.clone(), title, created_at: now, updated_at: now, remixed_from: None, source: None, starred: false, versions: vec![v] })?;
+        }
+    }
+    pipeline::spawn(&app, &id, n, pipeline::From::Start);
+    Ok(Json(json!({ "id": id, "version": n })))
+}
+
+fn bail_with(m: &str) -> Result<()> {
+    bail!("{m}")
+}
+
+/// A dropped file goes through the same checks as a generated model.
+async fn import(State(app): S, mut form: Multipart) -> Answer {
+    let (mut body, mut name, mut pick, mut print_on, mut page) = (None, String::new(), None, None, None);
+    while let Some(f) = form.next_field().await? {
+        match f.name().unwrap_or("") {
+            "file" => {
+                name = f.file_name().unwrap_or("model.stl").to_string();
+                body = Some(f.bytes().await?.to_vec());
+            }
+            "pick" => pick = serde_json::from_str(&f.text().await?).ok(),
+            "printOn" => print_on = Some(f.text().await?).filter(|s| !s.is_empty()),
+            "page" => page = Some(f.text().await?).filter(|s| s.starts_with("http")),
+            _ => {}
+        }
+    }
+    let source = match page {
+        Some(p) => Some(links::source(&app, &p).await),
+        None => None,
+    };
+    let ids = links::import(&app, body.context("No file arrived")?, &name, source, pick.or(app.last_pick()), print_on).await?;
+    Ok(Json(json!({ "ids": ids })))
+}
+
+#[derive(Deserialize)]
+struct Follow {
+    url: String,
+    /// The page the person was on when they pressed the site's button.
+    #[serde(default)]
+    page: Option<String>,
+    #[serde(default)]
+    pick: Option<Pick>,
+}
+async fn follow(State(app): S, Json(f): Json<Follow>) -> Answer {
+    Ok(Json(match links::follow(&app, &f.url, f.page.as_deref(), f.pick.or(app.last_pick())).await? {
+        links::Found::Page(p) => json!({ "page": p }),
+        links::Found::Designs(ids) => json!({ "ids": ids }),
+    }))
+}
+
+/// Asks the desktop app to open a model site in its own window, where it can catch the file.
+async fn browse(State(app): S, Json(b): Json<Value>) -> Answer {
+    let url = b["url"].as_str().filter(|u| u.starts_with("https://")).context("That is not a link to a website")?;
+    app.emit("browse", url);
+    done()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Approve {
+    #[serde(default)]
+    print_on: Option<String>,
+    #[serde(default)]
+    options: Option<SliceOptions>,
+}
+/// The user has seen the model and wants it. Nothing gets into a queue without passing here once.
+async fn approve(State(app): S, Path((id, n)): Path<(String, u32)>, Json(a): Json<Approve>) -> Answer {
+    let v = idle(&app, &id, n)?;
+    if v.stats.is_none() || !app.folder(&id, n).join("model.stl").is_file() {
+        bail_with("There is no finished model to approve")?;
+    }
+    let printer = a.print_on.as_deref().and_then(|p| app.printer(p));
+    let mut options = a.options.unwrap_or(v.options.clone());
+    if let Some(p) = &printer {
+        options.machine = p.machine.clone();
+    }
+    let as_seen = v.status == Status::Approve && v.slice.is_some_and(|s| s.options == options);
+    app.edit_version(&id, n, |v| {
+        (v.options, v.approved) = (options, true);
+        v.auto_print = printer.map(|p| p.id);
+        if as_seen {
+            v.status = Status::Ready;
+        }
+    });
+    if as_seen {
+        pipeline::to_printer(&app, &id, n)?;
+    } else {
+        pipeline::spawn(&app, &id, n, pipeline::From::Slice);
+    }
+    done()
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    title: Option<String>,
+    starred: Option<bool>,
+}
+async fn rename(State(app): S, Path(id): Path<String>, Json(r): Json<Rename>) -> Answer {
+    app.edit_design(&id, |d| {
+        if let Some(t) = r.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+            d.title = t;
+        }
+        if let Some(s) = r.starred {
+            d.starred = s;
+        }
+    })
+    .context("That design is gone")?;
+    done()
+}
+
+async fn remove(State(app): S, Path(id): Path<String>) -> Answer {
+    // Looked up first: only an id that exists ever becomes a folder to delete.
+    let d = app.design(&id).context("That design is gone")?;
+    if app.saved.lock().queue.iter().any(|j| j.design == d.id && matches!(j.state, JobState::Waiting | JobState::Sending | JobState::Printing)) {
+        bail_with("This design is in the print queue. Take it out of the queue first.")?;
+    }
+    for v in &d.versions {
+        if let Some(t) = app.running.lock().get(&format!("{}/{}", d.id, v.n)) {
+            t.cancel();
+        }
+    }
+    app.designs.lock().remove(&d.id);
+    std::fs::remove_dir_all(app.dir.join("designs").join(&d.id))?;
+    app.emit("removed", &d.id);
+    done()
+}
+
+/// New sizes for a scripted model: rebuilt from its own script, without asking the AI to write anything.
+async fn resize(State(app): S, Path((id, n)): Path<(String, u32)>, Json(values): Json<HashMap<String, f64>>) -> Answer {
+    let d = app.design(&id).context("That design is gone")?;
+    let old = d.versions.iter().find(|v| v.n == n).context("That version is gone")?.clone();
+    if old.params.is_empty() {
+        bail_with("This model has no sizes to change")?;
+    }
+    let next = d.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1;
+    let changed: Vec<String> = old.params.iter().filter_map(|p| values.get(&p.key).filter(|x| **x != p.value).map(|x| format!("{} {}", p.label, (x * 100.0).round() / 100.0))).collect();
+    if changed.is_empty() {
+        bail_with("Move a slider first")?;
+    }
+    let mut v = pipeline::blank_version(next, changed.join(", "), Kind::Resize, old.engine, old.pick.clone(), old.options.clone());
+    v.parent = Some(n);
+    v.notes = old.notes.clone();
+    v.params = old.params.iter().cloned().map(|mut p| {
+        p.value = values.get(&p.key).copied().unwrap_or(p.value).clamp(p.min, p.max);
+        p
+    }).collect();
+    pipeline::inherit(&app, (&id, n), (&id, next))?;
+    app.edit_design(&id, |d| d.versions.push(v));
+    pipeline::spawn(&app, &id, next, pipeline::From::Start);
+    Ok(Json(json!({ "id": id, "version": next })))
+}
+
+fn idle(app: &App, id: &str, n: u32) -> Result<Version> {
+    let v = app.version(id, n).context("That version is gone")?;
+    if v.status == Status::Working {
+        bail!("This version is still being worked on");
+    }
+    // Slicing again replaces the printer file a queued job is about to send.
+    if app.saved.lock().queue.iter().any(|j| j.design == id && j.version == n && matches!(j.state, JobState::Waiting | JobState::Sending)) {
+        bail!("This version is waiting in the print queue. Take it out of the queue first.");
+    }
+    Ok(v)
+}
+
+/// Slices again with other settings. An unapproved model stays unapproved.
+async fn reslice(State(app): S, Path((id, n)): Path<(String, u32)>, Json(o): Json<Option<SliceOptions>>) -> Answer {
+    if !app.folder(&id, n).join("model.stl").is_file() || idle(&app, &id, n)?.stats.is_none() {
+        bail_with("There is no finished model to slice")?;
+    }
+    if let Some(o) = o {
+        app.edit_version(&id, n, |v| v.options = o);
+    }
+    pipeline::spawn(&app, &id, n, pipeline::From::Slice);
+    done()
+}
+
+async fn retry(State(app): S, Path((id, n)): Path<(String, u32)>) -> Answer {
+    idle(&app, &id, n)?;
+    pipeline::spawn(&app, &id, n, pipeline::From::Start);
+    done()
+}
+
+async fn cancel(State(app): S, Path((id, n)): Path<(String, u32)>) -> Answer {
+    if let Some(t) = app.running.lock().get(&format!("{id}/{n}")) {
+        t.cancel();
+    }
+    done()
+}
+
+async fn file(State(app): S, Path((id, n, name)): Path<(String, u32, String)>, Query(q): Query<HashMap<String, String>>) -> std::result::Result<Response, Fail> {
+    let d = app.design(&id).context("That design is gone")?;
+    // Only names the app itself writes; nothing typed into the address reaches the file system.
+    let view = |s: &str| s.strip_prefix("views/view").and_then(|s| s.strip_suffix(".png")).and_then(|s| s.parse::<u8>().ok()).is_some_and(|k| (1..=18).contains(&k));
+    let reference = |s: &str| s.strip_prefix("reference").and_then(|s| s.strip_suffix(".png")).and_then(|s| s.parse::<u8>().ok()).is_some();
+    if !(["model.stl", "thumb.png", "print.gcode", "model.py"].contains(&name.as_str()) || view(&name) || reference(&name)) {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let Ok(f) = tokio::fs::File::open(app.folder(&d.id, n).join(&name)).await else { return Ok(StatusCode::NOT_FOUND.into_response()) };
+    let kind = mime_guess::from_path(&name).first_or_octet_stream().to_string();
+    let mut r = Response::builder().header(header::CONTENT_TYPE, kind).header(header::CONTENT_LENGTH, f.metadata().await?.len()).header(header::CACHE_CONTROL, "no-cache");
+    if q.contains_key("download") {
+        let title: String = d.title.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let ext = name.rsplit('.').next().unwrap_or("");
+        r = r.header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{title}_v{n}.{ext}\""));
+    }
+    Ok(r.body(Body::from_stream(tokio_util::io::ReaderStream::new(f)))?)
+}
+
+/// The print, line by line, for the 3D view.
+async fn design_path(State(app): S, Path((id, n)): Path<(String, u32)>) -> std::result::Result<Response, Fail> {
+    let dir = app.folder(&app.design(&id).context("That design is gone")?.id, n);
+    drawn(dir.join("print.gcode"), dir.join("path.bin")).await
+}
+
+/// The same for a print that was started somewhere else: its file is read back from the printer.
+async fn printer_path(State(app): S, Path(id): Path<String>) -> std::result::Result<Response, Fail> {
+    let p = app.printer(&id).context("That printer is gone")?;
+    let file = app.live.lock().get(&id).map(|l| l.file.clone()).filter(|f| !f.is_empty()).context("Nothing is printing")?;
+    let dir = app.dir.join("seen").join(&p.id);
+    let name = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(file.as_bytes()));
+    let code = dir.join(&name[..16]).with_extension("gcode");
+    if !code.is_file() {
+        // Only the running print matters, so older ones go.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let body = printers::download(&app, &p.link, &file).await?;
+        crate::store::write_atomic(&code, &body)?;
+    }
+    drawn(code.clone(), code.with_extension("bin")).await
+}
+
+async fn drawn(code: std::path::PathBuf, cache: std::path::PathBuf) -> std::result::Result<Response, Fail> {
+    let body = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+        let age = |p: &std::path::Path| p.metadata().and_then(|m| m.modified()).ok();
+        let made = age(&code).context("This version is not sliced yet")?;
+        if age(&cache).is_some_and(|t| t >= made) {
+            return Ok(std::fs::read(&cache)?);
+        }
+        let b = path::from_gcode(&String::from_utf8_lossy(&std::fs::read(&code)?))?;
+        crate::store::write_atomic(&cache, &b)?;
+        Ok(b)
+    })
+    .await??;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-cache")], body).into_response())
+}
+
+// ---------------------------------------------------------------- queue
+
+#[derive(Deserialize)]
+struct Enqueue {
+    design: String,
+    version: u32,
+    printer: String,
+    #[serde(default)]
+    copies: Option<u32>,
+}
+async fn enqueue(State(app): S, Json(e): Json<Enqueue>) -> Answer {
+    queue::add(&app, &e.design, e.version, &e.printer, e.copies.unwrap_or(1))?;
+    done()
+}
+async fn move_job(State(app): S, Path(id): Path<String>, Json(b): Json<Value>) -> Answer {
+    queue::reorder(&app, &id, b["before"].as_str());
+    done()
+}
+async fn cancel_job(State(app): S, Path(id): Path<String>) -> Answer {
+    queue::cancel(&app, &id).await?;
+    done()
+}
+async fn drop_job(State(app): S, Path(id): Path<String>) -> Answer {
+    app.change(|a| a.queue.retain(|j| j.id != id || matches!(j.state, JobState::Sending | JobState::Printing)));
+    done()
+}
+async fn again(State(app): S, Path(id): Path<String>) -> Answer {
+    let j = app.saved.lock().queue.iter().find(|j| j.id == id).cloned().context("That job is gone")?;
+    queue::add(&app, &j.design, j.version, &j.printer, 1)?;
+    done()
+}
+
+// ---------------------------------------------------------------- printers
+
+#[derive(Deserialize)]
+struct AddPrinter {
+    link: Link,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    machine: Option<String>,
+}
+async fn add_printer(State(app): S, Json(a): Json<AddPrinter>) -> Answer {
+    let mut link = a.link;
+    if let Link::Lan { url, .. } = &mut link {
+        *url = printers::lan_url(url)?;
+    }
+    let same = |p: &Printer| match (&p.link, &link) {
+        (Link::Lan { url: a, .. }, Link::Lan { url: b, .. }) => a == b,
+        (Link::Cloud { serial: a, .. }, Link::Cloud { serial: b, .. }) => a == b,
+        (Link::Sm2 { host: a, .. }, Link::Sm2 { host: b, .. }) => a == b,
+        (Link::Virtual, Link::Virtual) => true,
+        _ => false,
+    };
+    if app.saved.lock().printers.iter().any(same) {
+        bail_with("That printer is already added")?;
+    }
+    let found = printers::probe(&app, &mut link).await?;
+    let machine = a.machine.unwrap_or_else(|| if matches!(link, Link::Sm2 { .. }) { "Snapmaker A350 (0.4 nozzle)".into() } else { "Snapmaker U1 (0.4 nozzle)".into() });
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let name = if a.name.trim().is_empty() { found } else { a.name.trim().to_string() };
+    app.change(|s| s.printers.push(Printer { id: id.clone(), name, link, machine, tool: 0, plate_clear: false }));
+    Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+struct EditPrinter {
+    name: Option<String>,
+    machine: Option<String>,
+    tool: Option<u8>,
+}
+async fn edit_printer(State(app): S, Path(id): Path<String>, Json(e): Json<EditPrinter>) -> Answer {
+    app.change(|a| {
+        if let Some(p) = a.printers.iter_mut().find(|p| p.id == id) {
+            p.name = e.name.filter(|n| !n.trim().is_empty()).unwrap_or(p.name.clone());
+            p.machine = e.machine.unwrap_or(p.machine.clone());
+            p.tool = e.tool.unwrap_or(p.tool).min(3);
+        }
+    });
+    done()
+}
+async fn drop_printer(State(app): S, Path(id): Path<String>) -> Answer {
+    if app.saved.lock().queue.iter().any(|j| j.printer == id && matches!(j.state, JobState::Sending | JobState::Printing)) {
+        bail_with("This printer is printing. Wait until it is done or cancel the print.")?;
+    }
+    app.change(|a| {
+        a.printers.retain(|p| p.id != id);
+        a.queue.retain(|j| j.printer != id || j.state != JobState::Waiting);
+    });
+    done()
+}
+async fn plate_clear(State(app): S, Path(id): Path<String>, Json(b): Json<Value>) -> Answer {
+    let busy = app.live.lock().get(&id).is_some_and(|l| matches!(l.state.as_str(), "printing" | "paused"));
+    if busy {
+        bail_with("The printer is still printing")?;
+    }
+    app.change(|a| {
+        if let Some(p) = a.printers.iter_mut().find(|p| p.id == id) {
+            p.plate_clear = b["clear"].as_bool().unwrap_or(true);
+        }
+    });
+    done()
+}
+async fn printer_action(State(app): S, Path((id, action)): Path<(String, String)>) -> Answer {
+    let p = app.printer(&id).context("That printer is gone")?;
+    printers::action(&app, &p, &action).await?;
+    done()
+}
+async fn camera(State(app): S, Path(id): Path<String>) -> std::result::Result<Response, Fail> {
+    let p = app.printer(&id).context("That printer is gone")?;
+    let b = printers::camera(&app, &p.link).await?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], b).into_response())
+}
+async fn discover() -> Json<Value> {
+    Json(json!(printers::discover().await))
+}
+
+// ---------------------------------------------------------------- Snapmaker account
+
+#[derive(Deserialize)]
+struct SignIn {
+    email: String,
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    china: bool,
+}
+async fn cloud(State(app): S) -> Answer {
+    let email = app.cloud.email();
+    let (devices, problem) = match &email {
+        Some(_) => match app.cloud.devices(&app).await {
+            Ok(d) => (d, None),
+            Err(e) => (vec![], Some(format!("{e:#}"))),
+        },
+        None => (vec![], None),
+    };
+    Ok(Json(json!({ "email": email, "devices": devices, "problem": problem })))
+}
+async fn cloud_code(State(app): S, Json(s): Json<SignIn>) -> Answer {
+    app.cloud.send_code(&app, s.email.trim(), s.china).await?;
+    done()
+}
+async fn cloud_signin(State(app): S, Json(s): Json<SignIn>) -> Answer {
+    app.cloud.sign_in(&app, s.email.trim(), s.code.trim(), s.china).await?;
+    done()
+}
+async fn cloud_signout(State(app): S) -> Answer {
+    app.cloud.sign_out().await?;
+    done()
+}

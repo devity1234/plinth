@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Stands in for Codex in tests: signs in after a second and gives fixed answers. Never part of the app."""
+import json, os, pathlib, sys, time
+home = pathlib.Path.home() / ".codex"; a = sys.argv[1:]
+if a[:2] == ["login", "status"]: sys.exit(0 if (home / "auth.json").exists() else 1)
+if a[:1] == ["login"]:
+    print("Open https://auth.example.com/sign-in\n", flush=True); time.sleep(2)
+    home.mkdir(exist_ok=True); (home / "auth.json").write_text("{}"); sys.exit()
+if a[:2] == ["debug", "models"]:
+    print(json.dumps({"models": [{"slug": "test", "display_name": "Test model", "description": "Fixed answers", "visibility": "list", "default_reasoning_level": "low", "supported_reasoning_levels": [{"effort": "low"}]}]})); sys.exit()
+q = sys.stdin.read()
+CAD = "TITLE: Cable clip\nENGINE: cad\nNOTES: Holds one cable.\n```python\nfrom build123d import *\nresult = Box(30, 20, 8) - Pos(0, 0, 2) * Cylinder(5, 8)\n```\n"
+BLENDER = "TITLE: Pebble\nENGINE: blender\nNOTES: A smooth pebble.\n```python\nimport bpy\nbpy.ops.mesh.primitive_cube_add(size=30, location=(0, 0, 15))\no = bpy.context.object\nm = o.modifiers.new('b', 'BEVEL'); m.width = 6; m.segments = 6\nresult = o\n```\n"
+if '"pass"' in q: text = json.dumps({"pass": True, "score": 95, "summary": "Matches what was asked for.", "issues": []})
+else: text = BLENDER if "pebble" in q else CAD
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": text}}))

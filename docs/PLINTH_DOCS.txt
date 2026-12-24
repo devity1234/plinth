@@ -1,0 +1,479 @@
+──────────────────────────────────────────
+[SYSTEM]        Engine start
+[FILE]          crates/engine/src/lib.rs
+[TYPE]          Server System
+[PURPOSE]       Opens the data folder, starts the queue and serves the interface to this computer and, when allowed, to paired devices.
+[DEPENDENCIES]  tokio, axum, local-ip-address
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    data_dir() -> folder : where everything is saved (PLINTH_DATA overrides it)
+                start(folder, port) -> Running{url, token, app} : starts everything
+                addresses() -> list of text : this computer's home and Tailscale addresses
+[NOTES]         Port 7337. Only this computer can connect until "Let other devices connect" is on.
+                Never listens on public internet addresses.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Data model
+[FILE]          crates/engine/src/model.rs
+[TYPE]          Shared Module
+[PURPOSE]       Describes everything that is saved or sent to the interface.
+[DEPENDENCIES]  serde, chrono
+[BRIDGES]       N/A
+[DATA KEYS]     Design.source : Source or none : none : the web page a model came from (address, site, title, author, licence)
+                Version.status : working, approve, ready, review, failed, cancelled : working : where a version stands
+                Version.approved : yes/no : no : only the person can set this; nothing prints without it
+                Version.autoPrint : printer id or none : none : where it goes once approved
+                Settings.maxAttempts : number : 4 : how often a failed model is repaired
+                Settings.remote : yes/no : no : lets phones and other computers connect
+                Settings.pricePerKg / currency : number / text : 20 / $ : for the cost estimate
+                Settings.defaults : slice options : U1, PLA, 0.20 mm, 15% infill : what a new design starts with
+                Settings.reviewer : model or none : none : who judges the pictures; none means the maker
+                Printer.plateClear : yes/no : no : the person confirmed the plate is empty
+[PUBLIC API]    event(kind, data) -> text : one message for the event stream
+[NOTES]         "approve" means: every check passed, it is sliced, and Plinth waits for the person.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Saved state
+[FILE]          crates/engine/src/store.rs
+[TYPE]          Server System
+[PURPOSE]       Keeps everything in memory and writes it to plain JSON files as it changes.
+[DEPENDENCIES]  serde_json, parking_lot
+[BRIDGES]       N/A
+[DATA KEYS]     app.json : settings, printers, queue, pairing key
+                designs/<id>/design.json : one design with all its versions
+                designs/<id>/<n>/ : model.stl, model.py, print.gcode, thumb.png, views/
+[PUBLIC API]    open(folder) -> state : loads everything
+                write_atomic(file, bytes) : a crash can never leave half a file
+                change(f), edit_design(id, f), edit_version(id, n, f) : change, save and tell the interface
+                design(id), version(id, n), printer(id), settings(), folder(id, n), put_design(d) : read and add
+                last_pick() -> model or none : the AI model used last
+                emit(kind, data) : sends an event
+[NOTES]         Work that was running when Plinth closed is marked as stopped. A restart never approves anything (there is a test for this).
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Pipeline
+[FILE]          crates/engine/src/pipeline.rs
+[TYPE]          Server System
+[PURPOSE]       Takes a prompt to a sliced model: the AI writes a script, it is built, checked three times, repaired if needed, sliced, and then waits for approval.
+[DEPENDENCIES]  agents, tools, checks, render, slicer, queue
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    spawn(app, design, n, from) : runs it in the background from the start, the build, the checks or the slice
+                blank_version(...) -> Version : a new version with nothing done yet
+                to_printer(app, id, n) : queues an approved version on the printer chosen for it, once
+                inherit(app, from, to) : copies what an edit or remix builds on
+[NOTES]         Order: Shape, Solid, Printable, Every angle, Slice, Your OK, Print.
+                A new shape always needs a new approval. Slicing an approved model with other settings does not.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        AI subscriptions
+[FILE]          crates/engine/src/agents.rs
+[TYPE]          Server System
+[PURPOSE]       Asks the AI programs already signed in on this computer, so no keys are needed.
+[DEPENDENCIES]  Claude Code, Codex and Antigravity command line programs (whichever are installed)
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    providers(app, refresh) -> list : who is signed in, with models and reasoning levels
+                ask(app, pick, system, prompt, images, on_text) -> text : one question without tools
+[NOTES]         The AI only sends text back. The script it writes runs in a separate process.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Quality checks 1 and 2
+[FILE]          crates/engine/src/checks.rs
+[TYPE]          Shared Module
+[PURPOSE]       Measures whether the model is one closed solid and whether it will print.
+[DEPENDENCIES]  mesh
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    mesh_checks(mesh) -> list : watertight, clean edges, facing outward, solid, in one piece
+                print_checks(mesh, bed) -> list, measurements : fits, sits flat, upright, wall thickness, overhangs
+                failed(list) -> yes/no
+[NOTES]         Only geometry, so the same model always gets the same answer.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Pictures for quality check 3
+[FILE]          crates/engine/src/render.rs
+[TYPE]          Shared Module
+[PURPOSE]       Draws the model from 18 directions for the AI to look at, plus the small picture in the library.
+[DEPENDENCIES]  image, mesh
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    render(mesh, turn, tilt, size, colour, background) -> picture
+                write_views(mesh, folder) -> list of names
+                write_thumb(mesh, file, colour)
+                parse_hex(text) -> colour
+[NOTES]         Runs without a graphics card, so every computer sees the same pictures.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Meshes
+[FILE]          crates/engine/src/mesh.rs
+[TYPE]          Shared Module
+[PURPOSE]       Reads STL, OBJ and 3MF files, writes STL and measures.
+[DEPENDENCIES]  zip, roxmltree
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Mesh.read(bytes, type), load(file), save_stl(file)
+                load_3mf(bytes) -> list of (plate name, mesh) : one mesh per plate
+                looks_like_stl(bytes) -> yes/no
+                size(), bounds(), volume(), settle(), scale(k)
+[NOTES]         3MF colours are not kept: Plinth prints in one colour.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Links and web models
+[FILE]          crates/engine/src/links.rs
+[TYPE]          Server System
+[PURPOSE]       Follows a pasted link, and takes in files caught when the person presses a model site's own print or download button.
+[DEPENDENCIES]  reqwest, zip
+[BRIDGES]       fetching | server->client | { page }
+                caught | server->client | { ids } or { error }
+[DATA KEYS]     N/A
+[PUBLIC API]    slicer_link(link) -> address or none : reads bambustudio://, orcaslicer:// and similar
+                follow(app, link, page, pick) -> page or designs
+                import(app, bytes, name, source, pick, printer) -> list of design ids
+                source(app, page) -> Source : title, author and licence
+                caught(app, link or file, page)
+[NOTES]         MakerWorld and Printables only give files to signed-in people. Plinth does not get around that; the person signs in on the site.
+                Only addresses on the open internet are followed, so a link can not reach devices at home.
+                A file with several plates, or a zip with several models (up to 24), becomes several designs.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Print lines for the 3D view
+[FILE]          crates/engine/src/path.rs
+[TYPE]          Shared Module
+[PURPOSE]       Turns a printer file into the lines the 3D view draws one after the other.
+[DEPENDENCIES]  N/A
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    from_gcode(text) -> bytes : layout is described at the top of the file
+[NOTES]         Each layer carries its share of the print time, so the picture matches the clock.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Slicing
+[FILE]          crates/engine/src/slicer.rs
+[TYPE]          Server System
+[PURPOSE]       Runs Snapmaker Orca without its window, with Snapmaker's own profiles, and checks the result.
+[DEPENDENCIES]  Snapmaker Orca
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    load(app) -> profiles
+                slice(app, folder, options, measurements) -> slice, checks
+                read_gcode(text, options, bed, supports) -> slice, checks
+                fit_options(profiles, options) : replaces settings that do not fit the printer
+                machines(), choices(machine), bed(machine)
+[NOTES]         The slicer may only turn a part when it would not fit otherwise, so what was approved is what prints.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Queue
+[FILE]          crates/engine/src/queue.rs
+[TYPE]          Server System
+[PURPOSE]       Watches every printer and starts the next print when the plate is confirmed empty.
+[DEPENDENCIES]  printers
+[BRIDGES]       finished | server->client | { title, printer, state }
+                sending | server->client | { id, sent }
+[DATA KEYS]     N/A
+[PUBLIC API]    run(app) : the loop
+                add(app, design, n, printer, copies) : refuses anything not approved
+                reorder(app, id, before), cancel(app, id), edit_job(app, id, f)
+[NOTES]         Two confirmations stand before every print: approve the model, and "The plate is empty".
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Printers
+[FILE]          crates/engine/src/printers.rs
+[TYPE]          Server System
+[PURPOSE]       One set of actions for a U1 on the network, a U1 through the cloud, older Snapmakers and the virtual printer.
+[DEPENDENCIES]  cloud, simulator, mdns-sd
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    discover() -> list : printers on the network
+                probe(app, link), status(app, link), action(app, printer, what), start(app, printer, file)
+                upload(app, link, file, name, progress), download(app, link, name), camera(app, link)
+                wrong_filament(printer, live, material) -> reason or none
+                lan_url(text) -> address
+[NOTES]         Refuses to start when the toolhead holds a different kind of plastic than the file needs.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Snapmaker cloud
+[FILE]          crates/engine/src/cloud.rs
+[TYPE]          Server System
+[PURPOSE]       Signs in to a Snapmaker account and reaches the printer from anywhere.
+[DEPENDENCIES]  reqwest, rumqttc
+[BRIDGES]       N/A
+[DATA KEYS]     snapmaker-account.json : sign-in tokens and certificate : empty : kept only on this computer
+[PUBLIC API]    load(file), email(), devices(app)
+                send_code(app, email, china), sign_in(app, email, code, china), sign_out()
+                rpc(app, serial, method, values), send_file(app, serial, device, file, name, progress)
+[NOTES]         Snapmaker publishes no cloud interface. This follows what its own apps do, so it can stop working after an update. NOT YET TRIED with a real account.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Virtual printer
+[FILE]          crates/engine/src/simulator.rs
+[TYPE]          Server System
+[PURPOSE]       A pretend U1 for trying things out without plastic.
+[DEPENDENCIES]  axum
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    start() -> address
+[NOTES]         Prints about 60 times faster than real, so its countdown also runs faster.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Programs
+[FILE]          crates/engine/src/tools.rs
+[TYPE]          Server System
+[PURPOSE]       Finds, installs and runs Blender, the CAD kernel and Snapmaker Orca.
+[DEPENDENCIES]  N/A
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    list(app), install(app, id)
+                blender(app), cad_python(app), slicer(app), profiles(slicer), command(program)
+[NOTES]         Exact parts use build123d (CAD), figures use Blender.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        HTTP and event interface
+[FILE]          crates/engine/src/server.rs
+[TYPE]          Server System
+[PURPOSE]       The one way in for the window, the phone and a browser.
+[DEPENDENCIES]  axum
+[BRIDGES]       GET /api/state | client->server | everything the interface needs at start
+                GET /api/events | server->client | live stream: app, design, removed, live, stream, sending, install, tools, finished, approve, browse, fetching, caught, reload
+                POST /api/designs | client->server | { prompt, pick, engine, images, printOn, from }
+                POST /api/designs/{id}/{n}/approve | client->server | { printOn, options }
+                POST /api/designs/{id}/{n}/slice, resize, retry, cancel | client->server | options, sizes or nothing
+                GET /api/designs/{id}/{n}/path | server->client | print lines (bytes)
+                GET /api/printers/{id}/path | server->client | lines of what the printer prints now
+                POST /api/import | client->server | file, page, pick, printOn (form) -> { ids }
+                POST /api/link | client->server | { url, page, pick } -> { page } or { ids }
+                POST /api/browse | client->server | { url } : asks the desktop window to open a model site
+                /api/queue, /api/printers, /api/cloud, /api/settings, /api/providers, /api/tools, /api/pairing | client->server | lists and changes
+[DATA KEYS]     N/A
+[PUBLIC API]    router(app) -> Router
+[NOTES]         Every call needs the pairing key. This project is a Rust and web app, not a Roblox game, so HTTP and WebSocket take the place of BridgeNet2.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Headless engine
+[FILE]          crates/plinthd/src/main.rs
+[TYPE]          Server System
+[PURPOSE]       Runs the engine without a window, for a server or a Raspberry Pi next to the printer.
+[DEPENDENCIES]  plinth-engine
+[BRIDGES]       N/A
+[DATA KEYS]     PLINTH_PORT : number : 7337 : port
+[PUBLIC API]    N/A
+[NOTES]         Prints the pairing link when it starts.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Desktop app
+[FILE]          src-tauri/src/main.rs
+[TYPE]          Client System
+[PURPOSE]       The window, tray icon and notifications for Windows, Mac and Linux.
+[DEPENDENCIES]  Tauri 2 with its deep-link, notification, opener and single-instance plugins; rfd
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    show(app) : brings the window to the front
+[NOTES]         Closing the window keeps the queue running in the tray while there is work or a phone is allowed in.
+                The opener plugin's page script is off: it swallowed every link that opens a new tab.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Model site window
+[FILE]          src-tauri/src/web.rs
+[TYPE]          Client System
+[PURPOSE]       A browser inside Plinth for MakerWorld and other sites, where the print button leads to Plinth.
+[DEPENDENCIES]  Tauri, plinth-engine links, extension/catch.js
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    open(app, address)
+                take(app, address) -> yes/no : passes a slicer link to the engine
+[NOTES]         The site keeps its own sign-in. Google may refuse to sign in inside app windows; an email sign-in works, or use the browser extension.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Button catcher
+[FILE]          extension/catch.js
+[TYPE]          Shared Module
+[PURPOSE]       Turns a site's "open in slicer" link into a Plinth link. Used by the desktop window, the iPhone app and the browser extension.
+[DEPENDENCIES]  N/A
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    N/A
+[NOTES]         Covers links, new windows, hidden frames and direct jumps. Load the extension folder in Chrome or Edge under Extensions, Developer mode, Load unpacked.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        iPhone and iPad app
+[FILE]          ios/Plinth.xcodeproj
+[TYPE]          Client System
+[PURPOSE]       Pairs with the computer and shows Plinth; the computer does the work with its own subscriptions.
+[DEPENDENCIES]  SwiftUI, WebKit, VisionKit
+[BRIDGES]       N/A
+[DATA KEYS]     Keychain item "studio.plinth" : addresses and key : empty : how to reach the computer
+[PUBLIC API]    Computer.pair(link), find(leave), forget() : pairing and choosing the address that answers
+                HomeView : Plinth itself
+                SiteBrowser : model sites with the button catcher
+                PairView : code scanner
+[NOTES]         Needs Xcode 16 or newer. NOT YET COMPILED: there was no Mac available.
+                Tries all addresses at once, so it works at home and, with Tailscale on both devices, away.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Interface state
+[FILE]          web/src/lib/store.ts
+[TYPE]          Slice
+[PURPOSE]       Everything on screen, kept in step with the engine.
+[DEPENDENCIES]  zustand
+[BRIDGES]       Listens to /api/events
+[DATA KEYS]     view, designs, printers, queue, live, settings, providers, tools : from the engine
+                draft, images, remix, pick, page, fetching, theme : what the person is doing
+[PUBLIC API]    api(path, method, body), connect(), pair(link)
+                go(view), startRemix(design, n), setPick(pick), applyTheme(theme), takeFiles(files), install(id, name)
+                newest(design), pictured(design), wants(version), busy(job)
+                fileUrl(...), pathUrl(...), printerPathUrl(...), cameraUrl(...)
+                attempt(f, message), toast(text, bad)
+[NOTES]         N/A
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Links in the interface
+[FILE]          web/src/lib/links.ts
+[TYPE]          Shared Module
+[PURPOSE]       Handles pasted links and opening model sites in the right place.
+[DEPENDENCIES]  store
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    linkIn(text) -> address or none
+                follow(address, page), landed(ids), openSite(address)
+                shell -> desktop, ios or none
+[NOTES]         In a plain browser a site opens in a new tab and the person drops the downloaded file.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        App frame
+[FILE]          web/src/App.tsx
+[TYPE]          UI Component
+[PURPOSE]       Sidebar, phone tabs, dropping files anywhere, messages, pairing page.
+[DEPENDENCIES]  motion, store
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    App()
+[NOTES]         Ctrl+K new design, Ctrl+1 to Ctrl+6 places. Usage: <App />
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Studio
+[FILE]          web/src/Studio.tsx
+[TYPE]          UI Component
+[PURPOSE]       One design: 3D view, versions, the checks, approval, sizes and print settings.
+[DEPENDENCIES]  Watch, Composer, PrintDialog
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Studio({ id, n })
+                Thumb({ design, version }), Beads({ version })
+[NOTES]         On a phone the approval takes the place of the composer until "Change it" is pressed. Usage: <Studio id="..." n={2} />
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Watching a print
+[FILE]          web/src/Watch.tsx
+[TYPE]          UI Component
+[PURPOSE]       The countdown, the preview player and the live 3D view.
+[DEPENDENCIES]  Viewer
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Countdown({ minutes, live, big })
+                Player({ minutes, moment, onMoment, tick })
+                LiveView({ url, print, colour, tools, plate, live })
+                secondsLeft(minutes, live) -> seconds or none
+[NOTES]         Starts from the slicer's estimate and trusts the printer's real pace more as it goes. Usage: <LiveView url={model} print={lines} live={live} ... />
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        3D scene
+[FILE]          web/src/studio-scene.ts, web/src/print-scene.ts, web/src/Viewer.tsx
+[TYPE]          UI Component
+[PURPOSE]       Draws the plate, the model and every printed line.
+[DEPENDENCIES]  three
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Scene: load, loadPrint, setMoment, setColour, setPlate, setBuilt, show
+                Print: at(share) ; Toolpath: layerAt(share)
+                Viewer({ url, print, moment, colour, plate, angle, ... })
+[NOTES]         Draws only when something moves. Infill is drawn for the top layers only, because the rest is hidden.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Queue page
+[FILE]          web/src/Queue.tsx
+[TYPE]          UI Component
+[PURPOSE]       What prints now, what waits (drag to reorder), and what is finished.
+[DEPENDENCIES]  Watch, motion
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Queue(), PlateCheck({ p, live, next }), describe(live), Empty({ text, button, onClick })
+[NOTES]         Also shows prints started outside Plinth. Usage: <Queue />
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Find models page
+[FILE]          web/src/Find.tsx
+[TYPE]          UI Component
+[PURPOSE]       Paste a link, see what it is, and open model sites.
+[DEPENDENCIES]  lib/links
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Find()
+[NOTES]         Usage: <Find />
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Other pages
+[FILE]          web/src/Library.tsx, Printers.tsx, Settings.tsx, PrintDialog.tsx, Slicing.tsx
+[TYPE]          UI Component
+[PURPOSE]       History with search and stars, printer setup, settings, copies and print settings.
+[DEPENDENCIES]  ui/kit
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Library(), Printers(), Settings(), PrintDialog({ design, version, open, onClose }), Slicing({ value, onChange }), Colour({ value, onChange })
+[NOTES]         Usage: <Slicing value={options} onChange={setOptions} />
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Composer and model picker
+[FILE]          web/src/Composer.tsx, ModelPicker.tsx, t3/
+[TYPE]          UI Component
+[PURPOSE]       Where prompts are typed, with the model and reasoning picker.
+[DEPENDENCIES]  T3 Code components (MIT licence, credited in Settings)
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Composer({ design, version }), ModelPicker({ value, onChange, none })
+[NOTES]         A message that is only a link is followed instead of sent to the AI. Usage: <Composer design={d} version={v} />
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Shared controls
+[FILE]          web/src/ui/kit.tsx, ui/Page.tsx, lib/utils.ts
+[TYPE]          UI Component
+[PURPOSE]       Buttons, menus, dialogs, sliders, and number and time formats.
+[DEPENDENCIES]  Base UI
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Button, IconButton, Modal, Menu, MenuItem, Select, Switch, Segments, Field, Input, Slider, Bar, Page
+                num(n) : commas up to 1M, then a suffix
+                duration, countdown, clock, ago, plain, inkOn, plateOf, cn
+[NOTES]         Follows the system's light and dark. Usage: <Button look="solid">Print</Button>
+──────────────────────────────────────────

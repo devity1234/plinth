@@ -1,0 +1,227 @@
+"""Runs one AI-written model script and writes the result as an STL in millimetres.
+
+Used two ways with the same arguments:
+  python run_model.py -- script.py out.stl info.json overrides.json [base.stl]          (CAD kernel)
+  blender -b --factory-startup -P run_model.py -- script.py out.stl info.json overrides.json [base.stl]
+
+The script is checked before it runs: modelling libraries only, no files, no network, no other programs.
+That stops accidents and the obvious tricks. It is not a sandbox.
+"""
+
+import ast
+import builtins
+import json
+import os
+import struct
+import sys
+
+args = sys.argv[sys.argv.index("--") + 1:]
+SCRIPT, OUT, INFO, OVERRIDES = args[:4]
+BASE = args[4] if len(args) > 4 else None
+
+try:
+    import bpy
+    IN_BLENDER = True
+except ImportError:
+    IN_BLENDER = False
+
+ALLOWED = {"math", "random", "itertools", "functools", "typing", "dataclasses", "copy", "collections", "enum", "numpy"}
+ALLOWED |= {"bpy", "bmesh", "mathutils"} if IN_BLENDER else {"build123d"}
+BANNED_NAMES = {"open", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "input", "breakpoint",
+                "getattr", "setattr", "delattr", "memoryview", "help", "exit", "quit"}
+# Attributes that reach files, other programs or Blender's own scripting.
+BANNED_ATTRS = {"wm", "app", "utils", "handlers", "script", "text", "texts", "libraries", "filepath", "driver_add", "drivers",
+                "tofile", "fromfile", "save", "savez", "savez_compressed", "savetxt", "load", "loadtxt", "genfromtxt",
+                "memmap", "ctypeslib", "f2py", "system", "popen", "import_scene", "export_scene", "export_mesh",
+                "import_mesh", "sound", "image", "images", "preferences", "extensions", "f_globals", "gi_frame", "distutils"}
+
+
+def guard(tree):
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""]
+            for a in node.names:
+                if a.name in BANNED_ATTRS or a.name.startswith(("export_", "import_", "_")):
+                    raise SystemExit("NOT ALLOWED: importing %s" % a.name)
+        for n in names:
+            if n.split(".")[0] not in ALLOWED:
+                raise SystemExit("NOT ALLOWED: import %s. Use only %s" % (n, ", ".join(sorted(ALLOWED))))
+        if isinstance(node, ast.Name) and (node.id in BANNED_NAMES or node.id.startswith(("__", "export_", "import_"))):
+            raise SystemExit("NOT ALLOWED: %s (line %d)" % (node.id, node.lineno))
+        if isinstance(node, ast.Attribute) and (node.attr in BANNED_ATTRS or node.attr.startswith(("__", "export_", "import_"))):
+            raise SystemExit("NOT ALLOWED: .%s (line %d)" % (node.attr, node.lineno))
+
+
+specs = []
+overrides = json.load(open(OVERRIDES, encoding="utf8"))
+
+
+def params(table):
+    """params({"height": (60, 20, 120, "Height")}) -> {"height": 60}, with the user's own values put in."""
+    out = {}
+    for key, spec in table.items():
+        value, low, high = spec[:3]
+        label = spec[3] if len(spec) > 3 else key.replace("_", " ").capitalize()
+        value = min(max(overrides.get(key, value), low), high)
+        if all(isinstance(x, int) for x in spec[:3]):
+            value = int(round(value))
+        specs.append({"key": key, "label": label, "value": value, "min": low, "max": high,
+                      "step": 1 if isinstance(value, int) else None})
+        out[key] = value
+    return out
+
+
+def write_stl(vertices, triangles):
+    with open(OUT, "wb") as f:
+        f.write(b"\0" * 80 + struct.pack("<I", len(triangles)))
+        for tri in triangles:
+            f.write(b"\0" * 12)
+            for i in tri:
+                f.write(struct.pack("<3f", *vertices[i]))
+            f.write(b"\0\0")
+
+
+def finish_cad(scope):
+    from build123d import Compound, Shape, export_stl
+    shape = scope.get("result")
+    if shape is None:
+        raise SystemExit("The script must put the finished shape in a variable called result")
+    if hasattr(shape, "part") and not isinstance(shape, Shape):   # a BuildPart context
+        shape = shape.part
+    if isinstance(shape, (list, tuple)):
+        shape = Compound(children=[s.part if hasattr(s, "part") and not isinstance(s, Shape) else s for s in shape])
+    if not shape.solids():
+        raise SystemExit("result has no solid in it (volume is zero)")
+    diagonal = shape.bounding_box().diagonal
+    export_stl(shape, OUT, tolerance=min(0.05, diagonal / 2000), angular_tolerance=0.15)
+
+
+def clear_blender():
+    for collection in (bpy.data.objects, bpy.data.meshes, bpy.data.curves, bpy.data.metaballs, bpy.data.materials):
+        for item in list(collection):
+            collection.remove(item)
+    s = bpy.context.scene.unit_settings
+    s.system, s.scale_length, s.length_unit = "METRIC", 0.001, "MILLIMETERS"   # 1 unit = 1 mm
+
+
+def finish_blender(scope):
+    import bmesh
+    scene = bpy.context.scene
+    if bpy.context.object and bpy.context.object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+    wanted = scope.get("result")
+    if wanted is None:
+        wanted = [o for o in scene.objects if o.type in {"MESH", "CURVE", "META", "SURFACE", "FONT"} and not o.hide_render and not o.hide_viewport]
+    elif not isinstance(wanted, (list, tuple)):
+        wanted = [wanted]
+    graph = bpy.context.evaluated_depsgraph_get()
+    joined = bmesh.new()
+    for o in wanted:
+        e = o.evaluated_get(graph)
+        mesh = e.to_mesh()
+        if mesh is None:
+            continue
+        part = bmesh.new()
+        part.from_mesh(mesh)
+        part.transform(o.matrix_world)
+        if o.matrix_world.determinant() < 0:   # mirrored by a negative scale
+            bmesh.ops.reverse_faces(part, faces=part.faces)
+        tmp = bpy.data.meshes.new("part")
+        part.to_mesh(tmp)
+        part.free()
+        joined.from_mesh(tmp)
+        e.to_mesh_clear()
+    if not joined.faces:
+        raise SystemExit("The script left no solid objects in the scene")
+    bmesh.ops.remove_doubles(joined, verts=joined.verts, dist=0.0005)
+    joined.verts.index_update()
+    islands, seen = 0, set()
+    for v in joined.verts:
+        if v.index in seen:
+            continue
+        islands += 1
+        stack = [v]
+        while stack:
+            x = stack.pop()
+            if x.index in seen:
+                continue
+            seen.add(x.index)
+            stack.extend(e.other_vert(x) for e in x.link_edges)
+        if islands > 1:
+            break
+    messy = islands > 1 or any(not e.is_manifold for e in joined.edges)
+    mesh = bpy.data.meshes.new("result")
+    joined.to_mesh(mesh)
+    joined.free()
+    obj = bpy.data.objects.new("result", mesh)
+    scene.collection.objects.link(obj)
+    if messy:
+        # Overlapping shapes become one solid skin, fine enough not to lose printable detail.
+        size = max(obj.dimensions) or max(max(abs(c) for c in v.co) for v in mesh.vertices)
+        m = obj.modifiers.new("fuse", "REMESH")
+        m.mode, m.voxel_size, m.adaptivity = "VOXEL", max(0.22, size / 420), 0.0
+        s = obj.modifiers.new("smooth", "CORRECTIVE_SMOOTH")
+        s.iterations, s.use_only_smooth, s.factor = 3, True, 0.5
+        bpy.context.view_layer.update()
+    e = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    count = len(e.data.polygons)
+    if count > 450_000:
+        d = obj.modifiers.new("lighter", "DECIMATE")
+        d.ratio = 450_000 / count
+        bpy.context.view_layer.update()
+        e = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    final = bmesh.new()
+    final.from_mesh(e.data)
+    bmesh.ops.triangulate(final, faces=final.faces)
+    bmesh.ops.recalc_face_normals(final, faces=final.faces)
+    if final.calc_volume(signed=True) < 0:
+        bmesh.ops.reverse_faces(final, faces=final.faces)
+    final.verts.ensure_lookup_table()
+    final.verts.index_update()
+    write_stl([tuple(v.co) for v in final.verts], [[v.index for v in f.verts] for f in final.faces])
+
+
+def main():
+    source = open(SCRIPT, encoding="utf8").read()
+    tree = ast.parse(source, "model.py")
+    guard(tree)
+    scope = {"__name__": "model", "params": params}
+    if IN_BLENDER:
+        clear_blender()
+        if BASE:
+            bpy.ops.wm.stl_import(filepath=BASE)
+            scope["base"] = bpy.context.selected_objects[0]
+    real_import = builtins.__import__
+
+    def limited_import(name, g=None, l=None, fromlist=(), level=0):
+        if g is not None and g.get("__name__") == "model" and name.split(".")[0] not in ALLOWED:
+            raise ImportError("only modelling libraries are available")
+        return real_import(name, g, l, fromlist, level)
+
+    safe = {k: v for k, v in vars(builtins).items() if k not in BANNED_NAMES}
+    safe["__import__"] = limited_import
+    scope["__builtins__"] = safe
+    exec(compile(tree, "model.py", "exec"), scope)
+    (finish_blender if IN_BLENDER else finish_cad)(scope)
+    json.dump({"params": specs}, open(INFO, "w", encoding="utf8"))
+
+
+try:
+    main()
+except SystemExit as e:
+    print("PLINTH_ERROR " + str(e), file=sys.stderr, flush=True)
+    os._exit(3)
+except BaseException as e:   # the AI gets this text back to fix its script
+    import traceback
+    where = [f for f in traceback.extract_tb(e.__traceback__) if f.filename == "model.py"]
+    line = " (model.py line %d)" % where[-1].lineno if where else ""
+    if isinstance(e, SyntaxError):
+        line = " (model.py line %s)" % e.lineno
+    print("PLINTH_ERROR %s: %s%s" % (type(e).__name__, e, line), file=sys.stderr, flush=True)
+    os._exit(3)
+sys.stdout.flush()
+os._exit(0)

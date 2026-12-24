@@ -1,0 +1,44 @@
+name: Fedora
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "README.md", "ios/**"]
+concurrency: { group: fedora, cancel-in-progress: true }
+
+jobs:
+  # Built on the oldest Fedora still around, so it also runs on every newer one.
+  build:
+    runs-on: ubuntu-latest
+    container: fedora:43
+    steps:
+      - run: dnf install -y -q git gcc gcc-c++ make cmake perl nodejs npm rpm-build webkit2gtk4.1-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel file
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - run: npm ci && npm run build
+        working-directory: web
+      - run: cargo test -p plinth-engine --lib --release
+      - run: web/node_modules/.bin/tauri build --bundles rpm
+      - run: |
+          mkdir -p fedora/out && cp target/release/bundle/rpm/*.rpm fedora/out/plinth.rpm
+          rpm -qp --requires fedora/out/plinth.rpm; rpm -qlvp fedora/out/plinth.rpm; ls -l fedora/out
+      - uses: actions/upload-artifact@v4
+        with: { name: plinth-fedora, path: fedora/out/plinth.rpm }
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { fedora: [43, 44, 45] }
+    runs-on: ubuntu-latest
+    container: "fedora:${{ matrix.fedora }}"
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: plinth-fedora, path: fedora/out }
+      - run: bash fedora/test.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "seen-on-fedora-${{ matrix.fedora }}", path: "fedora/out/*.*g" }
