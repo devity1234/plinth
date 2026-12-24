@@ -1,7 +1,12 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// One version for every app: the desktop one.
+val plinthVersion = (JsonSlurper().parse(rootDir.resolve("../src-tauri/tauri.conf.json")) as Map<*, *>)["version"] as String
 
 android {
     namespace = "studio.plinth"
@@ -11,8 +16,9 @@ android {
         applicationId = "studio.plinth"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        // 0.4.0 becomes 400, so Android sees every later version as an update.
+        versionCode = plinthVersion.split(".").fold(0) { code, part -> code * 100 + part.toInt() }
+        versionName = plinthVersion
     }
 
     signingConfigs {

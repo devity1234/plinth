@@ -3,10 +3,15 @@ on:
   workflow_dispatch:
     inputs:
       run: { description: "Test the app built by this earlier run instead of building again", required: false }
+  # The release build tests its own rpm here, so the file people download is the one that was tried.
+  workflow_call:
+    inputs:
+      run: { type: string, required: true }
+      artifact: { type: string, required: true }
   push:
     branches: [main]
     paths-ignore: ["docs/**", "README.md", "ios/**"]
-concurrency: { group: "fedora-${{ github.ref }}", cancel-in-progress: true }
+concurrency: { group: "fedora-${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
 
 jobs:
   # Built on the oldest Fedora still around, so it also runs on every newer one.
@@ -42,7 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: plinth-fedora, path: fedora/out, run-id: "${{ inputs.run || github.run_id }}", github-token: "${{ github.token }}" }
+        with: { name: "${{ inputs.artifact || 'plinth-fedora' }}", path: found, run-id: "${{ inputs.run || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: mkdir -p fedora/out && cp "$(find found -iname 'plinth*.rpm' | head -n 1)" fedora/out/plinth.rpm
       - run: bash fedora/test.sh
       - if: always()
         uses: actions/upload-artifact@v4

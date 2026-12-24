@@ -15,6 +15,7 @@
     "category": "GraphicsAndDesign",
     "shortDescription": "From an idea to a finished 3D print",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": { "signingIdentity": "-" },
     "linux": {
       "rpm": {
         "depends": ["webkit2gtk4.1", "gtk3", "libappindicator-gtk3", "xdg-utils", "curl", "tar", "bash", "mesa-libGLU", "libglvnd-glx", "libglvnd-egl", "gstreamer1-plugins-base", "polkit"]

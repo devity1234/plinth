@@ -8,7 +8,7 @@ useradd -m tester
 echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
 mkdir -p out /srv/plinth && cp out/plinth.rpm /srv/plinth/ && chmod -R a+rX /srv/plinth && chmod 777 out
 (cd /srv/plinth && python3 -m http.server 8123 >/dev/null 2>&1 &)
-sed -e "s|@FROM@|http://127.0.0.1:8123|" -e "s|@SHA256@|$(sha256sum out/plinth.rpm | cut -d' ' -f1)|" install.sh > /srv/plinth/install.sh
+sed -e "s|@FROM@|http://127.0.0.1:8123/plinth.rpm|" -e "s|@SHA256@|$(sha256sum out/plinth.rpm | cut -d' ' -f1)|" install.sh > /srv/plinth/install.sh
 sleep 1
 sudo -iu tester bash -c 'set -o pipefail; curl -fsSL http://127.0.0.1:8123/install.sh | bash'
 echo "PASS the line installs $(rpm -q plinth) on $(cat /etc/fedora-release)"

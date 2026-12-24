@@ -26,6 +26,13 @@ final class Computer: ObservableObject {
     var knowsOthers: Bool { !pairings.isEmpty }
 
     init() {
+        #if targetEnvironment(simulator)
+        // The release test has no camera to scan with. This does not exist in the app for real phones.
+        if let link = ProcessInfo.processInfo.environment["PLINTH_PAIR"] {
+            pair(link)
+            return
+        }
+        #endif
         if !pairings.isEmpty { Task { await find() } }
     }
 

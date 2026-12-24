@@ -21,7 +21,7 @@ main() {
   # Fedora's installer runs as another user and has to be able to read it.
   chmod 755 "$tmp"
   echo "Downloading Plinth"
-  curl -fL --retry 3 --progress-bar -o "$tmp/plinth.rpm" "$FROM/plinth.rpm"
+  curl -fL --retry 3 --progress-bar -o "$tmp/plinth.rpm" "$FROM"
   if ! echo "$SHA256  $tmp/plinth.rpm" | sha256sum -c --quiet; then
     echo "The download was damaged on the way. Run the line again."; exit 1
   fi

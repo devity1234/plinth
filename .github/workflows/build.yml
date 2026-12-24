@@ -1,19 +1,32 @@
 name: Build
+# A version tag builds every app, opens each one on its own system, and publishes only if all of that worked.
 on:
   workflow_dispatch:
+    inputs:
+      run: { description: "Try the apps built by this earlier run instead of building again", required: false }
   push:
     tags: ["v*"]
 
+env:
+  FROM_RUN: ${{ inputs.run || github.run_id }}
+
 jobs:
   test:
+    if: ${{ !inputs.run }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - if: startsWith(github.ref, 'refs/tags/v')
+        name: The tag, the apps and the iPhone project agree on the version
+        run: |
+          v=$(jq -r .version src-tauri/tauri.conf.json)
+          [ "v$v" = "$GITHUB_REF_NAME" ] && [ "$(grep -c "MARKETING_VERSION = $v;" ios/Plinth.xcodeproj/project.pbxproj)" = 2 ]
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - run: mkdir -p web/dist && cargo test -p plinth-engine --lib
 
   desktop:
+    if: ${{ !inputs.run }}
     strategy:
       fail-fast: false
       matrix:
@@ -41,107 +54,210 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: plinth-${{ matrix.os }}
+          if-no-files-found: error
+          # 'Plinth*' leaves out the packaging tools that end up next to the AppImage.
           path: |
-            target/**/release/bundle/**/*.exe
-            target/**/release/bundle/**/*.msi
-            target/**/release/bundle/**/*.dmg
-            target/**/release/bundle/**/*.deb
-            target/**/release/bundle/**/*.rpm
-            target/**/release/bundle/**/*.AppImage
+            target/**/release/bundle/**/Plinth*.exe
+            target/**/release/bundle/**/Plinth*.msi
+            target/**/release/bundle/**/Plinth*.dmg
+            target/**/release/bundle/**/Plinth*.deb
+            target/**/release/bundle/**/Plinth*.rpm
+            target/**/release/bundle/**/Plinth*.AppImage
 
-  # Builds an unsigned release IPA for sideloading (AltStore, SideStore, Sideloadly).
+  # An unsigned app for sideloading (AltStore, SideStore, Sideloadly), and one for the simulator that the test opens.
   ios:
+    if: ${{ !inputs.run }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Build unsigned Release iOS app
+      - name: Build for phones
         run: |
-          xcodebuild \
-            -project ios/Plinth.xcodeproj \
-            -scheme Plinth \
-            -sdk iphoneos \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-      - name: Package unsigned IPA
+          xcodebuild -project ios/Plinth.xcodeproj -scheme Plinth -sdk iphoneos -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload && cp -R build/Build/Products/Release-iphoneos/Plinth.app Payload/
+          zip -qr Plinth-iPhone-unsigned.ipa Payload
+      - name: Build for the simulator
         run: |
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/Plinth.app Payload/Plinth.app
-          zip -r Plinth-iOS-unsigned.ipa Payload
+          xcodebuild -project ios/Plinth.xcodeproj -scheme Plinth -sdk iphonesimulator -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGN_IDENTITY=- build
+          ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/Plinth.app Simulator.zip
       - uses: actions/upload-artifact@v4
-        with:
-          name: plinth-ios
-          path: Plinth-iOS-unsigned.ipa
+        with: { name: plinth-ios, path: Plinth-iPhone-unsigned.ipa, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4
+        with: { name: simulator, path: Simulator.zip, if-no-files-found: error }
 
   android:
+    if: ${{ !inputs.run }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
+        with: { distribution: temurin, java-version: 17 }
       # The build machine already has the Android SDK. The old setup step asked for a package Google removed.
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.10.2" }
-      - name: Build Release APK
-        working-directory: android
-        run: gradle assembleRelease
-      - name: Prepare APK artifact
+      - name: Build and sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: plinth
         run: |
-          APK_PATH=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          if [ -z "$APK_PATH" ]; then
-            echo "No release APK found" >&2
-            exit 1
+          # Android only takes an update signed with the same key as the version before it.
+          # Copies of this project have no key and get a test signature.
+          if [ -n "$KEYSTORE" ]; then
+            export ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/plinth.p12
+            base64 -d <<< "$KEYSTORE" > "$ANDROID_KEYSTORE_PATH"
           fi
-          cp "$APK_PATH" Plinth-Android.apk
+          (cd android && gradle assembleRelease)
+          rm -f "$RUNNER_TEMP/plinth.p12"
+          cp android/app/build/outputs/apk/release/app-release.apk Plinth-Android.apk
+          signed=$("$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner" verify --print-certs Plinth-Android.apk); echo "$signed"
+          [ -z "$KEYSTORE" ] || grep -q "CN=Plinth" <<< "$signed"
       - uses: actions/upload-artifact@v4
+        with: { name: plinth-android, path: Plinth-Android.apk, if-no-files-found: error }
+
+  # ------------------------------------------------ every app is installed and opened on its own system
+
+  try-windows:
+    needs: desktop
+    if: ${{ !cancelled() && (inputs.run || needs.desktop.result == 'success') }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions: { actions: read, contents: read }
+    env: { PYTHONUTF8: "1" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: plinth-windows-latest, path: built, run-id: "${{ env.FROM_RUN }}", github-token: "${{ github.token }}" }
+      - run: python -m pip install -q pillow
+      - name: The installer
+        run: |
+          Start-Process (Get-ChildItem built -Recurse -Filter 'Plinth*-setup.exe').FullName -ArgumentList /S -Wait
+          python release/desktop.py full -- "$env:LOCALAPPDATA\Plinth\plinth.exe"
+      - name: The msi
+        if: ${{ !cancelled() }}
+        run: |
+          Start-Process "$env:LOCALAPPDATA\Plinth\uninstall.exe" -ArgumentList /S -Wait
+          $msi = (Get-ChildItem built -Recurse -Filter 'Plinth*.msi').FullName
+          Start-Process msiexec -ArgumentList "/i `"$msi`" /qn" -Wait
+          python release/desktop.py opens -- "$env:ProgramFiles\Plinth\plinth.exe"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: seen-on-windows, path: seen }
+
+  # The phone apps pair with the desktop app of the same build, so both sides are tried together.
+  try-mac-and-iphone:
+    needs: [desktop, ios]
+    if: ${{ !cancelled() && (inputs.run || (needs.desktop.result == 'success' && needs.ios.result == 'success')) }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions: { actions: read, contents: read }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: plinth-macos-latest, path: built, run-id: "${{ env.FROM_RUN }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: simulator, path: built, run-id: "${{ env.FROM_RUN }}", github-token: "${{ github.token }}" }
+      - name: The Mac app
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/plinth "$(find built -name 'Plinth*.dmg')"
+          ditto /tmp/plinth/Plinth.app /Applications/Plinth.app && hdiutil detach /tmp/plinth
+          codesign --verify --deep --strict --verbose /Applications/Plinth.app
+          lipo -archs /Applications/Plinth.app/Contents/MacOS/plinth
+          python3 release/desktop.py full keep -- open /Applications/Plinth.app
+      - name: The iPhone app
+        run: |
+          ditto -x -k built/Simulator.zip simulator
+          python3 release/iphone.py simulator/Plinth.app
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: seen-on-mac-and-iphone, path: seen }
+
+  try-ubuntu:
+    needs: desktop
+    if: ${{ !cancelled() && (inputs.run || needs.desktop.result == 'success') }}
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-22.04, ubuntu-24.04] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions: { actions: read, contents: read }
+    env: { DISPLAY: ":9" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: plinth-ubuntu-22.04, path: built, run-id: "${{ env.FROM_RUN }}", github-token: "${{ github.token }}" }
+      - name: The deb
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q "$PWD"/$(find built -name 'Plinth*.deb') xvfb imagemagick xdotool
+          (Xvfb :9 -screen 0 1440x900x24 >/dev/null 2>&1 &); sleep 2
+          python3 release/desktop.py full -- plinth
+      - name: The AppImage
+        if: ${{ !cancelled() }}
+        run: |
+          chmod +x $(find built -name 'Plinth*.AppImage')
+          APPIMAGE_EXTRACT_AND_RUN=1 python3 release/desktop.py opens -- "$PWD"/$(find built -name 'Plinth*.AppImage')
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "seen-on-${{ matrix.os }}", path: seen }
+
+  try-android:
+    needs: [desktop, android]
+    if: ${{ !cancelled() && (inputs.run || (needs.desktop.result == 'success' && needs.android.result == 'success')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 35, target: google_apis, how: "" }
+          # The oldest Android the app installs on. Its built-in browser is too old for the page until the Play Store updates it.
+          - { api: 26, target: google_apis, how: opens }
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: { actions: read, contents: read }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: plinth-android, run-id: "${{ env.FROM_RUN }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: plinth-ubuntu-22.04, path: built, run-id: "${{ env.FROM_RUN }}", github-token: "${{ github.token }}" }
+      - name: Plinth on a computer, for the phone to pair with
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q && sudo apt-get install -y -q "$PWD"/$(find built -name 'Plinth*.deb') xvfb imagemagick xdotool
+          (Xvfb :9 -screen 0 1440x900x24 >/dev/null 2>&1 &); sleep 2
+          DISPLAY=:9 python3 release/desktop.py opens keep -- plinth
+      - uses: reactivecircus/android-emulator-runner@v2
         with:
-          name: plinth-android
-          path: Plinth-Android.apk
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: python3 release/android.py ${{ matrix.how }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "seen-on-android-${{ matrix.api }}", path: seen }
+
+  try-fedora:
+    needs: desktop
+    if: ${{ !cancelled() && (inputs.run || needs.desktop.result == 'success') }}
+    uses: ./.github/workflows/fedora.yml
+    permissions: { actions: read, contents: read }
+    with: { run: "${{ inputs.run || github.run_id }}", artifact: plinth-ubuntu-22.04 }
 
   release:
-    # Only a version tag publishes, and only when every app built: a half-empty release helps nobody.
-    needs: [test, desktop, ios, android]
+    needs: [test, desktop, ios, android, try-windows, try-mac-and-iphone, try-ubuntu, try-android, try-fedora]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    permissions: { contents: write }
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-      - name: Collect release files
-        run: |
-          mkdir -p dist-release
-          # 'Plinth*' leaves out the packaging tools that end up next to the AppImage.
-          find release-assets -type f -name 'Plinth*' \( \
-            -name '*.exe' -o \
-            -name '*.msi' -o \
-            -name '*.dmg' -o \
-            -name '*.AppImage' -o \
-            -name '*.rpm' -o \
-            -name '*.deb' -o \
-            -name '*.ipa' -o \
-            -name '*.apk' \
-          \) -exec cp -v {} dist-release/ \;
-          ls -la dist-release
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: Plinth ${{ github.ref_name }} — AI 3D Printing Dashboard
-          files: dist-release/*
-          fail_on_unmatched_files: true
-          body: |
-            ## Plinth — AI 3D Printing Dashboard
-
-            Optimized multi-platform release builds:
-
-            - **Windows**: `.exe` (NSIS installer) and `.msi`
-            - **Linux**: `.AppImage` (portable), `.rpm` (Fedora / RHEL), and `.deb` (Debian / Ubuntu)
-            - **macOS**: Universal `.dmg` (Apple Silicon & Intel)
-            - **Android**: `Plinth-Android.apk`
-            - **iOS**: `Plinth-iOS-unsigned.ipa` (unsigned — sideload via AltStore, SideStore, or Sideloadly)
+        with: { path: built, pattern: "plinth-*" }
+      - run: |
+          bash release/collect.sh built "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+          sed "s|@FILES@|https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME|g" release/notes.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist-release/* --title "Plinth ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
+        env: { GH_TOKEN: "${{ github.token }}" }
