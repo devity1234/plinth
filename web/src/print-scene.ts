@@ -36,13 +36,33 @@ export class Toolpath {
 const INSIDE = 2;
 /** Infill is hidden by the layers above it, so only the top few layers get theirs drawn. */
 const DEEP = 5;
+/** Lines that are prepared and sent to the graphics card in one frame. All at once would stop the picture for a moment. */
+const BLOCK = 8192;
+
+/**
+ * Nothing to see, but it has the same kinds of surface as a print. The graphics card needs a moment to get ready for
+ * each kind the first time, so that happens when the view opens and not in the middle of someone looking at it.
+ */
+export function primer(...also: THREE.Material[]) {
+  const g = new THREE.Group(), shape = new THREE.CylinderGeometry(0.5, 0.5, 1, 4, 1, true);
+  for (const coloured of [false, true]) {
+    const m = new THREE.InstancedMesh(shape, new THREE.MeshStandardMaterial({ roughness: 0.55 }), 1);
+    if (coloured) m.setColorAt(0, new THREE.Color());
+    g.add(m);
+  }
+  for (const m of [new THREE.MeshStandardMaterial(), ...also]) g.add(new THREE.Mesh(shape, m));
+  // Too small to be seen. Hidden things are not prepared.
+  g.scale.setScalar(1e-6);
+  g.traverse((m) => { m.frustumCulled = false; m.castShadow = m.receiveShadow = true; });
+  return g;
+}
 
 /** One real extruded line each, in the order the printer lays them down. */
 export class Print {
   readonly group = new THREE.Group();
   layer = -1;
   z = 0;
-  private outer: THREE.InstancedMesh;
+  private outer: THREE.InstancedMesh[] = [];
   private outerAt: Uint32Array;
   private inner: THREE.InstancedMesh;
   private innerAt = new Uint32Array(0);
@@ -67,24 +87,11 @@ export class Print {
     let n = 0;
     for (let i = 0; i < path.lines; i++) if (path.extra[i * 3] !== INSIDE) n++;
     this.outerAt = new Uint32Array(n);
-    this.outer = new THREE.InstancedMesh(this.bead, this.material, Math.max(n, 1));
+    for (let i = 0, k = 0; i < path.lines; i++) if (path.extra[i * 3] !== INSIDE) this.outerAt[k++] = i;
     let most = 0;
     for (let l = 0; l < path.layers; l++) most = Math.max(most, path.end(l) - path.end(Math.max(-1, l - DEEP)));
-    this.inner = new THREE.InstancedMesh(this.bead, this.material, Math.max(most, 1));
-    const paint = tools?.map((t) => new THREE.Color(t));
-    for (let i = 0, k = 0; i < path.lines; i++) {
-      if (path.extra[i * 3] === INSIDE) continue;
-      this.outerAt[k] = i;
-      this.place(this.outer, k, i);
-      if (paint) this.outer.setColorAt(k, paint[path.extra[i * 3 + 2]] ?? paint[0]);
-      k++;
-    }
-    this.paint = paint;
-    for (const m of [this.outer, this.inner]) {
-      m.frustumCulled = false;
-      m.castShadow = m.receiveShadow = true;
-      m.count = 0;
-    }
+    this.inner = this.lines(Math.max(most, 1));
+    this.paint = tools?.map((t) => new THREE.Color(t));
 
     const brass = new THREE.MeshStandardMaterial({ color: 0xc8a45a, roughness: 0.35, metalness: 0.7 });
     const steel = new THREE.MeshStandardMaterial({ color: 0x8b959c, roughness: 0.45, metalness: 0.5 });
@@ -94,7 +101,28 @@ export class Print {
     tip.position.z = 2;
     body.position.z = 7.5;
     this.nozzle.add(tip, body);
-    this.group.add(this.outer, this.inner, this.nozzle);
+    this.nozzle.visible = false;
+    this.group.add(this.inner, this.nozzle);
+  }
+  private lines(room: number) {
+    const m = new THREE.InstancedMesh(this.bead, this.material, room);
+    m.frustumCulled = false;
+    m.castShadow = m.receiveShadow = true;
+    m.count = 0;
+    return m;
+  }
+  /** Prepares the next block of lines. Returns whether there are more. */
+  prepare(): boolean {
+    const from = this.outer.length * BLOCK, to = Math.min(this.outerAt.length, from + BLOCK);
+    if (from >= to) return false;
+    const m = this.lines(to - from);
+    for (let k = from; k < to; k++) {
+      this.place(m, k - from, this.outerAt[k]);
+      if (this.paint) m.setColorAt(k - from, this.paint[this.path.extra[this.outerAt[k] * 3 + 2]] ?? this.paint[0]);
+    }
+    this.outer.push(m);
+    this.group.add(m);
+    return to < this.outerAt.length;
   }
   private paint?: THREE.Color[];
 
@@ -137,7 +165,8 @@ export class Print {
       else b = m;
     }
     const i = f >= 1 ? to : from + a;
-    this.outer.count = below(this.outerAt, i);
+    const shown = below(this.outerAt, i);
+    this.outer.forEach((m, b) => (m.count = Math.max(0, Math.min(BLOCK, shown - b * BLOCK))));
     this.inner.count = below(this.innerAt, i);
     const k = Math.min(i, Math.max(to - 1, 0)), part = (want - this.lengths[k - from]) / (this.lengths[k - from + 1] - this.lengths[k - from] || 1);
     const c = (o: number) => p.xy[k * 4 + o] / 50;
@@ -170,7 +199,7 @@ export class Print {
   }
 
   dispose() {
-    this.outer.dispose();
+    this.outer.forEach((m) => m.dispose());
     this.inner.dispose();
     this.bead.dispose();
     this.material.dispose();

@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { Ready } from "./model-worker";
 import { Painter, type Hit, type PaintFile } from "./paint";
-import { Print, Toolpath } from "./print-scene";
+import { Print, primer, Toolpath } from "./print-scene";
 
 const css = (name: string) => new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue(name).trim());
 
@@ -118,7 +118,8 @@ export class Scene {
     // Nothing lights the underside of a real print, but here people look at its colours.
     const under = new THREE.DirectionalLight(0xffffff, 0.9);
     under.position.set(90, -120, -260);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xc3cbd1, 1.7), this.sun, this.sun.target, rim, front, under, this.model, this.ring);
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xc3cbd1, 1.7), this.sun, this.sun.target, rim, front, under, this.model, this.ring, primer(this.ghost.clone()));
+    this.renderer.shadowMap.needsUpdate = true;
     this.ring.visible = false;
     this.ring.renderOrder = 9;
     // On the element around the canvas, so painting is asked before turning.
@@ -208,9 +209,19 @@ export class Scene {
     if (!r.ok) throw new Error("no toolpath");
     const path = new Toolpath(await r.arrayBuffer());
     if (turn !== this.loadingPrint) return;
-    this.print = new Print(path, this.colour, this.tools);
+    // The model stays on screen until every line is ready.
+    const print = new Print(path, this.colour, this.tools);
+    this.scene.add(print.group);
+    while (print.prepare()) {
+      this.wake();
+      await new Promise(requestAnimationFrame);
+      if (turn === this.loadingPrint) continue;
+      this.scene.remove(print.group);
+      return print.dispose();
+    }
+    print.setColour(this.colour);
+    this.print = print;
     this.loaded++;
-    this.scene.add(this.print.group);
     if (!this.model.children.length) this.measure(path);
     this.said = -1;
     this.setMoment(this.moment);

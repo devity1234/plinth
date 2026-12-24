@@ -753,3 +753,17 @@
                 The virtual printer draws a plate, with a part on it after a print.
                 The person always confirms. Plinth does not judge the picture itself.
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Print preview, opening without a freeze
+[FILE]          web/src/print-scene.ts (Print.prepare, primer), web/src/studio-scene.ts (loadPrint)
+[TYPE]          Client System
+[PURPOSE]       Opens the preview of a very large print without stopping the picture.
+[DEPENDENCIES]  three
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Print.prepare() -> boolean : prepares the next 8,192 lines and says if there are more. Called once per frame
+                primer(...materials) -> group : invisible shapes that make the graphics card get ready when the view opens
+[NOTES]         The model stays on screen until every line is ready.
+                A new kind of surface in the 3D view belongs in primer too, or it causes a short freeze the first time it shows.
+──────────────────────────────────────────
