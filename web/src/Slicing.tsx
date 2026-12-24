@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { api, loadChoices, use } from "./lib/store";
 import type { Goal, Options } from "./lib/types";
 import { plain } from "./lib/utils";
@@ -17,7 +17,15 @@ export const goals = Object.keys(GOALS) as Goal[];
 const AUTO = "auto";
 
 /** What the print is optimized for, then plastic, layers, infill, walls, supports and colour. */
-export function Slicing({ value, onChange, colour = true }: { value: Options; onChange: (o: Options) => void; colour?: boolean }) {
+export function Slicing({ value: given, onChange, colour = true, fresh = false }: { value: Options; onChange: (o: Options) => void; colour?: boolean; /** Not used for a design yet, so the goal still decides what these are. */ fresh?: boolean }) {
+  const [aimed, setAimed] = useState<Options | null>(null);
+  const loose = fresh && given.goal !== "normal" && !given.byHand;
+  useEffect(() => {
+    let current = true;
+    if (loose) api<Options>("/aim", "POST", given).then((o) => current && setAimed(o)).catch(() => {});
+    return () => void (current = false);
+  }, [loose, given.goal, given.machine]);
+  const value: Options = loose && aimed?.goal === given.goal ? { ...given, quality: aimed.quality, infill: aimed.infill, walls: aimed.walls, hollow: aimed.hollow } : given;
   const choices = use((s) => s.choices[value.machine]);
   const slicer = use((s) => s.tools.find((t) => t.id === "slicer")?.path);
   useEffect(() => void (slicer && loadChoices(value.machine).catch(() => {})), [value.machine, slicer]);
@@ -59,11 +67,18 @@ export function Slicing({ value, onChange, colour = true }: { value: Options; on
   );
 }
 
-/** Colours to pick from: first what the printer holds, then the usual ones, then any. */
-export function Colour({ value, machine, onChange, onAuto }: { value: string; machine: string; onChange: (hex: string) => void; onAuto?: () => void }) {
+/** What the printer holds right now, or only the spools of one plastic. */
+export function useLoaded(machine: string, material?: string) {
   const printer = use((s) => s.printers.find((p) => p.machine === machine)?.id);
   const held = use((s) => (printer ? s.live[printer]?.filaments : undefined));
-  const loaded = (held ?? []).filter((f) => f.loaded && f.material);
+  // “PETG” fits “Snapmaker PETG-CF @U1”, the way the engine matches them.
+  const words = material?.split("@")[0].toUpperCase().split(/[ -]/);
+  return (held ?? []).filter((f) => f.loaded && f.material && (!words || words.includes(f.material.toUpperCase().split(/[ -]/)[0])));
+}
+
+/** Colours to pick from: first what the printer holds, then the usual ones, then any. */
+export function Colour({ value, machine, material, onChange, onAuto }: { value: string; machine: string; /** Only offer spools of this plastic. */ material?: string; onChange: (hex: string) => void; onAuto?: () => void }) {
+  const loaded = useLoaded(machine, material);
   const dot = (c: string, name: string) => (
     <button key={name} type="button" aria-label={name} title={name} aria-pressed={c.toUpperCase() === value.toUpperCase()} onClick={() => onChange(c.toUpperCase())} className="size-7 rounded-full border border-black/15 transition-transform hover:scale-110 active:scale-95 aria-pressed:outline-2 aria-pressed:outline-offset-2 aria-pressed:outline-foreground dark:border-white/25 pointer-coarse:size-9" style={{ background: c }} />
   );

@@ -13,7 +13,7 @@ export type Version = {
   n: number; parent: number | null; prompt: string; kind: "prompt" | "edit" | "remix" | "resize" | "import"; engine: Engine; pick: Pick | null;
   createdAt: string; status: Status; stages: Stage[]; attempt: number; notes: string; params: Param[];
   stats: { size: [number, number, number]; volumeCm3: number; triangles: number; needsSupports: boolean } | null;
-  issues: { views: number[]; problem: string; fix: string }[]; options: Options; why: string; slice: Slice | null; approved: boolean; autoPrint: string | null; images: string[]; log: string[]; error: string | null;
+  issues: { views: number[]; problem: string; fix: string }[]; options: Options; paint: string[]; why: string; slice: Slice | null; approved: boolean; autoPrint: string | null; images: string[]; log: string[]; error: string | null;
 };
 export type Design = { id: string; title: string; createdAt: string; updatedAt: string; remixedFrom: { design: string; version: number; title: string } | null; source: Source | null; starred: boolean; versions: Version[] };
 export type Source = { url: string; site: string; title: string; author: string; license: string };
@@ -31,4 +31,4 @@ export type Model = { id: string; name: string; about: string; older: boolean; e
 /** A subscription being connected: what it is doing, its sign-in page, and what went wrong. */
 export type Connecting = { id: string; text: string; url: string | null; code: boolean; error: string | null };
 export type Provider = { id: string; name: string; ready: boolean; plan?: string; problem?: string; models: Model[] };
-export type Choices = { machine: string; materials: string[]; qualities: string[] };
+export type Choices = { machine: string; materials: string[]; qualities: string[]; heads: number };

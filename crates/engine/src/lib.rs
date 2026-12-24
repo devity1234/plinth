@@ -8,6 +8,7 @@ pub mod devices;
 pub mod links;
 pub mod mesh;
 pub mod model;
+pub mod paint;
 pub mod path;
 pub mod pipeline;
 pub mod printers;

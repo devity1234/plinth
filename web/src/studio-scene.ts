@@ -1,12 +1,15 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { Ready } from "./model-worker";
+import { Painter, type Hit, type PaintFile } from "./paint";
 import { Print, Toolpath } from "./print-scene";
 
 const css = (name: string) => new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue(name).trim());
 
 /** How far along the print is: what the printer says, or a place in the preview. */
 export type Moment = { live: true; progress: number; layer: number | null } | { live: false; at: number; playing: boolean };
+/** What the pointer does to the model while the person paints. No colour takes paint off. */
+export type Brush = { kind: "fill" | "brush"; colour: string | null; size: number; room: number };
 /** Seconds the preview takes from the first line to the last. */
 const PLAY = 24;
 
@@ -39,6 +42,17 @@ export class Scene {
   private above = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
   private solid = new THREE.MeshStandardMaterial({ roughness: 0.62, side: THREE.DoubleSide, clippingPlanes: [this.below] });
   private ghost = new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.16, depthWrite: false, clippingPlanes: [this.above] });
+  /** Paint sits a hair in front of the surface it is on. */
+  private coat = new THREE.MeshStandardMaterial({ roughness: 0.62, side: THREE.DoubleSide, vertexColors: true, clippingPlanes: [this.below], polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  painter: Painter | null = null;
+  private paint: PaintFile | null = null;
+  private brush: Brush | null = null;
+  private stroke: { last: Hit | null; down: [number, number]; to: number } | null = null;
+  /** Where the pointer is, until the next frame has dealt with it. */
+  private pointer: [number, number] | null = null;
+  private ring = new THREE.Mesh(new THREE.RingGeometry(0.93, 1, 64), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, depthTest: false, side: THREE.DoubleSide }));
+  /** After every stroke. `full` means that no toolhead is left for this colour. */
+  onPaint?: (canUndo: boolean, full: boolean) => void;
   private model = new THREE.Group();
   private box = new THREE.Box3(new THREE.Vector3(-45, -45, 0), new THREE.Vector3(45, 45, 60));
   /** The one frame that is waiting to be drawn, 0 when at rest, -1 once closed. */
@@ -56,6 +70,8 @@ export class Scene {
   private moment: Moment | null = null;
   /** Share of the print time on screen. */
   private f = 0;
+  /** The place in the preview that `onPlay` heard last. */
+  private said = -1;
   private told = { f: 0, at: 0, rate: 0 };
   private before = 0;
   private colour = "#2F6FDE";
@@ -67,6 +83,7 @@ export class Scene {
   /** Set when the user picks an angle, so a model that finishes loading later doesn't turn it back. */
   private aim: [number, number] | null = null;
   private lift = 0;
+  private refit = 0;
   private calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
   private resize: ResizeObserver;
 
@@ -98,7 +115,14 @@ export class Scene {
     rim.position.set(-200, 260, 120);
     const front = new THREE.DirectionalLight(0xffffff, 0.8);
     front.position.set(-160, -260, 60);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a949c, 1.7), this.sun, this.sun.target, rim, front, this.model);
+    // Nothing lights the underside of a real print, but here people look at its colours.
+    const under = new THREE.DirectionalLight(0xffffff, 0.9);
+    under.position.set(90, -120, -260);
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xc3cbd1, 1.7), this.sun, this.sun.target, rim, front, under, this.model, this.ring);
+    this.ring.visible = false;
+    this.ring.renderOrder = 9;
+    // On the element around the canvas, so painting is asked before turning.
+    for (const [name, f] of this.pointing) host.addEventListener(name, f, true);
 
     this.plate = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
@@ -144,6 +168,10 @@ export class Scene {
     this.camera.aspect = w / h;
     this.camera.setViewOffset(w, h, 0, this.lift / 2, w, h);
     this.camera.updateProjectionMatrix();
+    if (w < 640 && performance.now() < this.refit) {
+      const o = this.camera.position.clone().sub(this.controls.target), deg = THREE.MathUtils.radToDeg;
+      this.look(deg(Math.atan2(o.x, -o.y)), 90 - deg(Math.acos(o.z / o.length())), true);
+    }
     this.wake();
   }
 
@@ -184,6 +212,7 @@ export class Scene {
     this.loaded++;
     this.scene.add(this.print.group);
     if (!this.model.children.length) this.measure(path);
+    this.said = -1;
     this.setMoment(this.moment);
   }
   private loadingPrint = 0;
@@ -239,7 +268,13 @@ export class Scene {
     this.box.copy(g.boundingBox!);
     const solid = new THREE.Mesh(g, this.solid);
     solid.castShadow = solid.receiveShadow = true;
-    this.model.add(solid, new THREE.Mesh(g, this.ghost));
+    this.painter = new Painter(g.attributes.position.array as Float32Array, g.attributes.normal.array as Float32Array);
+    const coat = new THREE.Mesh(this.painter.geometry, this.coat);
+    coat.receiveShadow = true;
+    // Its size changes with every stroke; measuring it each time costs more than drawing it.
+    coat.frustumCulled = false;
+    this.model.add(solid, new THREE.Mesh(g, this.ghost), coat);
+    this.setPaint(this.paint);
     this.loaded++;
     this.light();
     // A new model grows from the plate, the way it will be printed.
@@ -247,6 +282,129 @@ export class Scene {
     this.look(...(this.aim ?? ([38, 27] as [number, number])));
     this.wake(1600);
   }
+
+  /** Paint that was saved with the model. */
+  setPaint(p: PaintFile | null) {
+    this.paint = p;
+    if (!this.painter) return;
+    this.painter.load(p);
+    this.painter.draw();
+    this.wake();
+  }
+  /** Back to the paint that was saved. */
+  dropPaint() {
+    this.setPaint(this.paint);
+  }
+  setPaintColours(colours: string[]) {
+    if (this.paint) this.paint = { ...this.paint, colours };
+    if (!this.painter || this.brush) return;
+    this.painter.recolour(colours);
+    this.painter.draw();
+    this.wake();
+  }
+  /** Null stops painting. */
+  setBrush(b: Brush | null) {
+    // On a phone the view grows and shrinks with the painting tools, so the model is fitted to it again.
+    if (!b !== !this.brush) this.refit = performance.now() + 600;
+    this.brush = b;
+    this.stroke = null;
+    this.controls.enabled = true;
+    this.renderer.domElement.style.cursor = b ? "crosshair" : "";
+    if (b?.kind !== "brush") this.ring.visible = false;
+    this.wake();
+  }
+  undoPaint() {
+    this.painter?.undo();
+    this.painted();
+  }
+  clearPaint() {
+    this.painter?.clear();
+    this.painted();
+  }
+  private painted(full = false) {
+    this.painter?.draw();
+    this.onPaint?.(!!this.painter?.canUndo, full);
+    this.wake();
+  }
+  private aimAt([x, y]: [number, number]) {
+    const r = this.renderer.domElement.getBoundingClientRect(), c = new THREE.Raycaster();
+    c.setFromCamera(new THREE.Vector2(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2), this.camera);
+    return this.painter?.hit(c.ray) ?? null;
+  }
+  private pointing: [string, (e: Event) => void][] = [
+    ["pointerdown", (e) => {
+      const { button, clientX: x, clientY: y, isPrimary, target } = e as PointerEvent, b = this.brush;
+      if (!b || !this.painter || button || target !== this.renderer.domElement) return;
+      // A second finger means the person wants to turn or zoom, not paint.
+      if (!isPrimary) {
+        if (this.stroke && b.kind === "brush") this.undoPaint();
+        this.controls.enabled = true;
+        return void (this.stroke = null);
+      }
+      const hit = this.aimAt([x, y]);
+      if (!hit) return;
+      const to = b.colour ? this.painter.slot(b.colour, b.room) : 0;
+      if (to === null) return this.onPaint?.(this.painter.canUndo, true);
+      this.stroke = { last: null, down: [x, y], to };
+      if (b.kind === "fill") return;
+      this.controls.enabled = false;
+      this.renderer.domElement.setPointerCapture((e as PointerEvent).pointerId);
+      this.painter.mark();
+      this.pointer = [x, y];
+      this.wake();
+    }],
+    ["pointermove", (e) => {
+      if (this.brush?.kind !== "brush") return;
+      const { clientX, clientY, pointerType } = e as PointerEvent;
+      // A finger has no resting place to show the ring at.
+      if (!this.stroke && pointerType === "touch") return;
+      this.pointer = [clientX, clientY];
+      this.wake();
+    }],
+    ["pointerup", (e) => {
+      const s = this.stroke, { clientX: x, clientY: y } = e as PointerEvent;
+      if (!s || !this.brush || !this.painter) return;
+      if (this.brush.kind === "fill") {
+        // Dragging turns the model; only a click fills.
+        const hit = Math.hypot(x - s.down[0], y - s.down[1]) < 6 ? this.aimAt(s.down) : null;
+        if (hit) {
+          this.painter.mark();
+          this.painter.fill(hit.face, s.to);
+        }
+      } else this.paintTo([x, y]);
+      this.stroke = null;
+      this.controls.enabled = true;
+      this.painted();
+    }],
+    ["pointercancel", () => {
+      this.stroke = null;
+      this.controls.enabled = true;
+    }],
+    ["pointerleave", () => {
+      this.ring.visible = false;
+      this.wake();
+    }],
+  ];
+  /** One step of the brush: a row of spots from where it was, close enough together to look like a line. */
+  private paintTo(p: [number, number]) {
+    const hit = this.aimAt(p), b = this.brush!, r = b.size / 2, s = this.stroke;
+    this.ring.visible = !!hit;
+    if (hit) {
+      this.ring.position.copy(hit.at);
+      this.ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), hit.normal);
+      this.ring.scale.setScalar(r);
+    }
+    if (!s) return;
+    if (hit) {
+      const from = s.last?.at ?? hit.at, far = from.distanceTo(hit.at);
+      // A long jump is the pointer crossing a gap, not a line over it.
+      const steps = far > r * 8 && far > 25 ? 1 : Math.max(1, Math.ceil(far / (r * 0.35)));
+      for (let i = 1; i <= steps; i++) this.painter!.dab({ at: from.clone().lerp(hit.at, i / steps), normal: hit.normal }, r, s.to);
+      this.painter!.draw();
+    }
+    s.last = hit;
+  }
+
   private light() {
     const r = this.radius();
     this.sun.position.set(r * 1.6, -r * 1.3, r * 3.2);
@@ -259,6 +417,7 @@ export class Scene {
       m.geometry.dispose();
       this.model.remove(m);
     }
+    this.painter = null;
     this.loaded++;
     this.wake();
   }
@@ -303,6 +462,8 @@ export class Scene {
       this.place(new THREE.Spherical(a.radius + (b.radius - a.radius) * k, a.phi + (b.phi - a.phi) * k, a.theta + (b.theta - a.theta) * k));
       if (x >= 1) this.flight = null;
     } else this.controls.update();
+    if (this.pointer && this.brush?.kind === "brush" && this.painter) this.paintTo(this.pointer);
+    this.pointer = null;
     this.built += (this.goal - this.built) * 0.075;
     if (Math.abs(this.goal - this.built) < 0.001) this.built = this.goal;
     const watching = !!this.print && !!this.moment;
@@ -313,7 +474,7 @@ export class Scene {
     this.above.constant = -z;
     // While it grows in for the first time there is nothing to compare with, so no ghost.
     this.ghost.visible = watching ? this.f < 1 : this.goal < 1;
-    this.solid.visible = !watching;
+    this.solid.visible = this.coat.visible = !watching;
     if (this.print) this.print.group.visible = watching;
     const late = this.shade(now, watching);
     this.renderer.render(this.scene, this.camera);
@@ -369,9 +530,9 @@ export class Scene {
       this.f += (target - this.f) * (1 - Math.exp(-step / 260));
     } else if (m.playing) {
       this.f = Math.min(1, this.f + step / 1000 / PLAY);
-      this.onPlay?.(this.f, this.print!.layer + 1, this.print!.path.layers);
     }
     this.print!.at(this.f);
+    if (!m.live && this.f !== this.said) this.onPlay?.((this.said = this.f), this.print!.layer + 1, this.print!.path.layers);
   }
 
   destroy() {
@@ -380,6 +541,7 @@ export class Scene {
     this.loading++;
     this.loadingPrint++;
     this.dropPrint();
+    for (const [name, f] of this.pointing) this.host.removeEventListener(name, f, true);
     this.resize.disconnect();
     this.controls.dispose();
     this.clear();

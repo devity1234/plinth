@@ -563,3 +563,111 @@
 [PUBLIC API]    N/A
 [NOTES]         Only changes anything when NVIDIA's driver is loaded or the last start failed. Variables someone sets themselves win.
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        3D scene, changes in 0.3.0
+[FILE]          web/src/studio-scene.ts, model-worker.ts, print-scene.ts
+[TYPE]          Client System
+[PURPOSE]       Keeps the 3D view at the speed of the screen, also with large models.
+[DEPENDENCIES]  three
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Scene.setPaint(file) / setPaintColours(list) / setBrush(brush or null) / undoPaint() / clearPaint() / dropPaint() : painting, see Painting
+[NOTES]         Only one frame is ever waiting. Before 0.3.0 turning the model asked for two frames per frame, which froze it.
+                The shadow is drawn again only when its caster changed, at most 12 times a second.
+                When frames keep coming late, fewer pixels are drawn until the model is at rest again.
+                Models are read in a worker, so the window does not freeze while one opens.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Print goals and settings picked by the AI
+[FILE]          crates/engine/src/slicer.rs, pipeline.rs, runtime/designer.md, web/src/Slicing.tsx
+[TYPE]          Server System and UI Component
+[PURPOSE]       Lets people say what matters (Mix, Save plastic, Save time, Strong, No optimization) and has the AI design and slice for it.
+[DEPENDENCIES]  Snapmaker Orca profiles, the AI subscriptions
+[BRIDGES]       POST /aim | client->server | print settings, answered with the settings the goal stands for
+[DATA KEYS]     options.goal : text : "mix" for new designs : what the print is optimized for
+                options.autoMaterial : yes/no : yes : the AI picks the plastic, from what is loaded where possible
+                options.autoColour : yes/no : yes : the AI picks the colour until a person does
+                options.byHand : yes/no : no : a person changed layers, infill, walls or the inside, so the AI leaves them alone
+                options.hollow : yes/no : no : only thin branches inside, under surfaces that need them
+                options.walls : number : 0 : lines around the outside, 0 is what the layer profile says
+                version.why : text : empty : the AI's reason for its settings
+[PUBLIC API]    aim(profiles, options) : sets what a goal stands for
+                choose(profiles, options, choice) : takes over the AI's choice within safe limits
+                Slicing({ value, onChange, colour, fresh }) : the settings form. fresh shows what the goal would set
+[NOTES]         The AI answers with two extra lines, PRINT: and WHY:. A line it leaves out changes nothing.
+                Settings saved before 0.3.0 have no goal; they become Mix with automatic plastic and colour once.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Real device sizes
+[FILE]          crates/engine/src/devices.rs
+[TYPE]          Shared Module
+[PURPOSE]       Gives the AI the maker's own measurements when a request names a phone, so stands and cases fit.
+[DEPENDENCIES]  N/A
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    facts(text) -> list of text : one line of sizes for every known device named in the text
+[NOTES]         Makers publish height, width and thickness, not where buttons and cameras are. The AI has to say when it assumed those.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Painting
+[FILE]          crates/engine/src/paint.rs, web/src/paint.ts, web/src/PaintBar.tsx
+[TYPE]          Server System and UI Component
+[PURPOSE]       Paints areas and spots of a model in other colours and prints them with one toolhead per colour.
+[DEPENDENCIES]  Snapmaker Orca (reads the paint from a 3MF file), three
+[BRIDGES]       POST /designs/{id}/{n}/paint | client->server | { colours: [hex], faces: { triangle number: code } }, no faces takes all paint off
+                POST /designs/{id}/{n}/colour | client->server | { colour: hex, spot: number or null }, null is the model's own colour
+                GET /files/{id}/{n}/paint.json | server->client | the same shape as it was saved
+[DATA KEYS]     version.paint : list of colours : empty : painted colours, without the model's own
+                paint.json : file next to model.stl : missing : where the paint is, and the fingerprint of the model it was put on
+[PUBLIC API]    Paint.check(triangles) / cut(triangles) / write_3mf(triangles, file) : checks it, cuts the model along it, writes it for Orca
+                Painter.dab(place, radius, colour) / fill(triangle, colour) / undo() / save() : the same paint in the 3D view
+                PaintBar({ v, base, scene, onBrush, onClose }) : the tools: Fill, Brush, Erase, Undo, Clear all, Done
+                Spools({ need, have, plastic }) : says that too few spools of one plastic are loaded
+[NOTES]         A triangle is split into four as often as an edge needs, down to 0.4 mm, so round spots work on large flat sides. The model itself is not changed.
+                The brush only paints what faces the same way as the place under it, so the other side of a thin wall stays clean.
+                Every colour has to be the same plastic. Printers with one toolhead can't paint.
+                New paint slices the version again. Another colour for the same paint does not.
+                Paint belongs to one version: a new shape starts without it.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Choosing toolheads
+[FILE]          crates/engine/src/printers.rs, queue.rs
+[TYPE]          Server System
+[PURPOSE]       Sends every colour of a print to the toolhead that holds the right plastic in the closest colour.
+[DEPENDENCIES]  Moonraker on the Snapmaker U1
+[BRIDGES]       printer.gcode.script | server->printer | SET_PRINT_EXTRUDER_MAP per colour, then SET_PRINT_USED_EXTRUDERS with a list
+[DATA KEYS]     N/A
+[PUBLIC API]    toolhead(printer, live, options) -> number : for a print in one colour
+                toolheads(printer, live, options, paint) -> list : one per colour, never the same one twice
+[NOTES]         If there are fewer spools of the plastic than colours, the job stops before anything is sent to the printer.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Programs, changes in 0.3.0
+[FILE]          crates/engine/src/tools.rs
+[TYPE]          Server System
+[PURPOSE]       Keeps installs working when GitHub refuses to answer because too many people share one address.
+[DEPENDENCIES]  reqwest
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    N/A
+[NOTES]         GitHub's API is asked first. If it refuses, the public release page says the same, checksum included.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Phones with several computers
+[FILE]          ios/ (Computer.swift, PlinthApp.swift, HomeView.swift, PairView.swift), android/ (MainActivity.kt), web/src/Settings.tsx, web/src/lib/links.ts
+[TYPE]          Client System
+[PURPOSE]       A phone remembers every computer it was paired with and uses whichever one is on, with that computer's subscriptions.
+[DEPENDENCIES]  N/A
+[BRIDGES]       GET /state | server->client | computer: the name of the computer that answers
+                page -> app | tellPhone("add") opens pairing, tellPhone("lost") makes the app look for another computer
+[DATA KEYS]     list of pairings on the phone : empty : address and token of each computer. A pairing from before is taken over
+[PUBLIC API]    N/A
+[NOTES]         Designs live on the computer that made them, so another computer shows its own library.
+──────────────────────────────────────────

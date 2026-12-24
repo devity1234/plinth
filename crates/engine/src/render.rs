@@ -41,6 +41,11 @@ pub const VIEWS: [View; 18] = [
 const SS: u32 = 2;
 
 pub fn render(m: &Mesh, turn: f32, tilt: f32, px: u32, colour: [u8; 3], background: Option<[u8; 3]>) -> RgbaImage {
+    render_painted(m, &[], turn, tilt, px, &[colour], background)
+}
+
+/// `of` says which of the colours each triangle has; triangles past its end have the first.
+fn render_painted(m: &Mesh, of: &[u8], turn: f32, tilt: f32, px: u32, colours: &[[u8; 3]], background: Option<[u8; 3]>) -> RgbaImage {
     let n = px * SS;
     let (a, e) = (turn.to_radians(), tilt.to_radians());
     // Camera axes: right, up, and toward the viewer. Turn 0 looks along +y (from the front).
@@ -58,9 +63,10 @@ pub fn render(m: &Mesh, turn: f32, tilt: f32, px: u32, colour: [u8; 3], backgrou
     };
     let mut depth = vec![f32::MIN; (n * n) as usize];
     let mut shade = vec![0f32; (n * n) as usize];
+    let mut paint = vec![0u8; (n * n) as usize];
     let light = norm([0, 1, 2].map(|i| toward[i] * 0.75 + up[i] * 0.55 - right[i] * 0.45));
     let pts: Vec<V3> = m.v.iter().map(|p| project(*p)).collect();
-    for t in &m.t {
+    for (tri, t) in m.t.iter().enumerate() {
         let [p, q, r] = t.map(|i| pts[i as usize]);
         let nrm = m.normal(t);
         // Back faces are drawn darker instead of hidden, so holes in the surface show up.
@@ -88,6 +94,7 @@ pub fn render(m: &Mesh, turn: f32, tilt: f32, px: u32, colour: [u8; 3], backgrou
                 if z > depth[i] {
                     depth[i] = z;
                     shade[i] = s;
+                    paint[i] = of.get(tri).copied().unwrap_or(0);
                 }
             }
         }
@@ -111,6 +118,7 @@ pub fn render(m: &Mesh, turn: f32, tilt: f32, px: u32, colour: [u8; 3], backgrou
                     let i = (b * n + a) as usize;
                     if depth[i] > f32::MIN {
                         let s = if edge(a, b) { shade[i] * 0.45 } else { shade[i] };
+                        let colour = colours.get(paint[i] as usize).unwrap_or(&colours[0]);
                         for c in 0..3 {
                             sum[c] += (colour[c] as f32 * s * 1.08).min(255.0);
                         }
@@ -166,8 +174,19 @@ pub fn write_views(m: &Mesh, dir: &Path) -> Result<Vec<String>> {
     Ok(sheets)
 }
 
-pub fn write_thumb(m: &Mesh, path: &Path, colour: [u8; 3]) -> Result<()> {
-    render(m, 32.0, 24.0, 480, colour, None).save(path)?;
+/// The small picture of a version, in its colour and with its paint. `m` saves reading the model again.
+pub fn write_thumb(dir: &Path, m: Option<&Mesh>, colour: &str) -> Result<()> {
+    let file = dir.join("model.stl");
+    let img = match (crate::paint::load(dir), m) {
+        (Some(p), _) => {
+            let (cut, of) = p.cut(&stl_soup(&std::fs::read(file)?)?)?;
+            let colours: Vec<_> = std::iter::once(colour).chain(p.colours.iter().map(String::as_str)).map(parse_hex).collect();
+            render_painted(&cut, &of, 32.0, 24.0, 480, &colours, None)
+        }
+        (None, Some(m)) => render(m, 32.0, 24.0, 480, parse_hex(colour), None),
+        (None, None) => render(&Mesh::load(&file)?, 32.0, 24.0, 480, parse_hex(colour), None),
+    };
+    img.save(dir.join("thumb.png"))?;
     Ok(())
 }
 

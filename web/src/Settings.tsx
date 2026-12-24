@@ -75,7 +75,7 @@ function Defaults({ s }: { s: All }) {
     const t = setTimeout(() => void save({ defaults: o }), 400);
     return () => clearTimeout(t);
   }, [o]);
-  return <Slicing value={o} onChange={setO} />;
+  return <Slicing value={o} onChange={setO} fresh />;
 }
 
 function Phone({ on }: { on: boolean }) {

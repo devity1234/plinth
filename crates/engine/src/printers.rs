@@ -129,12 +129,34 @@ pub fn toolhead(p: &Printer, live: &Live, o: &SliceOptions) -> u8 {
     if !o.auto_material || !p.machine.contains("U1") {
         return p.tool;
     }
-    let far = |f: &Filament| {
-        let (a, b) = (crate::render::parse_hex(&f.colour), crate::render::parse_hex(&o.colour));
-        (0..3).map(|i| a[i].abs_diff(b[i]) as u32).sum::<u32>()
-    };
     let fits = live.filaments.iter().enumerate().filter(|(_, f)| holds(f, &o.material));
-    fits.min_by_key(|(i, f)| (far(f), *i != p.tool as usize)).map_or(p.tool, |(i, _)| i as u8)
+    fits.min_by_key(|(i, f)| (far(&f.colour, &o.colour), *i != p.tool as usize)).map_or(p.tool, |(i, _)| i as u8)
+}
+
+/// One toolhead per colour of a print, its own colour first. Every one has to hold the same plastic.
+pub fn toolheads(p: &Printer, live: &Live, o: &SliceOptions, paint: &[String]) -> Result<Vec<u8>> {
+    let mut used = vec![toolhead(p, live, o)];
+    for c in paint {
+        let free = |i: usize| !used.contains(&(i as u8));
+        let next = if live.filaments.is_empty() {
+            // The printer does not say what it holds, so the next one it is.
+            (0..4).find(|i| free(*i))
+        } else {
+            let fits = live.filaments.iter().enumerate().filter(|(i, f)| free(*i) && holds(f, &o.material));
+            fits.min_by_key(|(_, f)| far(&f.colour, c)).map(|(i, _)| i)
+        };
+        let Some(i) = next else {
+            bail!("This print has {} colours, but only {} of your toolheads {} its plastic loaded. Load another one, or take some paint off.", paint.len() + 1, used.len(), if used.len() == 1 { "has" } else { "have" });
+        };
+        used.push(i as u8);
+    }
+    Ok(used)
+}
+
+/// How different two colours look, roughly.
+fn far(a: &str, b: &str) -> u32 {
+    let (a, b) = (crate::render::parse_hex(a), crate::render::parse_hex(b));
+    (0..3).map(|i| a[i].abs_diff(b[i]) as u32).sum()
 }
 
 /// Printing PLA settings into PETG ruins the print at best, so a known mismatch stops the job.
@@ -212,15 +234,21 @@ async fn body(file: &Path, name: &str, sent: impl Fn(f32) + Send + Sync + 'stati
     Ok(reqwest::multipart::Part::stream_with_length(reqwest::Body::wrap_stream(stream), size).file_name(name.to_string()).mime_str("application/octet-stream")?)
 }
 
-pub async fn start(app: &App, p: &Printer, file: &str) -> Result<()> {
+/// The file is sliced for filament 1 and up; the U1 maps each to the toolhead that really holds it.
+fn mapping(tools: &[u8]) -> String {
+    let tools: Vec<u8> = tools.iter().map(|t| (*t).min(3)).collect();
+    let mut s: String = tools.iter().enumerate().map(|(i, t)| format!("SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER={i} MAP_EXTRUDER={t}\n")).collect();
+    s += &format!("SET_PRINT_USED_EXTRUDERS EXTRUDERS={}", tools.iter().map(u8::to_string).collect::<Vec<_>>().join(","));
+    s
+}
+
+pub async fn start(app: &App, p: &Printer, file: &str, tools: &[u8]) -> Result<()> {
     if let Link::Sm2 { host, token } = &p.link {
         return sm2_post(app, host, token, "start_print").await;
     }
     let u1 = p.machine.contains("U1");
     if u1 {
-        // The file is sliced for filament 1; the U1 maps that to the toolhead that really holds it.
-        let t = p.tool.min(3);
-        rpc(app, &p.link, "printer.gcode.script", json!({ "script": format!("SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER={t}\nSET_PRINT_USED_EXTRUDERS EXTRUDERS={t}") })).await?;
+        rpc(app, &p.link, "printer.gcode.script", json!({ "script": mapping(tools) })).await?;
     }
     rpc(app, &p.link, "printer.print.start", json!({ "filename": file })).await?;
     Ok(())
@@ -433,6 +461,12 @@ mod tests {
         // Red PLA: not the red TPU, and not the empty toolhead.
         assert_eq!(toolhead(&p, &l, &o("Snapmaker PLA Basic @U1", "#FF0000", true)), 2);
         assert_eq!(toolhead(&p, &l, &o("Generic TPU @U1", "#000000", true)), 1);
+        // A painted print needs a toolhead each: the closest colour first, never one twice.
+        let both = o("Snapmaker PLA Basic @U1", "#FF0000", true);
+        assert_eq!(toolheads(&p, &l, &both, &["#FF0000".into()]).unwrap(), [2, 0]);
+        assert!(toolheads(&p, &l, &both, &["#FF0000".into(), "#00FF00".into()]).unwrap_err().to_string().contains("only 2 of your toolheads have"));
+        assert_eq!(toolheads(&p, &Live::default(), &both, &["#FF0000".into()]).unwrap(), [0, 1]);
+        assert_eq!(mapping(&[2, 0]), "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=2\nSET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=1 MAP_EXTRUDER=0\nSET_PRINT_USED_EXTRUDERS EXTRUDERS=2,0");
         // Nothing fits, or the person chose the plastic: the toolhead they set stays, and the plastic check decides.
         assert_eq!(toolhead(&p, &l, &o("Generic PETG @U1", "#FF0000", true)), 0);
         assert_eq!(toolhead(&p, &l, &o("Snapmaker PLA Basic @U1", "#FF0000", false)), 0);

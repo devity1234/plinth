@@ -144,7 +144,7 @@ function Now({ j, p, live }: { j: Job; p: Printer; live?: Live }) {
   const sending = j.state === "sending";
   return (
     <div style={tint}>
-      {design && version && <LiveView className="h-[min(46dvh,420px)] border-b max-sm:h-72" url={fileUrl(design.id, version.n, "model.stl", `&a=${version.attempt}`)} print={version.slice ? pathUrl(design, version) : null} colour={version.options.colour} plate={plateOf(p.machine)} live={sending ? undefined : live} />}
+      {design && version && <LiveView className="h-[min(46dvh,420px)] border-b max-sm:h-72" url={fileUrl(design.id, version.n, "model.stl", `&a=${version.attempt}`)} print={version.slice ? pathUrl(design, version) : null} colour={version.options.colour} tools={version.paint.length ? [version.options.colour, ...version.paint] : null} plate={plateOf(p.machine)} live={sending ? undefined : live} />}
       <Running title={<button type="button" onClick={open} className="hover:underline">{j.title}</button>} note={sending ? "Sending the file to the printer" : paused ? "Paused" : doneAt(j.minutes, live)} minutes={j.minutes} part={sending ? sent : (live?.progress ?? 0)} live={sending ? undefined : live}>
         {!sending && <Button small onClick={() => act(p, paused ? "resume" : "pause")}>{paused ? <PlayIcon /> : <PauseIcon />}{paused ? "Carry on" : "Pause"}</Button>}
         <Button small look="danger" onClick={() => setStop(true)}><XIcon />Stop</Button>

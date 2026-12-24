@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { use } from "./lib/store";
-import { Scene, type Moment } from "./studio-scene";
+import type { PaintFile } from "./paint";
+import { Scene, type Brush, type Moment } from "./studio-scene";
 
 export type Angle = { turn: number; tilt: number };
 export type Play = (f: number, layer: number, layers: number) => void;
@@ -18,14 +19,19 @@ type Props = {
   onPlay?: Play;
   angle?: Angle | null;
   lift?: number;
+  /** Where the paint of this model is, and its colours, which may change faster. */
+  paint?: { url: string; colours: string[] } | null;
+  brush?: Brush | null;
+  scene?: RefObject<Scene | null>;
 };
 
-export default function Viewer({ url, colour, plate, built = 1, print = null, tools = null, moment = null, onPlay, angle = null, lift = 0 }: Props) {
+export default function Viewer({ url, colour, plate, built = 1, print = null, tools = null, moment = null, onPlay, angle = null, lift = 0, paint = null, brush = null, scene: given }: Props) {
   const host = useRef<HTMLDivElement>(null);
-  const scene = useRef<Scene | null>(null);
+  const own = useRef<Scene | null>(null);
+  const scene = given ?? own;
   const [problem, setProblem] = useState("");
   const theme = use((s) => s.theme);
-  const paint = tools?.join() ?? "";
+  const spools = tools?.join() ?? "";
 
   useEffect(() => {
     try {
@@ -48,8 +54,16 @@ export default function Viewer({ url, colour, plate, built = 1, print = null, to
     scene.current?.load(url).catch(() => current && setProblem("The model could not be loaded"));
     return () => void (current = false);
   }, [url]);
+  useEffect(() => {
+    let current = true;
+    if (!paint?.url) scene.current?.setPaint(null);
+    else void fetch(paint.url).then((r) => r.json()).then((p: PaintFile) => current && scene.current?.setPaint({ ...p, colours: paint.colours })).catch(() => {});
+    return () => void (current = false);
+  }, [paint?.url]);
+  useEffect(() => scene.current?.setPaintColours(paint?.colours ?? []), [paint?.colours.join()]);
+  useLayoutEffect(() => scene.current?.setBrush(brush), [brush]);
   // Without the lines the model alone is still worth showing, so this fails quietly.
-  useEffect(() => void scene.current?.loadPrint(print, paint ? paint.split(",") : null).catch(() => {}), [print, paint]);
+  useEffect(() => void scene.current?.loadPrint(print, spools ? spools.split(",") : null).catch(() => {}), [print, spools]);
   useEffect(() => scene.current?.setMoment(moment), [JSON.stringify(moment)]);
   useEffect(() => void (scene.current && (scene.current.onPlay = onPlay)), [onPlay]);
   useEffect(() => {

@@ -1,15 +1,16 @@
-import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, CopyPlusIcon, DownloadIcon, EllipsisIcon, PrinterIcon, RotateCcwIcon, StarIcon, Trash2Icon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, CopyPlusIcon, DownloadIcon, EllipsisIcon, PaintbrushIcon, PrinterIcon, RotateCcwIcon, StarIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Composer } from "./Composer";
 import { ConnectButton, ConnectStatus } from "./Connect";
-import { api, attempt, busy, fileUrl, focusComposer, go, install, newest, pathUrl, startRemix, use } from "./lib/store";
+import { api, attempt, busy, fileUrl, focusComposer, go, install, loadChoices, newest, paintUrl, pathUrl, startRemix, use } from "./lib/store";
 import type { Check, Design, Job, Options, Stage, StageState, Version } from "./lib/types";
 import { ago, cn, duration, num, plain, plateOf } from "./lib/utils";
 import { effortName, ProviderIcon } from "./ModelPicker";
+import { PaintBar, Spools } from "./PaintBar";
 import { PrintDialog } from "./PrintDialog";
-import { Colour, GOALS, Slicing } from "./Slicing";
+import { Colour, GOALS, Slicing, useLoaded } from "./Slicing";
 import { Button, IconButton, Menu, MenuItem, Modal, Select, Slider } from "./ui/kit";
-import type { Moment } from "./studio-scene";
+import type { Brush, Moment, Scene } from "./studio-scene";
 import type { Angle, Play } from "./Viewer";
 import { Countdown, Player, Viewer } from "./Watch";
 
@@ -40,6 +41,10 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   const [preview, setPreview] = useState<Extract<Moment, { live: false }> | null>(null);
   // On a phone the question takes the place of the composer until the person wants a change.
   const [changing, setChanging] = useState(false);
+  const [painting, setPainting] = useState(false);
+  const [brush, setBrush] = useState<Brush | null>(null);
+  const scene = useRef<Scene | null>(null);
+  const stopPainting = useCallback(() => { setPainting(false); setBrush(null); }, []);
   const tick = useRef<Play | null>(null);
   const onPlay = useCallback<Play>((...x) => tick.current?.(...x), []);
 
@@ -48,7 +53,9 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
     if (foot.current) o.observe(foot.current);
     return () => o.disconnect();
   }, [!design]);
-  useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); }, [id, n]);
+  useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); stopPainting(); }, [id, n]);
+  // Someone else, on a phone perhaps, may start work on this version meanwhile.
+  useEffect(() => { if (version?.status === "working") stopPainting(); }, [version?.status]);
 
   const job = version && [...queue].reverse().find((j) => j.design === id && j.version === version.n);
   const printing = job?.state === "printing" ? job : undefined;
@@ -64,18 +71,20 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   const source = hasModel ? version : before;
   const url = source ? fileUrl(design!.id, source.n, "model.stl", `&a=${source.attempt}`) : null;
   const options = version?.options ?? defaults;
+  const paint = useMemo(() => (hasModel && version.paint.length ? { url: paintUrl(design!, version), colours: version.paint } : null), [hasModel, design?.id, version]);
   const shown = colour ?? options?.colour ?? "#2F6FDE";
 
   return (
     <div className="flex h-full min-h-0 max-lg:flex-col" style={{ "--filament": shown } as CSSProperties}>
-      <section className="relative min-w-0 flex-1 bg-bench max-lg:flex-none max-lg:h-[42dvh]" style={design ? undefined : { height: "100%" }}>
+      <section className="relative min-w-0 flex-1 bg-bench max-lg:h-[42dvh] max-lg:flex-none data-painting:max-lg:h-auto data-painting:max-lg:flex-1" data-painting={painting || undefined} style={design ? undefined : { height: "100%" }}>
         <Suspense>
-          <Viewer url={url} colour={shown} plate={plateOf(options?.machine ?? "")} built={before ? 0 : built} print={lines} moment={moment} onPlay={onPlay} angle={angle} lift={design ? lift : 0} />
+          <Viewer url={url} colour={shown} plate={plateOf(options?.machine ?? "")} built={before ? 0 : built} print={lines} tools={paint && [shown, ...paint.colours]} moment={moment} onPlay={onPlay} angle={angle} lift={design ? lift : 0} paint={paint} brush={brush} scene={scene} />
         </Suspense>
-        {design && version && <Versions design={design} version={version} />}
+        {design && version && !painting && <Versions design={design} version={version} />}
         {!design && <Welcome />}
         {design && (
           <div ref={foot} className="pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-3 pb-4 max-lg:px-3 max-lg:pb-3">
+            {painting && version ? <PaintBar v={version} base={`/designs/${design.id}/${version.n}`} scene={scene} onBrush={setBrush} onClose={stopPainting} /> : <>
             <div className="flex justify-center lg:mb-3">
               {printing && now ? (
                 <p className="flex items-baseline gap-3 rounded-full border bg-card px-4 py-1.5 shadow-sm">
@@ -85,13 +94,14 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
               ) : version?.slice && version.status !== "working" && <Player minutes={version.slice.minutes} moment={preview} onMoment={setPreview} tick={tick} />}
             </div>
             <div className="pointer-events-auto max-lg:hidden"><Composer design={design} version={version} /></div>
+            </>}
           </div>
         )}
       </section>
       {design && version && (
         <>
-          <Panel key={`${design.id}/${version.n}`} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} />
-          <div className="shrink-0 border-t bg-background lg:hidden">
+          <Panel key={`${design.id}/${version.n}`} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} painting={painting} onPaint={() => { setPreview(null); setPainting(true); }} />
+          <div className={cn("shrink-0 border-t bg-background lg:hidden", painting && "hidden")}>
             {version.status === "approve" && version.slice && !changing ? <Approve key={version.slice.options.machine} v={version} base={`/designs/${design.id}/${version.n}`} onChange={() => { setChanging(true); focusComposer(); }} /> : <div className="p-2.5"><Composer design={design} version={version} /></div>}
           </div>
         </>
@@ -170,7 +180,7 @@ export function Thumb({ design, version, className }: { design: Design; version:
   const done = version.stages[0].state === "passed";
   return (
     <span className={cn("grid shrink-0 place-items-center overflow-hidden bg-bench", className)}>
-      {done ? <img src={fileUrl(design.id, version.n, "thumb.png", `&a=${version.attempt}${version.stages[1].state}${version.options.colour.slice(1)}`)} alt="" loading="lazy" className="size-full object-contain" onError={(e) => (e.currentTarget.style.visibility = "hidden")} onLoad={(e) => (e.currentTarget.style.visibility = "")} /> : <Beads version={version} className="w-1/2" />}
+      {done ? <img src={fileUrl(design.id, version.n, "thumb.png", `&a=${version.attempt}${version.stages[1].state}${version.options.colour.slice(1)}${version.paint.length ? version.paint.map((c) => c.slice(1)).join("") + (version.slice?.grams ?? "") : ""}`)} alt="" loading="lazy" className="size-full object-contain" onError={(e) => (e.currentTarget.style.visibility = "hidden")} onLoad={(e) => (e.currentTarget.style.visibility = "")} /> : <Beads version={version} className="w-1/2" />}
     </span>
   );
 }
@@ -194,7 +204,7 @@ function Bead({ state, thin, fill }: { state: StageState; thin?: boolean; fill?:
   );
 }
 
-function Panel({ design, version: v, job, onAngle, onColour }: { design: Design; version: Version; job?: Job; onAngle: (i: number) => void; onColour: (c: string | null) => void }) {
+function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }: { design: Design; version: Version; job?: Job; onAngle: (i: number) => void; onColour: (c: string | null) => void; painting: boolean; onPaint: () => void }) {
   const [print, setPrint] = useState(false);
   const [remove, setRemove] = useState(false);
   const live = use((s) => (job ? s.live[job.printer] : undefined));
@@ -222,7 +232,7 @@ function Panel({ design, version: v, job, onAngle, onColour }: { design: Design;
   );
 
   return (
-    <aside className="flex w-[372px] shrink-0 flex-col border-l bg-background max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:border-l-0">
+    <aside className={cn("flex w-[372px] shrink-0 flex-col border-l bg-background max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:border-l-0", painting && "max-lg:hidden")}>
       <div className="scroll min-h-0 flex-1 p-5 max-lg:p-4">
         <header className="mb-5">
           <div className="flex items-start gap-1">
@@ -271,7 +281,7 @@ function Panel({ design, version: v, job, onAngle, onColour }: { design: Design;
 
         {v.notes && <Section title="Notes from the AI"><p className="whitespace-pre-line text-muted-foreground">{v.notes}</p></Section>}
         {v.params.length > 0 && !working && <Sizes v={v} base={base} design={design} />}
-        {v.stages[2].state !== "idle" && !working && <Paint v={v} base={base} onColour={onColour} />}
+        {v.stages[2].state !== "idle" && !working && <Paint v={v} base={base} onColour={onColour} onPaint={painting ? undefined : onPaint} />}
         {v.stages[2].state !== "idle" && !working && <Reslice v={v} base={base} />}
         {v.log.length > 0 && (
           <Section title="What was fixed on the way">
@@ -280,7 +290,8 @@ function Panel({ design, version: v, job, onAngle, onColour }: { design: Design;
         )}
       </div>
 
-      <div className="max-lg:hidden">{approve || printBar}</div>
+      {/* Approving now would print it without the paint that is not saved yet. */}
+      {!painting && <div className="max-lg:hidden">{approve || printBar}</div>}
       <PrintDialog design={design} version={v} open={print} onClose={() => setPrint(false)} />
       <Modal open={remove} onClose={() => setRemove(false)} title={`Delete ${design.title}?`}>
         <p className="mb-5 text-muted-foreground">This deletes {design.versions.length === 1 ? "the model" : `all ${design.versions.length} versions`} and the files on this computer. It can't be undone.</p>
@@ -451,18 +462,50 @@ function Sizes({ v, base, design }: { v: Version; base: string; design: Design }
   );
 }
 
-/** Changes the colour at once: another colour prints with the same lines. */
-function Paint({ v, base, onColour }: { v: Version; base: string; onColour: (c: string | null) => void }) {
-  const [now, setNow] = useState(v.options.colour);
-  useEffect(() => setNow(v.options.colour), [v.options.colour]);
+/** Changes a colour at once: another one prints with the same lines. Painted areas have their own. */
+function Paint({ v, base, onColour, onPaint }: { v: Version; base: string; onColour: (c: string | null) => void; onPaint?: () => void }) {
+  const machine = v.options.machine;
+  const heads = use((s) => s.choices[machine]?.heads ?? 1);
+  const slicer = use((s) => s.tools.find((t) => t.id === "slicer")?.path);
+  useEffect(() => void (slicer && loadChoices(machine).catch(() => {})), [machine, slicer]);
+  // -1 is the model's own colour, then the painted ones.
+  const [spot, setSpot] = useState(-1);
+  const at = spot < v.paint.length ? spot : -1;
+  const saved = at < 0 ? v.options.colour : v.paint[at];
+  const [now, setNow] = useState(saved);
+  useEffect(() => setNow(saved), [saved, at]);
   // The colour field fires on every step; save once it rests.
   useEffect(() => {
-    if (now === v.options.colour) return;
-    onColour(now);
-    const t = setTimeout(() => void attempt(() => api(`${base}/colour`, "POST", now)).then(() => onColour(null)), 350);
+    if (now === saved) return;
+    if (at < 0) onColour(now);
+    const t = setTimeout(() => void attempt(() => api(`${base}/colour`, "POST", { colour: now, spot: at < 0 ? null : at })).then(() => onColour(null)), 350);
     return () => clearTimeout(t);
   }, [now]);
-  return <Section title="Colour"><Colour value={now} machine={v.options.machine} onChange={setNow} /></Section>;
+  const loaded = useLoaded(machine, v.options.material);
+  const all = [v.options.colour, ...v.paint];
+  const missing = all.some((c) => !loaded.some((f) => alike(f.colour, c)));
+  return (
+    <Section title="Colour" extra={heads > 1 && v.stats && <Button small look="ghost" disabled={!onPaint} onClick={onPaint}><PaintbrushIcon />{v.paint.length ? "Change the paint" : "Paint areas"}</Button>}>
+      {v.paint.length > 0 && (
+        <div role="radiogroup" aria-label="Which colour to change" className="mb-3 flex flex-wrap gap-1.5">
+          {all.map((c, i) => (
+            <button key={i} type="button" role="radio" aria-checked={i - 1 === at} onClick={() => setSpot(i - 1)} className="flex h-8 items-center gap-2 rounded-full border pr-3 pl-1.5 text-[13px] font-medium transition-colors hover:bg-accent aria-checked:border-foreground aria-checked:bg-accent pointer-coarse:h-11">
+              <span className="size-5 rounded-full border border-black/15 dark:border-white/25" style={{ background: i - 1 === at ? now : c }} />{i ? (v.paint.length > 1 ? `Paint ${i}` : "Paint") : "Model"}
+            </button>
+          ))}
+        </div>
+      )}
+      <Colour value={now} machine={machine} material={v.options.material} onChange={setNow} />
+      {loaded.length > 0 && (loaded.length < all.length ? <Spools need={all.length} have={loaded.length} plastic={loaded[0].material} className="mt-2.5" /> : missing && <p className="mt-2.5 text-[13px] text-muted-foreground">{all.length > 1 ? "Not every colour here is" : "This colour is not"} in your printer. Load it before you print, or Plinth uses the closest one that is loaded.</p>)}
+      {v.paint.length > 0 && <p className="mt-2.5 text-[13px] text-muted-foreground">The paint stays with this version. If you change the shape, the new version starts without it.</p>}
+    </Section>
+  );
+}
+/** Close enough that nobody would call it another colour. */
+function alike(a: string, b: string) {
+  const n = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [p, q] = [n(a), n(b)];
+  return p.reduce((s, x, i) => s + Math.abs(x - q[i]), 0) < 90;
 }
 
 function Reslice({ v, base }: { v: Version; base: string }) {

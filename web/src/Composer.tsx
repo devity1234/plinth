@@ -195,7 +195,7 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
       </ComposerSurface.Host>
       {options && (
         <Modal open={tuning} onClose={() => setTuning(false)} title={editing ? "Print settings for this change" : "Print settings for this design"}>
-          <Slicing value={options} onChange={setOwn} />
+          <Slicing value={options} onChange={setOwn} fresh={!version || options.goal !== version.options.goal} />
           <div className="mt-5 flex justify-end gap-2">
             {own && <Button look="ghost" onClick={() => setOwn(null)}>Reset</Button>}
             <Button look="solid" onClick={() => setTuning(false)}>Done</Button>

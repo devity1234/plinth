@@ -60,6 +60,8 @@ export async function api<T = unknown>(path: string, method = "GET", body?: unkn
 export const onThisComputer = () => /^https?:\/\/(127\.0\.0\.1|localhost)\b/.test(home?.base ?? "");
 
 export const fileUrl = (d: string, n: number, name: string, extra = "") => `${home?.base}/api/files/${d}/${n}/${name}?token=${home?.token}${extra}`;
+/** The painted areas. Slicing follows every change to them, so its result tells old paint from new. */
+export const paintUrl = (d: Design, v: Version) => fileUrl(d.id, v.n, "paint.json", `&a=${v.attempt}-${v.slice?.minutes}-${v.slice?.grams}`);
 /** The lines of a sliced version, or of whatever a printer is printing right now. */
 export const pathUrl = (d: Design, v: Version) => `${home?.base}/api/designs/${d.id}/${v.n}/path?token=${home?.token}&a=${v.attempt}-${v.slice?.minutes}-${v.slice?.grams}-${v.slice?.layers}`;
 export const printerPathUrl = (printer: string, file: string) => `${home?.base}/api/printers/${printer}/path?token=${home?.token}&f=${encodeURIComponent(file)}`;

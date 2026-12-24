@@ -28,9 +28,15 @@ pub fn norm(a: V3) -> V3 {
 impl Mesh {
     /// Builds a mesh from loose triangles, joining corners that sit on the same spot.
     pub fn from_soup(tris: &[[V3; 3]]) -> Mesh {
+        Mesh::from_soup_kept(tris).0
+    }
+
+    /// The same, and which triangles are left: ones without any area are dropped.
+    pub fn from_soup_kept(tris: &[[V3; 3]]) -> (Mesh, Vec<u32>) {
+        let mut kept = Vec::with_capacity(tris.len());
         let mut index: HashMap<[i64; 3], u32> = HashMap::with_capacity(tris.len());
         let mut m = Mesh::default();
-        for tri in tris {
+        for (n, tri) in tris.iter().enumerate() {
             let ids = tri.map(|p| {
                 // A tenth of a micron: far below print resolution, above float noise.
                 let key = p.map(|c| (c as f64 * 10_000.0).round() as i64);
@@ -41,9 +47,10 @@ impl Mesh {
             });
             if ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2] {
                 m.t.push(ids);
+                kept.push(n as u32);
             }
         }
-        m
+        (m, kept)
     }
 
     pub fn load(path: &Path) -> Result<Mesh> {
@@ -150,18 +157,22 @@ pub fn looks_like_stl(b: &[u8]) -> bool {
 }
 
 fn load_stl(b: &[u8]) -> Result<Mesh> {
+    Ok(Mesh::from_soup(&stl_soup(b)?))
+}
+
+/// The triangles of an STL file exactly as they are in it.
+pub fn stl_soup(b: &[u8]) -> Result<Vec<[V3; 3]>> {
     if b.len() >= 84 {
         let n = u32::from_le_bytes(b[80..84].try_into()?) as usize;
         // The length decides, not the word "solid": many binary files start with it too.
         if n.checked_mul(50).and_then(|x| x.checked_add(84)).is_some_and(|need| b.len() >= need) && n > 0 {
             let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-            let soup: Vec<[V3; 3]> = (0..n)
+            return Ok((0..n)
                 .map(|i| {
                     let o = 84 + i * 50 + 12;
                     [0, 1, 2].map(|k| [0, 1, 2].map(|c| f(o + k * 12 + c * 4)))
                 })
-                .collect();
-            return Ok(Mesh::from_soup(&soup));
+                .collect());
         }
     }
     let text = std::str::from_utf8(b).context("this STL file is cut short or damaged")?;
@@ -174,7 +185,7 @@ fn load_stl(b: &[u8]) -> Result<Mesh> {
             }
         }
     }
-    Ok(Mesh::from_soup(&pts.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>()))
+    Ok(pts.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
 
 fn load_obj(text: &str) -> Result<Mesh> {

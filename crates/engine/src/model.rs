@@ -172,6 +172,9 @@ pub struct Version {
     #[serde(default)]
     pub issues: Vec<Issue>,
     pub options: SliceOptions,
+    /// Colours painted onto parts of the model. Where they go is in paint.json.
+    #[serde(default)]
+    pub paint: Vec<String>,
     /// Why the AI picked these print settings.
     #[serde(default)]
     pub why: String,

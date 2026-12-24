@@ -171,13 +171,11 @@ fn next(app: &App, p: &Printer, live: &Live) -> Option<Job> {
 
 async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
     edit_job(app, &job.id, |j| j.state = JobState::Sending);
-    let mut p = p.clone();
-    if let Some(v) = app.version(&job.design, job.version) {
-        p.tool = printers::toolhead(&p, live, &v.options);
-    }
-    let p = &p;
     let r = async {
-        let material = app.version(&job.design, job.version).and_then(|v| v.slice).context("The sliced file is gone. Slice it again.")?.options.material;
+        let v = app.version(&job.design, job.version).context("That design is gone")?;
+        let material = v.slice.context("The sliced file is gone. Slice it again.")?.options.material;
+        let tools = printers::toolheads(p, live, &v.options, &v.paint)?;
+        let p = &Printer { tool: tools[0], ..p.clone() };
         if let Some(why) = printers::wrong_filament(p, live, &material) {
             bail!("{why}");
         }
@@ -209,7 +207,7 @@ async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
                 (j.state, j.file, j.started_at, j.sent) = (JobState::Printing, name.clone(), Some(chrono::Utc::now()), 1.0);
             }
         });
-        printers::start(app, p, &name).await?;
+        printers::start(app, p, &name, &tools).await?;
         anyhow::Ok(true)
     }
     .await;

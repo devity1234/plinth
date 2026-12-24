@@ -56,6 +56,7 @@ pub fn router(app: Shared) -> Router {
         .route("/designs/{id}/{n}/resize", post(resize))
         .route("/designs/{id}/{n}/slice", post(reslice))
         .route("/designs/{id}/{n}/colour", post(recolour))
+        .route("/designs/{id}/{n}/paint", post(paint))
         .route("/designs/{id}/{n}/retry", post(retry))
         .route("/designs/{id}/{n}/cancel", post(cancel))
         .route("/files/{id}/{n}/{*name}", get(file))
@@ -488,24 +489,74 @@ async fn reslice(State(app): S, Path((id, n)): Path<(String, u32)>, Json(o): Jso
     done()
 }
 
+#[derive(Deserialize)]
+struct Recolour {
+    colour: String,
+    /// Which painted colour to change. None is the model's own.
+    #[serde(default)]
+    spot: Option<usize>,
+}
 /// Another colour of the same plastic changes nothing about the lines, so nothing is sliced again.
-async fn recolour(State(app): S, Path((id, n)): Path<(String, u32)>, Json(c): Json<String>) -> Answer {
-    if c.len() != 7 || !c.starts_with('#') || !c[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+async fn recolour(State(app): S, Path((id, n)): Path<(String, u32)>, Json(c): Json<Recolour>) -> Answer {
+    if !crate::paint::is_colour(&c.colour) {
         bail_with("That is not a colour")?;
     }
-    if app.version(&id, n).context("That version is gone")?.status == Status::Working {
+    let v = app.version(&id, n).context("That version is gone")?;
+    if v.status == Status::Working {
         bail_with("This version is still being worked on")?;
     }
-    // The picture first: the window asks for it as soon as it hears about the new colour.
-    let (dir, hex) = (app.folder(&id, n), c.clone());
-    if dir.join("model.stl").is_file() {
-        tokio::task::spawn_blocking(move || crate::render::write_thumb(&crate::mesh::Mesh::load(&dir.join("model.stl"))?, &dir.join("thumb.png"), crate::render::parse_hex(&hex))).await??;
+    let (dir, mut own) = (app.folder(&id, n), v.options.colour);
+    match c.spot {
+        None => own = c.colour.clone(),
+        Some(i) => {
+            let mut p = crate::paint::load(&dir).context("This version has no paint on it")?;
+            *p.colours.get_mut(i).context("There is no such paint")? = c.colour.clone();
+            crate::store::write_atomic(&dir.join("paint.json"), &serde_json::to_vec(&p)?)?;
+        }
     }
-    app.edit_version(&id, n, |v| {
-        for o in [Some(&mut v.options), v.slice.as_mut().map(|s| &mut s.options)].into_iter().flatten() {
-            (o.colour, o.auto_colour) = (c.clone(), false);
+    // The picture first: the window asks for it as soon as it hears about the new colour.
+    if dir.join("model.stl").is_file() {
+        tokio::task::spawn_blocking(move || crate::render::write_thumb(&dir, None, &own)).await??;
+    }
+    app.edit_version(&id, n, |v| match c.spot {
+        Some(i) => {
+            if let Some(x) = v.paint.get_mut(i) {
+                *x = c.colour.clone();
+            }
+        }
+        None => {
+            for o in [Some(&mut v.options), v.slice.as_mut().map(|s| &mut s.options)].into_iter().flatten() {
+                (o.colour, o.auto_colour) = (c.colour.clone(), false);
+            }
         }
     });
+    done()
+}
+
+/// Puts painted areas on a model, or takes them off when there are none, and slices it again.
+async fn paint(State(app): S, Path((id, n)): Path<(String, u32)>, Json(mut p): Json<crate::paint::Paint>) -> Answer {
+    let v = idle(&app, &id, n)?;
+    let dir = app.folder(&id, n);
+    if v.stats.is_none() || !dir.join("model.stl").is_file() {
+        bail_with("There is no finished model to paint")?;
+    }
+    if p.faces.is_empty() {
+        p.colours.clear();
+    }
+    let heads = slicer::load(&app)?.heads(&v.options.machine);
+    if p.colours.len() >= heads.max(1) && !p.colours.is_empty() {
+        bail_with(&format!("This printer has room for {heads} {} in one print", if heads == 1 { "colour" } else { "colours" }))?;
+    }
+    let (colours, own) = (p.colours.clone(), v.options.colour);
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        p.check(crate::mesh::stl_soup(&std::fs::read(dir.join("model.stl"))?)?.len())?;
+        p.model = crate::paint::fingerprint(&dir.join("model.stl"))?;
+        crate::store::write_atomic(&dir.join("paint.json"), &serde_json::to_vec(&p)?)?;
+        crate::render::write_thumb(&dir, None, &own)
+    })
+    .await??;
+    app.edit_version(&id, n, |v| v.paint = colours);
+    pipeline::spawn(&app, &id, n, pipeline::From::Slice);
     done()
 }
 
@@ -527,7 +578,7 @@ async fn file(State(app): S, Path((id, n, name)): Path<(String, u32, String)>, Q
     // Only names the app itself writes; nothing typed into the address reaches the file system.
     let view = |s: &str| s.strip_prefix("views/view").and_then(|s| s.strip_suffix(".png")).and_then(|s| s.parse::<u8>().ok()).is_some_and(|k| (1..=18).contains(&k));
     let reference = |s: &str| s.strip_prefix("reference").and_then(|s| s.strip_suffix(".png")).and_then(|s| s.parse::<u8>().ok()).is_some();
-    if !(["model.stl", "thumb.png", "print.gcode", "model.py"].contains(&name.as_str()) || view(&name) || reference(&name)) {
+    if !(["model.stl", "thumb.png", "print.gcode", "model.py", "paint.json"].contains(&name.as_str()) || view(&name) || reference(&name)) {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     let Ok(f) = tokio::fs::File::open(app.folder(&d.id, n).join(&name)).await else { return Ok(StatusCode::NOT_FOUND.into_response()) };

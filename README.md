@@ -9,6 +9,9 @@ From an idea to a finished 3D print, for Snapmaker printers. Describe what you w
   1. **Manifold / Solid** geometry verification
   2. **Printability** analysis (overhangs, wall thickness, bed adhesion)
   3. **18-Angle Visual Check & Auto-Repair** to catch and fix defects automatically
+- **Optimize for What You Want** — Pick Mix, Save plastic, Save time, Strong or No optimization. The AI designs the part for it and picks the plastic, layers, walls and inside to match, from what is loaded in your printer.
+- **Paint in Several Colours** — Fill areas or brush spots on the model in 3D, and each colour prints from its own toolhead.
+- **Real Device Sizes** — Ask for a stand or case for a current iPhone, Galaxy or Pixel, and it is built on the maker's own measurements.
 - **Mandatory Preview & Approval Gate** — Nothing prints without your explicit sign-off. Inspect the sliced preview, approve the job, and confirm the build plate is clear before starting.
 - **Live 3D Toolpath Progress & Countdown** — Watch your print progress in real time with a live 3D toolpath visualization and remaining-time countdown.
 - **One-Click MakerWorld & Printables Import** — Browse and import models directly from Plinth's built-in browser ("Find models"), or install the included Chrome/Edge extension (`extension/` folder via `chrome://extensions` → Developer mode → *Load unpacked*) to send models straight from your browser.

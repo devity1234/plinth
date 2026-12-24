@@ -30,6 +30,7 @@ pub fn blank_version(n: u32, prompt: String, kind: Kind, engine: Engine, pick: O
         stats: None,
         issues: vec![],
         options,
+        paint: vec![],
         why: String::new(),
         slice: None,
         approved: false,
@@ -233,8 +234,12 @@ impl Job {
         })
         .await??;
         let mesh = std::sync::Arc::new(mesh);
-        let (m, d, colour) = (mesh.clone(), dir.clone(), render::parse_hex(&first.options.colour));
-        tokio::task::spawn_blocking(move || render::write_thumb(&m, &d.join("thumb.png"), colour)).await??;
+        // Paint sticks to the triangles it was put on, so it only survives if the same model came out again.
+        if !first.paint.is_empty() && crate::paint::load(&dir).is_none() {
+            self.edit(|v| v.paint.clear());
+        }
+        let (m, d, colour) = (mesh.clone(), dir.clone(), first.options.colour.clone());
+        tokio::task::spawn_blocking(move || render::write_thumb(&d, Some(&m), &colour)).await??;
         let s = mesh.size();
         self.stage("model", StageState::Passed, format!("{:.0} × {:.0} × {:.0} mm", s[0], s[1], s[2]), vec![]);
 
@@ -528,7 +533,8 @@ impl Job {
         let mut v = self.get()?;
         let stats = v.stats.clone().context("This model has not been measured yet")?;
         slicer::fit_options(&*slicer::load(&self.app)?, &mut v.options);
-        let (slice, list) = slicer::slice(&self.app, &self.dir(), &v.options, &stats).await?;
+        let paint = (!v.paint.is_empty()).then(|| crate::paint::load(&self.dir())).flatten();
+        let (slice, list) = slicer::slice(&self.app, &self.dir(), &v.options, &stats, paint.as_ref()).await?;
         if checks::failed(&list) {
             self.stage("slice", StageState::Failed, "The printer file is not safe to print", list);
             self.end(Status::Review, None);

@@ -1,6 +1,6 @@
 //! Drives Snapmaker Orca without its window, using Snapmaker's own profiles.
 
-use crate::{checks::*, model::*, store::App, tools};
+use crate::{checks::*, model::*, paint::Paint, store::App, tools};
 use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -95,7 +95,12 @@ impl Profiles {
 
     /// Materials and qualities that work on this machine.
     pub fn choices(&self, machine: &str) -> Value {
-        json!({ "machine": machine, "materials": self.fitting("filament", machine), "qualities": self.fitting("process", machine) })
+        json!({ "machine": machine, "materials": self.fitting("filament", machine), "qualities": self.fitting("process", machine), "heads": self.heads(machine) })
+    }
+
+    /// Toolheads, which is how many colours fit in one print.
+    pub fn heads(&self, machine: &str) -> usize {
+        self.flat("machine", machine).ok().and_then(|p| p["nozzle_diameter"].as_array().map(Vec::len)).unwrap_or(1).max(1)
     }
 
     pub fn bed(&self, machine: &str) -> Result<Bed> {
@@ -222,9 +227,13 @@ pub fn fit_options(p: &Profiles, o: &mut SliceOptions) {
     o.quality = nearest(p.fitting("process", &o.machine), &o.quality, "Standard");
 }
 
-pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats) -> Result<(Slice, Vec<Check>)> {
+pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats, paint: Option<&Paint>) -> Result<(Slice, Vec<Check>)> {
     let exe = tools::slicer(app).context("Snapmaker Orca is not installed. Install it in Settings.")?;
     let p = load(app)?;
+    let colours: Vec<&String> = std::iter::once(&o.colour).chain(paint.iter().flat_map(|p| &p.colours)).collect();
+    if colours.len() > p.heads(&o.machine) {
+        bail!("{} can't print {} colours at once. Take some paint off, or pick another printer.", o.machine, colours.len());
+    }
     let supports = o.supports.unwrap_or(stats.needs_supports);
     let mut process = p.flat("process", &o.quality)?;
     process.insert("sparse_infill_density".into(), json!(format!("{}%", o.infill.min(100))));
@@ -243,7 +252,6 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats) -> Re
         process.insert("brim_width".into(), json!("5"));
     }
     let mut filament = p.flat("filament", &o.material)?;
-    filament.insert("filament_colour".into(), json!([o.colour]));
 
     let work = dir.join("slicing");
     if work.exists() {
@@ -252,9 +260,18 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats) -> Re
     std::fs::create_dir_all(&work)?;
     std::fs::write(work.join("machine.json"), serde_json::to_vec(&p.flat("machine", &o.machine)?)?)?;
     std::fs::write(work.join("process.json"), serde_json::to_vec(&process)?)?;
-    std::fs::write(work.join("filament.json"), serde_json::to_vec(&filament)?)?;
+    let mut spools = vec![];
+    for (i, c) in colours.iter().enumerate() {
+        filament.insert("filament_colour".into(), json!([c]));
+        spools.push(format!("filament{i}.json"));
+        std::fs::write(work.join(&spools[i]), serde_json::to_vec(&filament)?)?;
+    }
     // Orca writes the input path into the printer file, so it gets a plain name in its own folder.
-    std::fs::copy(dir.join("model.stl"), work.join("model.stl"))?;
+    let model = if paint.is_some() { "model.3mf" } else { "model.stl" };
+    match paint {
+        Some(p) => p.write_3mf(&crate::mesh::stl_soup(&std::fs::read(dir.join("model.stl"))?)?, &work.join(model))?,
+        None => std::fs::copy(dir.join("model.stl"), work.join(model)).map(|_| ())?,
+    }
 
     // The slicer likes to turn parts on the plate. What was approved on screen should be what prints,
     // so it may only do that when the part would not fit otherwise.
@@ -262,7 +279,7 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats) -> Re
     let turn = stats.size[0] > bed.size[0] || stats.size[1] > bed.size[1];
     let mut c = tools::command(&exe);
     c.current_dir(&work)
-        .args(["--slice", "0", "--arrange", "1", if turn { "--allow-rotations=1" } else { "--allow-rotations=0" }, "--load-settings", "machine.json;process.json", "--load-filaments", "filament.json", "--outputdir", "out", "--debug", "2", "model.stl"]);
+        .args(["--slice", "0", "--arrange", "1", if turn { "--allow-rotations=1" } else { "--allow-rotations=0" }, "--load-settings", "machine.json;process.json", "--load-filaments", &spools.join(";"), "--outputdir", "out", "--debug", "2", model]);
     std::fs::create_dir_all(work.join("out"))?;
     let out = tokio::time::timeout(std::time::Duration::from_secs(600), c.output()).await.context("The slicer took longer than 10 minutes")??;
     let made = work.join("out/plate_1.gcode");
@@ -272,11 +289,27 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats) -> Re
         bail!("The slicer could not prepare this model: {}", why.rsplit(']').next().unwrap_or(why).trim());
     }
     let code = std::fs::read_to_string(&made)?;
-    let (mut slice, checks) = read_gcode(&code, o, bed, supports)?;
+    let (mut slice, mut checks) = read_gcode(&code, o, bed, supports)?;
+    checks.extend(paint_check(&code, colours.len()));
     slice.cost = slice.grams / 1000.0 * app.settings().price_per_kg;
     std::fs::rename(&made, dir.join("print.gcode"))?;
     std::fs::remove_dir_all(&work)?;
     Ok((slice, checks))
+}
+
+/// Paint thinner than a printed line silently disappears, so the printer file is asked which colours it really uses.
+fn paint_check(code: &str, colours: usize) -> Option<Check> {
+    if colours < 2 {
+        return None;
+    }
+    let grams: Vec<f32> = code.lines().find_map(|l| l.strip_prefix("; filament used [g] =")).unwrap_or("").split(',').map(|x| x.trim().parse().unwrap_or(0.0)).collect();
+    let lost = (1..colours).filter(|i| grams.get(*i).is_none_or(|g| *g <= 0.0)).count();
+    let (level, detail) = match lost {
+        0 => (Level::Ok, format!("{colours} colours, one toolhead each")),
+        1 => (Level::Warn, "One painted colour covers too little to print".into()),
+        n => (Level::Warn, format!("{n} painted colours cover too little to print")),
+    };
+    Some(Check { name: "Paint".into(), level, detail })
 }
 
 /// Reads the finished printer file back and checks it, instead of trusting that the slicer got it right.
@@ -291,7 +324,8 @@ pub fn read_gcode(code: &str, o: &SliceOptions, bed: Bed, supports: bool) -> Res
         } else if line.starts_with("; total filament used [g]") {
             grams = after(line);
         } else if line.starts_with("; filament used [mm]") {
-            mm = after(line);
+            // One number per colour.
+            mm = line.split('=').nth(1).unwrap_or("").split(',').filter_map(|x| x.trim().parse::<f32>().ok()).sum();
         } else if line.starts_with(";LAYER_CHANGE") {
             layers += 1;
             printing = true;
@@ -349,6 +383,16 @@ mod tests {
         let (s, c) = read_gcode(&file("20", "220"), &Settings::default().defaults, BED, false).unwrap();
         assert_eq!((s.minutes, s.layers, s.grams), (13, 1, 8.85));
         assert!(!failed(&c), "{c:?}");
+    }
+
+    #[test]
+    fn adds_up_colours_and_notices_lost_paint() {
+        let two = file("20", "220").replace("[mm] = 2967.57", "[mm] = 2000.00, 500.00");
+        assert_eq!(read_gcode(&two, &Settings::default().defaults, BED, false).unwrap().0.metres, 2.5);
+        assert!(paint_check("; filament used [g] = 9.1", 1).is_none());
+        assert!(paint_check("; filament used [g] = 9.1, 2.0", 2).unwrap().level == Level::Ok);
+        assert!(paint_check("; filament used [g] = 9.1, 0.0", 2).unwrap().level == Level::Warn);
+        assert!(paint_check("; filament used [g] = 9.1", 3).unwrap().detail.starts_with("2 painted"));
     }
 
     #[test]
