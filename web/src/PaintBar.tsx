@@ -17,12 +17,13 @@ export function Spools({ need, have, plastic, className }: { need: number; have:
 /** The tools for painting on the model. Takes the place of the composer until the person is done. */
 export function PaintBar({ v, base, scene, onBrush, onClose }: { v: Version; base: string; scene: RefObject<Scene | null>; onBrush: (b: Brush) => void; onClose: () => void }) {
   const machine = v.options.machine;
-  const loaded = useLoaded(machine, v.options.material);
+  const loaded = useLoaded(machine, v.options.material, v.autoPrint);
+  const known = useLoaded(machine, undefined, v.autoPrint).length > 0;
   const heads = use((s) => s.choices[machine]?.heads ?? 4);
   const [tool, setTool] = useState<Tool>("fill");
   const [size, setSize] = useState(8);
-  // The first colour that is not the model's own, best one that is loaded.
-  const [colour, setColour] = useState(() => v.paint[0] ?? [...loaded.map((f) => f.colour.toUpperCase()), ...SWATCHES].find((c) => c !== v.options.colour.toUpperCase())!);
+  // The first colour in the printer that is not the model's own. There may be none.
+  const [colour, setColour] = useState<string | null>(() => v.paint[0] ?? (known ? loaded.map((f) => f.colour.toUpperCase()) : SWATCHES).find((c) => c !== v.options.colour.toUpperCase()) ?? null);
   const [undo, setUndo] = useState(false);
   const [saving, setSaving] = useState(false);
   const touched = useRef(false);
@@ -69,7 +70,7 @@ export function PaintBar({ v, base, scene, onBrush, onClose }: { v: Version; bas
         <IconButton label="Undo" disabled={!undo} onClick={() => scene.current?.undoPaint()}><Undo2Icon /></IconButton>
         <Button small look="ghost" onClick={() => scene.current?.clearPaint()}>Clear all</Button>
       </div>
-      {tool !== "erase" && <Colour value={colour} machine={machine} material={v.options.material} onChange={setColour} />}
+      {tool !== "erase" && <Colour value={colour ?? ""} machine={machine} material={v.options.material} printer={v.autoPrint} onChange={setColour} />}
       {tool !== "fill" && <Slider label={tool === "erase" ? "Eraser size" : "Brush size"} unit=" mm" value={size} min={1} max={40} step={0.5} onChange={setSize} />}
       {loaded.length === 1 && <Spools need={2} have={1} plastic={loaded[0].material} />}
       <div className="flex flex-wrap items-center justify-between gap-2">

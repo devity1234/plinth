@@ -1,3 +1,4 @@
+import { AskPlate } from "./Camera";
 import { BoxesIcon, CompassIcon, LayersIcon, PlusIcon, PrinterIcon, SlidersHorizontalIcon, type LucideIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -45,6 +46,7 @@ export function App() {
       </main>
       <Tabs view={view} />
       <Drop />
+      <AskPlate />
       <Toasts />
     </div>
   );

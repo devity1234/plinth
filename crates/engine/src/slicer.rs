@@ -1,6 +1,6 @@
 //! Drives Snapmaker Orca without its window, using Snapmaker's own profiles.
 
-use crate::{checks::*, model::*, paint::Paint, store::App, tools};
+use crate::{checks::*, mesh::Mesh, model::*, paint::Paint, store::App, tools};
 use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -9,6 +9,9 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// How much of the back of the plate the tower takes on which the nozzles are cleaned between colours.
+const TOWER: f32 = 63.0;
 
 type Profile = Map<String, Value>;
 pub struct Profiles {
@@ -103,7 +106,8 @@ impl Profiles {
         self.flat("machine", machine).ok().and_then(|p| p["nozzle_diameter"].as_array().map(Vec::len)).unwrap_or(1).max(1)
     }
 
-    pub fn bed(&self, machine: &str) -> Result<Bed> {
+    /// The low and the high corner of the plate.
+    fn plate(&self, machine: &str) -> Result<([f32; 2], [f32; 2])> {
         let p = self.flat("machine", machine)?;
         let pts: Vec<[f32; 2]> = p["printable_area"]
             .as_array()
@@ -111,7 +115,13 @@ impl Profiles {
             .iter()
             .filter_map(|s| s.as_str()?.split_once('x').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?])))
             .collect();
-        let span = |i: usize| pts.iter().map(|p| p[i]).fold(f32::MIN, f32::max) - pts.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
+        Ok(([0, 1].map(|i| pts.iter().map(|p| p[i]).fold(f32::MAX, f32::min)), [0, 1].map(|i| pts.iter().map(|p| p[i]).fold(f32::MIN, f32::max))))
+    }
+
+    pub fn bed(&self, machine: &str) -> Result<Bed> {
+        let p = self.flat("machine", machine)?;
+        let (lo, hi) = self.plate(machine)?;
+        let span = |i: usize| hi[i] - lo[i];
         let number = |v: &Value| v.as_str().or_else(|| v[0].as_str()).and_then(|s| s.parse::<f32>().ok());
         // A little room for the brim and the purge line.
         Ok(Bed {
@@ -247,9 +257,20 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats, paint
     if supports {
         process.insert("support_type".into(), json!("tree(auto)"));
     }
-    if stats.needs_brim {
+    let bed = p.bed(&o.machine)?;
+    // From here on there is no room left around it for a brim and the line around that.
+    let tight = (0..2).any(|i| stats.size[i] > bed.size[i] - 12.0);
+    if tight {
+        process.insert("skirt_loops".into(), json!("0"));
+        process.insert("brim_type".into(), json!("no_brim"));
+    } else if stats.needs_brim {
         process.insert("brim_type".into(), json!("outer_only"));
         process.insert("brim_width".into(), json!("5"));
+    }
+    let (plate_lo, plate_hi) = p.plate(&o.machine)?;
+    if paint.is_some() {
+        process.insert("wipe_tower_x".into(), json!([(plate_lo[0] + 14.5).to_string()]));
+        process.insert("wipe_tower_y".into(), json!([(plate_hi[1] - 51.0).to_string()]));
     }
     let mut filament = p.flat("filament", &o.material)?;
 
@@ -268,18 +289,29 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats, paint
     }
     // Orca writes the input path into the printer file, so it gets a plain name in its own folder.
     let model = if paint.is_some() { "model.3mf" } else { "model.stl" };
+    // The slicer gives up on a full plate when it arranges it itself, so the model gets its place here.
+    let mut soup = crate::mesh::stl_soup(&std::fs::read(dir.join("model.stl"))?)?;
+    let ends = [0, 1].map(|i| soup.iter().flatten().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[i]), h.max(p[i]))));
+    let mut middle = [0, 1].map(|i| (plate_lo[i] + plate_hi[i]) / 2.0);
+    if paint.is_some() {
+        middle[1] = middle[1].min(plate_hi[1] - TOWER - (ends[1].1 - ends[1].0) / 2.0);
+    }
+    for p in soup.iter_mut().flatten() {
+        for i in 0..2 {
+            p[i] += middle[i] - (ends[i].0 + ends[i].1) / 2.0;
+        }
+    }
     match paint {
-        Some(p) => p.write_3mf(&crate::mesh::stl_soup(&std::fs::read(dir.join("model.stl"))?)?, &work.join(model))?,
-        None => std::fs::copy(dir.join("model.stl"), work.join(model)).map(|_| ())?,
+        Some(p) => p.write_3mf(&soup, &work.join(model))?,
+        None => Mesh { v: soup.iter().flatten().copied().collect(), t: (0..soup.len() as u32).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect() }.save_stl(&work.join(model))?,
     }
 
     // The slicer likes to turn parts on the plate. What was approved on screen should be what prints,
     // so it may only do that when the part would not fit otherwise.
-    let bed = p.bed(&o.machine)?;
     let turn = stats.size[0] > bed.size[0] || stats.size[1] > bed.size[1];
     let mut c = tools::command(&exe);
     c.current_dir(&work)
-        .args(["--slice", "0", "--arrange", "1", if turn { "--allow-rotations=1" } else { "--allow-rotations=0" }, "--load-settings", "machine.json;process.json", "--load-filaments", &spools.join(";"), "--outputdir", "out", "--debug", "2", model]);
+        .args(["--slice", "0", "--arrange", if turn { "1" } else { "0" }, if turn { "--allow-rotations=1" } else { "--allow-rotations=0" }, "--load-settings", "machine.json;process.json", "--load-filaments", &spools.join(";"), "--outputdir", "out", "--debug", "2", model]);
     std::fs::create_dir_all(work.join("out"))?;
     let out = tokio::time::timeout(std::time::Duration::from_secs(600), c.output()).await.context("The slicer took longer than 10 minutes")??;
     let made = work.join("out/plate_1.gcode");

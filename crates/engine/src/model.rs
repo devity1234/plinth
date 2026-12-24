@@ -130,6 +130,9 @@ pub struct SliceOptions {
     pub supports: Option<bool>,
     #[serde(default = "default_colour")]
     pub colour: String,
+    /// The AI may colour areas of its own accord. Otherwise only when it is asked for colours.
+    #[serde(default)]
+    pub several: bool,
 }
 fn default_infill() -> u8 {
     15
@@ -148,6 +151,25 @@ pub struct Slice {
     pub cost: f32,
     pub layers: u32,
     pub supports: bool,
+}
+
+/// One plate of a print that takes several, with its own files in plates/1, plates/2 and so on.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Plate {
+    pub parts: u32,
+    pub minutes: u32,
+    pub grams: f32,
+    pub layers: u32,
+}
+
+/// How a model that is larger than the printer goes together again.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+pub struct Parts {
+    pub parts: u32,
+    pub pins: u32,
+    /// Places where two parts meet without room for a pin.
+    pub plain: u32,
+    pub plates: Vec<Plate>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -178,7 +200,11 @@ pub struct Version {
     /// Why the AI picked these print settings.
     #[serde(default)]
     pub why: String,
+    /// For several plates this is all of them together.
     pub slice: Option<Slice>,
+    /// Set when the model does not fit the printer in one go.
+    #[serde(default)]
+    pub parts: Option<Parts>,
     /// The user looked at the model and said yes. Without this it never gets into a print queue.
     #[serde(default)]
     pub approved: bool,
@@ -266,6 +292,9 @@ pub struct Printer {
     /// The user confirmed the plate is empty. Nothing starts without this.
     #[serde(default)]
     pub plate_clear: bool,
+    /// What it held when it was last on, so its colours are known while it is off.
+    #[serde(default)]
+    pub spools: Vec<Filament>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
@@ -310,6 +339,9 @@ pub struct Job {
     pub id: String,
     pub design: String,
     pub version: u32,
+    /// Which plate of a print that takes several, from 1. None is a print in one go.
+    #[serde(default)]
+    pub plate: Option<u32>,
     pub title: String,
     pub printer: String,
     pub state: JobState,
@@ -364,6 +396,7 @@ impl Default for Settings {
                 infill: 15,
                 supports: None,
                 colour: default_colour(),
+                several: false,
             },
             slicer_path: None,
             blender_path: None,

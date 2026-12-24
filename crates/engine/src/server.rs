@@ -265,10 +265,12 @@ pub fn starting_options(app: &App, printer: Option<&str>, given: Option<SliceOpt
     if !o.by_hand && old.is_none_or(|x| x.goal != o.goal) {
         slicer::aim(&profiles, &mut o);
     }
+    let spools = printers::spools(app, printer.as_ref().map(|p| p.id.as_str()), &o.machine);
     // What is in the printer is the best guess until the AI has seen what it is for.
     if let Some(f) = printer.filter(|_| o.auto_material).and_then(|p| app.live.lock().get(&p.id)?.filaments.get(p.tool as usize).cloned()).filter(|f| f.loaded) {
         slicer::use_plastic(&profiles, &mut o, &f.material);
     }
+    printers::use_loaded(&profiles, &mut o, &spools);
     o
 }
 
@@ -496,6 +498,15 @@ struct Recolour {
     #[serde(default)]
     spot: Option<usize>,
 }
+/// Refuses colours that are not in the printer. Where nobody knows what is in it, every colour is fine.
+fn only_loaded(app: &App, v: &Version, want: &[&String]) -> Result<()> {
+    let have = printers::colours(&printers::spools(app, v.auto_print.as_deref(), &v.options.machine), &v.options.material);
+    if !have.is_empty() && want.iter().any(|c| !have.contains(&c.to_uppercase())) {
+        bail!("That colour is not in your printer. Load it first, or pick one that is.");
+    }
+    Ok(())
+}
+
 /// Another colour of the same plastic changes nothing about the lines, so nothing is sliced again.
 async fn recolour(State(app): S, Path((id, n)): Path<(String, u32)>, Json(c): Json<Recolour>) -> Answer {
     if !crate::paint::is_colour(&c.colour) {
@@ -505,6 +516,7 @@ async fn recolour(State(app): S, Path((id, n)): Path<(String, u32)>, Json(c): Js
     if v.status == Status::Working {
         bail_with("This version is still being worked on")?;
     }
+    only_loaded(&app, &v, &[&c.colour])?;
     let (dir, mut own) = (app.folder(&id, n), v.options.colour);
     match c.spot {
         None => own = c.colour.clone(),
@@ -547,6 +559,8 @@ async fn paint(State(app): S, Path((id, n)): Path<(String, u32)>, Json(mut p): J
     if p.colours.len() >= heads.max(1) && !p.colours.is_empty() {
         bail_with(&format!("This printer has room for {heads} {} in one print", if heads == 1 { "colour" } else { "colours" }))?;
     }
+    // Paint from before a spool was swapped may stay; it prints in the closest colour.
+    only_loaded(&app, &v, &p.colours.iter().filter(|c| !v.paint.contains(c)).collect::<Vec<_>>())?;
     let (colours, own) = (p.colours.clone(), v.options.colour);
     tokio::task::spawn_blocking(move || -> Result<()> {
         p.check(crate::mesh::stl_soup(&std::fs::read(dir.join("model.stl"))?)?.len())?;
@@ -578,23 +592,31 @@ async fn file(State(app): S, Path((id, n, name)): Path<(String, u32, String)>, Q
     // Only names the app itself writes; nothing typed into the address reaches the file system.
     let view = |s: &str| s.strip_prefix("views/view").and_then(|s| s.strip_suffix(".png")).and_then(|s| s.parse::<u8>().ok()).is_some_and(|k| (1..=18).contains(&k));
     let reference = |s: &str| s.strip_prefix("reference").and_then(|s| s.strip_suffix(".png")).and_then(|s| s.parse::<u8>().ok()).is_some();
-    if !(["model.stl", "thumb.png", "print.gcode", "model.py", "paint.json"].contains(&name.as_str()) || view(&name) || reference(&name)) {
+    // A print that takes several plates has its files once per plate.
+    let plate = name.strip_prefix("plates/").and_then(|s| s.split_once('/')).and_then(|(i, f)| Some((i.parse::<u32>().ok()?, f)));
+    let of_plate = plate.is_some_and(|(_, f)| ["model.stl", "print.gcode", "paint.json"].contains(&f));
+    let path = match plate.filter(|_| of_plate) {
+        Some((i, f)) => queue::plate_dir(app.folder(&d.id, n), Some(i)).join(f),
+        None => app.folder(&d.id, n).join(&name),
+    };
+    if !(of_plate || ["model.stl", "thumb.png", "print.gcode", "model.py", "paint.json"].contains(&name.as_str()) || view(&name) || reference(&name)) {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let Ok(f) = tokio::fs::File::open(app.folder(&d.id, n).join(&name)).await else { return Ok(StatusCode::NOT_FOUND.into_response()) };
+    let Ok(f) = tokio::fs::File::open(path).await else { return Ok(StatusCode::NOT_FOUND.into_response()) };
     let kind = mime_guess::from_path(&name).first_or_octet_stream().to_string();
     let mut r = Response::builder().header(header::CONTENT_TYPE, kind).header(header::CONTENT_LENGTH, f.metadata().await?.len()).header(header::CACHE_CONTROL, "no-cache");
     if q.contains_key("download") {
         let title: String = d.title.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
         let ext = name.rsplit('.').next().unwrap_or("");
-        r = r.header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{title}_v{n}.{ext}\""));
+        let part = plate.map(|(i, _)| format!("_plate{i}")).unwrap_or_default();
+        r = r.header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{title}_v{n}{part}.{ext}\""));
     }
     Ok(r.body(Body::from_stream(tokio_util::io::ReaderStream::new(f)))?)
 }
 
 /// The print, line by line, for the 3D view.
-async fn design_path(State(app): S, Path((id, n)): Path<(String, u32)>) -> std::result::Result<Response, Fail> {
-    let dir = app.folder(&app.design(&id).context("That design is gone")?.id, n);
+async fn design_path(State(app): S, Path((id, n)): Path<(String, u32)>, Query(q): Query<HashMap<String, String>>) -> std::result::Result<Response, Fail> {
+    let dir = queue::plate_dir(app.folder(&app.design(&id).context("That design is gone")?.id, n), q.get("plate").and_then(|p| p.parse().ok()));
     drawn(dir.join("print.gcode"), dir.join("path.bin")).await
 }
 
@@ -641,7 +663,7 @@ struct Enqueue {
     copies: Option<u32>,
 }
 async fn enqueue(State(app): S, Json(e): Json<Enqueue>) -> Answer {
-    queue::add(&app, &e.design, e.version, &e.printer, e.copies.unwrap_or(1))?;
+    queue::add(&app, &e.design, e.version, &e.printer, e.copies.unwrap_or(1), None)?;
     done()
 }
 async fn move_job(State(app): S, Path(id): Path<String>, Json(b): Json<Value>) -> Answer {
@@ -658,7 +680,7 @@ async fn drop_job(State(app): S, Path(id): Path<String>) -> Answer {
 }
 async fn again(State(app): S, Path(id): Path<String>) -> Answer {
     let j = app.saved.lock().queue.iter().find(|j| j.id == id).cloned().context("That job is gone")?;
-    queue::add(&app, &j.design, j.version, &j.printer, 1)?;
+    queue::add(&app, &j.design, j.version, &j.printer, 1, j.plate)?;
     done()
 }
 
@@ -691,7 +713,7 @@ async fn add_printer(State(app): S, Json(a): Json<AddPrinter>) -> Answer {
     let machine = a.machine.unwrap_or_else(|| if matches!(link, Link::Sm2 { .. }) { "Snapmaker A350 (0.4 nozzle)".into() } else { "Snapmaker U1 (0.4 nozzle)".into() });
     let id = uuid::Uuid::new_v4().simple().to_string();
     let name = if a.name.trim().is_empty() { found } else { a.name.trim().to_string() };
-    app.change(|s| s.printers.push(Printer { id: id.clone(), name, link, machine, tool: 0, plate_clear: false }));
+    app.change(|s| s.printers.push(Printer { id: id.clone(), name, link, machine, tool: 0, plate_clear: false, spools: vec![] }));
     Ok(Json(json!({ "id": id })))
 }
 
@@ -740,8 +762,8 @@ async fn printer_action(State(app): S, Path((id, action)): Path<(String, String)
 }
 async fn camera(State(app): S, Path(id): Path<String>) -> std::result::Result<Response, Fail> {
     let p = app.printer(&id).context("That printer is gone")?;
-    let b = printers::camera(&app, &p.link).await?;
-    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], b).into_response())
+    let (kind, b) = printers::camera(&app, &p.link).await?;
+    Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-store".into())], b).into_response())
 }
 async fn discover() -> Json<Value> {
     Json(json!(printers::discover().await))

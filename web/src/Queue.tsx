@@ -1,7 +1,8 @@
-import { CheckIcon, GripVerticalIcon, PauseIcon, PlayIcon, RotateCwIcon, Trash2Icon, XIcon } from "lucide-react";
+import { CameraIcon, CheckIcon, GripVerticalIcon, PauseIcon, PlayIcon, RotateCwIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { api, attempt, fileUrl, go, pathUrl, printerPathUrl, use } from "./lib/store";
+import { Camera, plateIsEmpty, sees } from "./Camera";
+import { api, attempt, go, modelUrl, pathUrl, printerPathUrl, use } from "./lib/store";
 import type { Job, Live, Printer } from "./lib/types";
 import { ago, clock, cn, duration, num, plateOf } from "./lib/utils";
 import { Thumb } from "./Studio";
@@ -140,15 +141,18 @@ function Now({ j, p, live }: { j: Job; p: Printer; live?: Live }) {
   const sent = use((s) => s.sending[j.id] ?? 0);
   const { design, version, tint, open } = useJob(j);
   const [stop, setStop] = useState(false);
+  const [eye, setEye] = useState(false);
   const paused = live?.state === "paused";
   const sending = j.state === "sending";
   return (
     <div style={tint}>
-      {design && version && <LiveView className="h-[min(46dvh,420px)] border-b max-sm:h-72" url={fileUrl(design.id, version.n, "model.stl", `&a=${version.attempt}`)} print={version.slice ? pathUrl(design, version) : null} colour={version.options.colour} tools={version.paint.length ? [version.options.colour, ...version.paint] : null} plate={plateOf(p.machine)} live={sending ? undefined : live} />}
+      {design && version && <LiveView className="h-[min(46dvh,420px)] border-b max-sm:h-72" url={modelUrl(design, version, j.plate)} print={version.slice ? pathUrl(design, version, j.plate) : null} colour={version.options.colour} tools={version.paint.length ? [version.options.colour, ...version.paint] : null} plate={plateOf(p.machine)} live={sending ? undefined : live} />}
       <Running title={<button type="button" onClick={open} className="hover:underline">{j.title}</button>} note={sending ? "Sending the file to the printer" : paused ? "Paused" : doneAt(j.minutes, live)} minutes={j.minutes} part={sending ? sent : (live?.progress ?? 0)} live={sending ? undefined : live}>
         {!sending && <Button small onClick={() => act(p, paused ? "resume" : "pause")}>{paused ? <PlayIcon /> : <PauseIcon />}{paused ? "Carry on" : "Pause"}</Button>}
+        {sees(p) && <Button small aria-pressed={eye} onClick={() => setEye(!eye)}><CameraIcon />{eye ? "Hide camera" : "Camera"}</Button>}
         <Button small look="danger" onClick={() => setStop(true)}><XIcon />Stop</Button>
       </Running>
+      {eye && <div className="px-5 pb-5 max-sm:px-4 max-sm:pb-4"><Camera p={p} /></div>}
       <Modal open={stop} onClose={() => setStop(false)} title={`Stop printing ${j.title}?`}>
         <p className="mb-5 text-muted-foreground">A stopped print can't be continued. The half-finished part stays on the plate.</p>
         <div className="flex justify-end gap-2">
@@ -171,16 +175,19 @@ function Other({ p, live }: { p: Printer; live: Live }) {
 }
 
 export function PlateCheck({ p, live, next }: { p: Printer; live?: Live; next?: Job }) {
-  const set = (clear: boolean) => attempt(() => api(`/printers/${p.id}/clear`, "POST", { clear }));
   if (!live || live.state === "offline" || live.state === "error")
     return <p className="p-5 text-muted-foreground">{live ? `${live.message || "The printer does not answer"}. Plinth keeps trying.` : "Connecting to the printer"}</p>;
+  const asks = !!next && !p.plateClear;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 p-5 max-sm:p-4">
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 p-5 max-sm:p-4">
+      {asks && sees(p) && <Camera p={p} className="w-64 max-sm:w-full" />}
+      <div className="flex min-w-0 flex-1 basis-56 flex-wrap items-center justify-between gap-x-6 gap-y-3">
       <div className="min-w-0">
         <p className="font-medium">{p.plateClear ? (next ? "Starting the next print" : "Ready for the next print") : next ? `Is the plate empty? Then ${next.title} can start.` : "Nothing is printing"}</p>
-        <p className="text-[13px] text-muted-foreground">{p.plateClear ? "The next thing you send starts right away." : "Plinth never starts a print until you confirm this."}</p>
+        <p className="text-[13px] text-muted-foreground">{p.plateClear ? "The next thing you send starts right away." : asks && !sees(p) ? "Have a look at the printer. Plinth can only show its camera on your own network." : "Plinth never starts a print until you confirm this."}</p>
       </div>
-      {p.plateClear ? <Button small look="ghost" onClick={() => set(false)}>Wait instead</Button> : <Button look={next ? "solid" : "soft"} onClick={() => set(true)}><CheckIcon />The plate is empty</Button>}
+      {p.plateClear ? <Button small look="ghost" onClick={() => plateIsEmpty(p, false)}>Wait instead</Button> : <Button look={next ? "solid" : "soft"} onClick={() => plateIsEmpty(p)}><CheckIcon />The plate is empty</Button>}
+      </div>
     </div>
   );
 }

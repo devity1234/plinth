@@ -2,8 +2,8 @@ import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, CopyPlusIcon, DownloadIc
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Composer } from "./Composer";
 import { ConnectButton, ConnectStatus } from "./Connect";
-import { api, attempt, busy, fileUrl, focusComposer, go, install, loadChoices, newest, paintUrl, pathUrl, startRemix, use } from "./lib/store";
-import type { Check, Design, Job, Options, Stage, StageState, Version } from "./lib/types";
+import { api, attempt, busy, fileUrl, focusComposer, go, install, loadChoices, modelUrl, newest, paintUrl, pathUrl, startRemix, use } from "./lib/store";
+import type { Check, Design, Job, Options, Parts, Stage, StageState, Version } from "./lib/types";
 import { ago, cn, duration, num, plain, plateOf } from "./lib/utils";
 import { effortName, ProviderIcon } from "./ModelPicker";
 import { PaintBar, Spools } from "./PaintBar";
@@ -41,6 +41,8 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   const [preview, setPreview] = useState<Extract<Moment, { live: false }> | null>(null);
   // On a phone the question takes the place of the composer until the person wants a change.
   const [changing, setChanging] = useState(false);
+  // Of a model in parts: the plate to look at, or null for the whole thing.
+  const [chosen, setChosen] = useState<number | null | undefined>();
   const [painting, setPainting] = useState(false);
   const [brush, setBrush] = useState<Brush | null>(null);
   const scene = useRef<Scene | null>(null);
@@ -53,25 +55,32 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
     if (foot.current) o.observe(foot.current);
     return () => o.disconnect();
   }, [!design]);
-  useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); stopPainting(); }, [id, n]);
+  useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); setChosen(undefined); stopPainting(); }, [id, n]);
   // Someone else, on a phone perhaps, may start work on this version meanwhile.
   useEffect(() => { if (version?.status === "working") stopPainting(); }, [version?.status]);
 
-  const job = version && [...queue].reverse().find((j) => j.design === id && j.version === version.n);
+  // A print on several plates has several jobs: the one that runs counts, then the next one.
+  const jobs = version ? queue.filter((j) => j.design === id && j.version === version.n) : [];
+  const job = jobs.find(busy) ?? jobs.find((j) => j.state === "waiting") ?? jobs.at(-1);
   const printing = job?.state === "printing" ? job : undefined;
-  // While it prints, the picture shows how far the real thing is.
-  const built = printing ? Math.max(0.01, live[printing.printer]?.progress ?? 0) : 1;
   const now = printing && live[printing.printer];
-  const lines = version?.slice && (printing || preview) ? pathUrl(design!, version) : null;
-  const moment: Moment | null = now ? { live: true, progress: now.progress, layer: now.layer } : version?.slice ? preview : null;
+  const plates = version?.status !== "working" && version?.slice ? version.parts?.plates : undefined;
+  // Until someone picks a plate it is the one on the printer. The whole thing has no lines to watch, only a plate has.
+  const pick = plates && (chosen === undefined ? (printing?.plate ?? null) : chosen);
+  const plate = plates && preview && !pick ? 1 : pick;
+  const onIt = !!now && (printing!.plate ?? null) === (plate ?? null);
+  const lines = version?.slice && (onIt || preview) ? pathUrl(design!, version, plate) : null;
+  const moment: Moment | null = onIt ? { live: true, progress: now.progress, layer: now.layer } : version?.slice ? preview : null;
+  // While it prints, the picture shows how far the real thing is.
+  const built = onIt ? Math.max(0.01, now!.progress) : 1;
   const hasModel = !!version && version.stages[0].state === "passed";
   // Only the attempt number can change the file behind an address, so it is part of it.
   // An edit shows what it started from, faintly, until its own model is there.
   const before = !hasModel && version?.status === "working" ? design!.versions.find((v) => v.n === version.parent && v.stages[0].state === "passed") : undefined;
   const source = hasModel ? version : before;
-  const url = source ? fileUrl(design!.id, source.n, "model.stl", `&a=${source.attempt}`) : null;
+  const url = source ? modelUrl(design!, source, plate) : null;
   const options = version?.options ?? defaults;
-  const paint = useMemo(() => (hasModel && version.paint.length ? { url: paintUrl(design!, version), colours: version.paint } : null), [hasModel, design?.id, version]);
+  const paint = useMemo(() => (hasModel && version.paint.length ? { url: paintUrl(design!, version, plate), colours: version.paint } : null), [hasModel, design?.id, version, plate]);
   const shown = colour ?? options?.colour ?? "#2F6FDE";
 
   return (
@@ -85,13 +94,14 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
         {design && (
           <div ref={foot} className="pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-3 pb-4 max-lg:px-3 max-lg:pb-3">
             {painting && version ? <PaintBar v={version} base={`/designs/${design.id}/${version.n}`} scene={scene} onBrush={setBrush} onClose={stopPainting} /> : <>
+            {plates && <Plates plates={plates} value={plate ?? null} onChange={(p) => { setPreview(null); setChosen(p); }} />}
             <div className="flex justify-center lg:mb-3">
               {printing && now ? (
                 <p className="flex items-baseline gap-3 rounded-full border bg-card px-4 py-1.5 shadow-sm">
                   <span className="text-lg font-semibold"><Countdown big minutes={printing.minutes} live={now} /></span>
                   <span className="text-[13px] text-muted-foreground">{now.state === "paused" ? "paused" : "left"}{now.layer && now.layers ? `, layer ${num(now.layer)} of ${num(now.layers)}` : ""}</span>
                 </p>
-              ) : version?.slice && version.status !== "working" && <Player minutes={version.slice.minutes} moment={preview} onMoment={setPreview} tick={tick} />}
+              ) : version?.slice && version.status !== "working" && <Player key={plate} minutes={plates && plate ? plates[plate - 1].minutes : version.slice.minutes} moment={preview} onMoment={setPreview} tick={tick} />}
             </div>
             <div className="pointer-events-auto max-lg:hidden"><Composer design={design} version={version} /></div>
             </>}
@@ -100,12 +110,25 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
       </section>
       {design && version && (
         <>
-          <Panel key={`${design.id}/${version.n}`} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} painting={painting} onPaint={() => { setPreview(null); setPainting(true); }} />
+          <Panel key={`${design.id}/${version.n}`} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} painting={painting} onPaint={() => { setPreview(null); setChosen(null); setPainting(true); }} />
           <div className={cn("shrink-0 border-t bg-background lg:hidden", painting && "hidden")}>
             {version.status === "approve" && version.slice && !changing ? <Approve key={version.slice.options.machine} v={version} base={`/designs/${design.id}/${version.n}`} onChange={() => { setChanging(true); focusComposer(); }} /> : <div className="p-2.5"><Composer design={design} version={version} /></div>}
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/** The whole model, or one plate of its parts the way they will print. */
+function Plates({ plates, value, onChange }: { plates: Parts["plates"]; value: number | null; onChange: (plate: number | null) => void }) {
+  return (
+    <div className="mb-2 flex justify-center">
+      <div role="radiogroup" aria-label="What to show" className="pointer-events-auto flex max-w-full gap-0.5 overflow-x-auto rounded-full border bg-card p-1 shadow-sm [scrollbar-width:none]">
+        {[null, ...plates.map((_, i) => i + 1)].map((p) => (
+          <button key={p ?? 0} type="button" role="radio" aria-checked={p === value} onClick={() => onChange(p)} className="h-7 shrink-0 rounded-full px-3 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground aria-checked:bg-accent aria-checked:text-foreground pointer-coarse:h-9">{p ? `Plate ${p}` : "Whole"}</button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -216,10 +239,12 @@ function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }
     focusComposer();
   };
   const okStage: Stage = { id: "approve", state: v.approved ? "passed" : v.status === "approve" ? "running" : "idle", detail: v.approved ? "Approved" : v.status === "approve" ? "Waiting for you" : "", checks: [] };
+  const plates = v.parts && v.parts.plates.length > 1 ? v.parts.plates.length : 0;
+  const where = job?.plate && plates ? `Plate ${job.plate} of ${plates}: ` : "";
   const printStage: Stage = {
     id: "printing",
     state: !job ? "idle" : busy(job) ? "running" : job.state === "done" ? "passed" : job.state === "failed" ? "failed" : "idle",
-    detail: !job ? "" : job.state === "printing" ? `${Math.round((live?.progress ?? 0) * 100)}%${live?.layer && live.layers ? `, layer ${num(live.layer)} of ${num(live.layers)}` : ""}` : job.state === "sending" ? `Sending the file, ${Math.round((sent ?? 0) * 100)}%` : job.state === "waiting" ? "Waiting in the queue" : job.state === "done" ? "Printed" : job.state === "failed" ? (job.error ?? "Failed") : "",
+    detail: !job ? "" : where + (job.state === "printing" ? `${Math.round((live?.progress ?? 0) * 100)}%${live?.layer && live.layers ? `, layer ${num(live.layer)} of ${num(live.layers)}` : ""}` : job.state === "sending" ? `Sending the file, ${Math.round((sent ?? 0) * 100)}%` : job.state === "waiting" ? "Waiting in the queue" : job.state === "done" ? "Printed" : job.state === "failed" ? (job.error ?? "Failed") : "stopped"),
     checks: [],
   };
 
@@ -244,7 +269,8 @@ function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }
               <MenuItem onClick={() => startRemix(design.id, v.n)}><CopyPlusIcon />Remix as new design</MenuItem>
               {!working && <MenuItem onClick={() => attempt(() => api(`${base}/retry`, "POST"), "Starting over")}><RotateCcwIcon />{v.engine === "import" ? "Check again" : "Make it again"}</MenuItem>}
               {v.stages[0].state === "passed" && <Save design={design} v={v} file="model.stl">Save model (STL)</Save>}
-              {v.slice && <Save design={design} v={v} file="print.gcode">Save printer file (G-code)</Save>}
+              {v.slice && !v.parts && <Save design={design} v={v} file="print.gcode">Save printer file (G-code)</Save>}
+              {v.slice && v.parts?.plates.map((_, i) => <Save key={i} design={design} v={v} file={`plates/${i + 1}/print.gcode`}>Save plate {i + 1} (G-code)</Save>)}
               {v.stages[0].state === "passed" && v.engine !== "import" && <Save design={design} v={v} file="model.py">Save script (Python)</Save>}
               <MenuItem danger onClick={() => setRemove(true)}><Trash2Icon />Delete design</MenuItem>
             </Menu>
@@ -279,6 +305,7 @@ function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }
           </Notice>
         )}
 
+        {v.parts && !working && <InParts p={v.parts} />}
         {v.notes && <Section title="Notes from the AI"><p className="whitespace-pre-line text-muted-foreground">{v.notes}</p></Section>}
         {v.params.length > 0 && !working && <Sizes v={v} base={base} design={design} />}
         {v.stages[2].state !== "idle" && !working && <Paint v={v} base={base} onColour={onColour} onPaint={painting ? undefined : onPaint} />}
@@ -304,16 +331,36 @@ function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }
   );
 }
 
+/** Bigger than the printer: what comes out of it and how it goes together. */
+function InParts({ p }: { p: Parts }) {
+  if (p.parts < 2) return <Section title="Turned to fit"><p className="text-muted-foreground">It is longer than the plate, so it lies at an angle to fit in one piece.</p></Section>;
+  return (
+    <Section title="Made in parts">
+      <p className="text-muted-foreground">
+        It is bigger than your printer, so it prints as {p.parts} parts on {p.plates.length} {p.plates.length === 1 ? "plate" : "plates"}.{" "}
+        {p.pins ? `${p.pins} ${p.pins === 1 ? "pin prints" : "pins print"} with them. Push the pins into the holes to line the parts up, with a drop of glue to keep them together.` : "Glue them together where they meet."}
+        {p.pins > 0 && p.plain > 0 && ` ${p.plain} ${p.plain === 1 ? "joint is" : "joints are"} too thin for a pin and only ${p.plain === 1 ? "needs" : "need"} glue.`}
+      </p>
+      <ul className="mt-2.5 grid gap-1 text-[13px]">
+        {p.plates.length > 1 && p.plates.map((x, i) => <li key={i} className="flex justify-between gap-3"><span>Plate {i + 1}, {x.parts ? `${x.parts} ${x.parts === 1 ? "piece" : "pieces"}` : "only pins"}</span><span className="text-muted-foreground">{duration(x.minutes)}, {num(x.grams, 1)} g</span></li>)}
+      </ul>
+    </Section>
+  );
+}
+
 /** The one question Plinth always asks. */
 function Approve({ v, base, onChange }: { v: Version; base: string; onChange: () => void }) {
   const printers = use((s) => s.printers);
+  const live = use((s) => s.live);
   const [on, setOn] = useState(v.autoPrint);
   const [sent, setSent] = useState(false);
   const p = printers.find((x) => x.id === on) ?? printers.find((x) => x.machine === v.slice!.options.machine) ?? printers[0];
   const approve = async (printOn: string | null) => {
     setSent(true);
     const other = printOn && p.machine !== v.slice!.options.machine;
-    if (!(await attempt(() => api(`${base}/approve`, "POST", { printOn }), printOn ? (other ? `Approved. Slicing it for ${p.name}, then it joins the queue.` : `Approved. It is in the queue for ${p.name}.`) : "Approved"))) setSent(false);
+    if (!(await attempt(() => api(`${base}/approve`, "POST", { printOn }), printOn ? (other ? `Approved. Slicing it for ${p.name}, then it joins the queue.` : `Approved. It is in the queue for ${p.name}.`) : "Approved"))) return setSent(false);
+    const free = printOn && ["idle", "done", "cancelled"].includes(live[p.id]?.state ?? "");
+    if (free && !other && !p.plateClear) use.setState({ asking: p.id });
   };
   return (
     <footer className="shrink-0 border-t p-5 max-lg:border-t-0 max-lg:p-4">
@@ -481,7 +528,7 @@ function Paint({ v, base, onColour, onPaint }: { v: Version; base: string; onCol
     const t = setTimeout(() => void attempt(() => api(`${base}/colour`, "POST", { colour: now, spot: at < 0 ? null : at })).then(() => onColour(null)), 350);
     return () => clearTimeout(t);
   }, [now]);
-  const loaded = useLoaded(machine, v.options.material);
+  const loaded = useLoaded(machine, v.options.material, v.autoPrint);
   const all = [v.options.colour, ...v.paint];
   const missing = all.some((c) => !loaded.some((f) => alike(f.colour, c)));
   return (
@@ -495,9 +542,9 @@ function Paint({ v, base, onColour, onPaint }: { v: Version; base: string; onCol
           ))}
         </div>
       )}
-      <Colour value={now} machine={machine} material={v.options.material} onChange={setNow} />
-      {loaded.length > 0 && (loaded.length < all.length ? <Spools need={all.length} have={loaded.length} plastic={loaded[0].material} className="mt-2.5" /> : missing && <p className="mt-2.5 text-[13px] text-muted-foreground">{all.length > 1 ? "Not every colour here is" : "This colour is not"} in your printer. Load it before you print, or Plinth uses the closest one that is loaded.</p>)}
-      {v.paint.length > 0 && <p className="mt-2.5 text-[13px] text-muted-foreground">The paint stays with this version. If you change the shape, the new version starts without it.</p>}
+      <Colour value={now} machine={machine} material={v.options.material} printer={v.autoPrint} onChange={setNow} />
+      {loaded.length > 0 && (loaded.length < all.length ? <Spools need={all.length} have={loaded.length} plastic={loaded[0].material} className="mt-2.5" /> : missing && <p className="mt-2.5 text-[13px] text-muted-foreground">{all.length > 1 ? "Not every colour here is" : "This colour is not"} in your printer any more. Pick one that is, or Plinth prints with the closest one.</p>)}
+      {v.paint.length > 0 && <p className="mt-2.5 text-[13px] text-muted-foreground">Paint you add by hand stays with this version. If you change the shape, the new version starts without it.</p>}
     </Section>
   );
 }

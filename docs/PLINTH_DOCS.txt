@@ -683,3 +683,73 @@
 [PUBLIC API]    N/A
 [NOTES]         Starting it by hand only builds and tests; nothing is published. A tag that starts with "v" also publishes, but only when every app built and the tests passed.
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Models larger than the printer
+[FILE]          crates/engine/src/split.rs, crates/engine/src/pipeline.rs (slice_parts), crates/engine/src/queue.rs, web/src/Studio.tsx (Plates, InParts)
+[TYPE]          Server System and UI Component
+[PURPOSE]       Cuts a model that does not fit the plate into parts that do, makes holes and loose pins to line them up, and spreads them over as few plates as it can.
+[DEPENDENCIES]  spade (triangulation), Snapmaker Orca
+[BRIDGES]       GET /files/{design}/{version}/plates/{N}/{model.stl, print.gcode, paint.json} | server->client | the files of one plate
+                GET /designs/{design}/{version}/path?plate=N | server->client | the lines of one plate
+[DATA KEYS]     Version.parts : { parts, pins, plain, plates: [{ parts, minutes, grams, layers }] } : null : null for a print in one go
+                Job.plate : number : null : which plate this job prints, from 1
+[PUBLIC API]    room(bed, colours) -> size : the largest a part may be. Several colours leave space to clean the nozzles
+                count(size, room) -> number : how many parts it takes, at least
+                split(triangles, paint, room) -> Cut : the plates with their parts and paint
+[NOTES]         The size of the printer comes from the slicer profile, never from a fixed number.
+                A long thin model is first tried at an angle. If it fits like that, nothing is cut.
+                A pin only goes where solid material surrounds it. "plain" counts the joints without one; those need glue.
+                More than 48 parts is refused, because then the size is most likely a mistake.
+                Every plate is its own job and waits for its own "the plate is empty".
+                Plinth places the model on the plate itself (slicer.rs), because the slicer refuses a full plate when it arranges it.
+                With several colours the back 63 mm of the plate is for the tower that cleans the nozzles. A painted model that needs that space is turned or cut.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Only colours that are in the printer
+[FILE]          crates/engine/src/printers.rs (spools, colours, closest, use_loaded), crates/engine/src/server.rs (only_loaded), web/src/Slicing.tsx (useLoaded, Colour)
+[TYPE]          Server System and UI Component
+[PURPOSE]       Offers and accepts only the spools in the printer that a design is for.
+[DEPENDENCIES]  N/A
+[BRIDGES]       POST /designs/{design}/{version}/colour and /paint | client->server | refused with a reason when a colour is not loaded
+[DATA KEYS]     Printer.spools : list of { material, brand, colour, loaded } : empty : what the printer held when it last answered, for when it is off
+[PUBLIC API]    spools(app, printer, machine) -> list : what is loaded now, or was last time
+                use_loaded(profiles, options, spools) : moves the plastic and the colour of a design to the closest that is loaded
+                toolhead(printer, live, options) -> number : the toolhead with that plastic and colour. The one picked on the Printers page decides between equals
+[NOTES]         While nobody knows what is loaded, every colour can be picked.
+                Paint from before a spool was swapped stays. It prints in the closest colour of the same plastic.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Designs in several colours by the AI
+[FILE]          crates/engine/runtime/designer.md, crates/engine/runtime/run_model.py (colours), crates/engine/src/paint.rs (from_shapes), crates/engine/src/pipeline.rs (script_colours)
+[TYPE]          Server System
+[PURPOSE]       Lets the AI say which areas of a model print in another colour.
+[DEPENDENCIES]  build123d or Blender
+[BRIDGES]       N/A
+[DATA KEYS]     options.several : boolean : false : "Colours: Several". When off, the AI only uses more colours if the prompt asks for them
+                info.json paint : list of colours : empty : the colours a script asked for. The shape of each is in paint1.stl, paint2.stl and so on
+[PUBLIC API]    from_shapes(model, shapes, depth) -> paint : everything on the surface that lies inside a shape gets its colour
+[NOTES]         A script writes paint = {"#FFFFFF": shape}. The shapes only mark places and are not added to the model.
+                Colours are matched to the loaded spools. Two that end up the same become one, and with no toolhead left an area keeps the colour of the model.
+                All colours of a print are the same plastic.
+                The check from every angle sees the colours.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Camera at the plate question
+[FILE]          web/src/Camera.tsx, crates/engine/src/printers.rs (camera), crates/engine/src/simulator.rs (camera)
+[TYPE]          UI Component
+[PURPOSE]       Shows what the camera of the printer sees right where Plinth asks if the plate is empty, so nobody has to walk over.
+[DEPENDENCIES]  Moonraker on the Snapmaker U1
+[BRIDGES]       GET /printers/{printer}/camera | server->client | one picture, asked for again a second after the last one
+[DATA KEYS]     use().asking : printer id : null : the printer whose plate has to be checked right after an approval
+[PUBLIC API]    Camera({ p, className }) : the live picture. Click it for a larger one
+                AskPlate() : the question after "Approve and print" when the printer is free
+                sees(printer) -> boolean : whether this printer can show its camera
+[NOTES]         Only printers on your own network have it. Snapmaker cloud and 2.0 printers show a short note instead.
+                When the camera stops answering the last picture disappears, so nobody confirms an old one.
+                The virtual printer draws a plate, with a part on it after a print.
+                The person always confirms. Plinth does not judge the picture itself.
+──────────────────────────────────────────

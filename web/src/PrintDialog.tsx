@@ -55,7 +55,7 @@ export function PrintDialog({ design, version, open, onClose }: { design: Design
             </span>
           </div>
           <p className="text-muted-foreground">
-            {duration(s.minutes * copies)} and {num(s.grams * copies, 1)} g in total. Each copy is its own print, and Plinth waits until you confirm the plate is empty before each one.
+            {duration(s.minutes * copies)} and {num(s.grams * copies, 1)} g in total. {(version.parts?.plates.length ?? 0) > 1 ? `It takes ${version.parts!.plates.length} plates${copies > 1 ? " per copy" : ""}, and` : "Each copy is its own print, and"} Plinth waits until you confirm the plate is empty before each one.
             {ahead > 0 && ` ${ahead} ${ahead === 1 ? "print is" : "prints are"} ahead of it.`}
           </p>
           {fits ? (

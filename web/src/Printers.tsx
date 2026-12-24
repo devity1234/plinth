@@ -1,6 +1,7 @@
 import { CameraIcon, EllipsisIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, attempt, cameraUrl, use } from "./lib/store";
+import { api, attempt, use } from "./lib/store";
+import { Camera, sees } from "./Camera";
 import type { Link, Live, Printer } from "./lib/types";
 import { cn, duration, inkOn } from "./lib/utils";
 import { describe, Empty, PlateCheck } from "./Queue";
@@ -44,14 +45,14 @@ function Card({ p }: { p: Printer }) {
           <p className="text-[13px] text-muted-foreground">{where(p.link)}</p>
         </div>
         <div className="flex">
-          {p.link.via === "lan" && <IconButton label={eye ? "Hide camera" : "Show camera"} aria-pressed={eye} onClick={() => setEye(!eye)}><CameraIcon /></IconButton>}
+          {sees(p) && <IconButton label={eye ? "Hide camera" : "Show camera"} aria-pressed={eye} onClick={() => setEye(!eye)}><CameraIcon /></IconButton>}
           <Menu trigger={<IconButton label="More"><EllipsisIcon /></IconButton>}>
             <MenuItem onClick={() => { setName(p.name); setEdit(true); }}><PencilIcon />Change</MenuItem>
             <MenuItem danger onClick={() => setRemove(true)}><Trash2Icon />Remove</MenuItem>
           </Menu>
         </div>
       </header>
-      {eye && <Camera p={p} />}
+      {eye && <div className="px-5 pb-4"><Camera p={p} /></div>}
       {running && (
         <div className="px-5 pb-4">
           <div className="mb-2 flex justify-between gap-4"><span className="truncate">{live.file.replace(/\.gcode$/i, "")}</span><span>{Math.floor(live.progress * 100)}%, {duration(live.elapsed / 60)} so far</span></div>
@@ -82,7 +83,7 @@ function Heads({ p, live }: { p: Printer; live: Live }) {
   const several = live.nozzles.length > 1;
   return (
     <div className="border-t p-5">
-      {several && <p className="mb-2.5 text-[13px] text-muted-foreground">Print with</p>}
+      {several && <p className="mb-2.5 text-[13px] text-muted-foreground">Plinth prints with the plastic and colour a design needs. When several fit, it takes the one you pick here.</p>}
       <div className="grid grid-cols-4 gap-2 max-sm:grid-cols-2">
         {live.nozzles.map(([t, goal], i) => {
           const f = live.filaments[i];
@@ -99,18 +100,6 @@ function Heads({ p, live }: { p: Printer; live: Live }) {
         })}
       </div>
       {live.bed && <p className="mt-3 text-[13px] text-muted-foreground">Plate {Math.round(live.bed[0])}°{live.bed[1] > 0 && `, heating to ${Math.round(live.bed[1])}°`}</p>}
-    </div>
-  );
-}
-
-function Camera({ p }: { p: Printer }) {
-  const [tick, setTick] = useState(0);
-  const [bad, setBad] = useState(false);
-  const again = (ms: number) => setTimeout(() => setTick((t) => t + 1), ms);
-  return (
-    <div className="mx-5 mb-4 overflow-hidden rounded-xl bg-black">
-      {bad && <p className="p-6 text-center text-[13px] text-white/75">The camera does not answer. Trying again.</p>}
-      <img src={cameraUrl(p.id, tick)} alt={`Camera of ${p.name}`} className={cn("block w-full", bad && "hidden")} onLoad={() => { setBad(false); again(1000); }} onError={() => { setBad(true); again(5000); }} />
     </div>
   );
 }

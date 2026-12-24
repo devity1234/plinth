@@ -71,6 +71,149 @@ fn parts(code: &str, tri: [V3; 3], leaf: &mut impl FnMut([V3; 3], usize)) -> Res
     Ok(())
 }
 
+/// The code for a triangle whose colour is known point by point: 0 for the model's own, 1 for the first painted one.
+/// None when nothing on it is painted.
+pub fn code_for(tri: [V3; 3], colour: &dyn Fn(V3) -> usize) -> Option<String> {
+    let mut out = String::new();
+    (sample(tri, colour, 0, &mut out) != Some(0)).then_some(out)
+}
+/// Writes one triangle and says its colour if it has only one.
+fn sample(t: [V3; 3], colour: &dyn Fn(V3) -> usize, deep: u32, out: &mut String) -> Option<usize> {
+    let mix = |w: V3| [0, 1, 2].map(|i| t[0][i] * w[0] + t[1][i] * w[1] + t[2][i] * w[2]);
+    let first = colour(mix([1.0 / 3.0; 3]));
+    let write = |c: usize, out: &mut String| {
+        use std::fmt::Write as _;
+        let s = if c == 0 { 0 } else { c + 1 };
+        let _ = if s < 3 { write!(out, "{:X}", s << 2) } else { write!(out, "{:X}C", s - 3) };
+        Some(c)
+    };
+    let (ab, ac, bc) = (sub(t[1], t[0]), sub(t[2], t[0]), sub(t[2], t[1]));
+    let longest = dot(ab, ab).max(dot(ac, ac)).max(dot(bc, bc)).sqrt();
+    let n = cross(ab, ac);
+    let area = dot(n, n).sqrt() / 2.0;
+    // As fine as a printed line. Long thin triangles stop by area, or they would split for ever.
+    if longest < 0.4 || area < 0.03 || deep + 2 > DEEPEST {
+        return write(first, out);
+    }
+    const NEAR: [V3; 6] = [[0.94, 0.03, 0.03], [0.03, 0.94, 0.03], [0.03, 0.03, 0.94], [0.48, 0.48, 0.04], [0.04, 0.48, 0.48], [0.48, 0.04, 0.48]];
+    let same = NEAR.iter().all(|w| colour(mix(*w)) == first);
+    // Something small could still sit between the points of a large triangle.
+    if same && (longest < 4.0 || area < 4.0) {
+        return write(first, out);
+    }
+    let mid = |a: V3, b: V3| [0, 1, 2].map(|i| (a[i] + b[i]) / 2.0);
+    let [a, b, c] = t;
+    let (ab, bc, ca) = (mid(a, b), mid(b, c), mid(c, a));
+    let start = out.len();
+    let got = [[a, ab, ca], [ab, b, bc], [bc, c, ca], [ab, bc, ca]].map(|t| sample(t, colour, deep + 1, out));
+    if got[0].is_some() && got.iter().all(|g| *g == got[0]) {
+        out.truncate(start);
+        return write(got[0]?, out);
+    }
+    out.push('3');
+    None
+}
+
+/// A closed shape that says where a colour goes, quick to ask about many points.
+struct Region {
+    lo: V3,
+    hi: V3,
+    tris: Vec<[V3; 3]>,
+    cells: Vec<Vec<u32>>,
+}
+const CELLS: usize = 96;
+impl Region {
+    fn new(m: &Mesh) -> Region {
+        let (lo, hi) = m.bounds();
+        let mut r = Region { lo, hi, tris: m.t.iter().map(|t| m.tri(t)).collect(), cells: vec![vec![]; CELLS * CELLS] };
+        for i in 0..r.tris.len() {
+            let t = r.tris[i];
+            let span = |c: usize| (r.cell(c, t.iter().map(|p| p[c]).fold(f32::MAX, f32::min)), r.cell(c, t.iter().map(|p| p[c]).fold(f32::MIN, f32::max)));
+            let ((x0, x1), (y0, y1)) = (span(0), span(1));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    r.cells[y * CELLS + x].push(i as u32);
+                }
+            }
+        }
+        r
+    }
+    fn cell(&self, c: usize, x: f32) -> usize {
+        (((x - self.lo[c]) / (self.hi[c] - self.lo[c]).max(1e-6) * CELLS as f32) as usize).min(CELLS - 1)
+    }
+    /// Counts the surface above the point: facing up closes the shape over it, facing down opens it.
+    fn has(&self, p: V3) -> bool {
+        if (0..3).any(|i| p[i] < self.lo[i] || p[i] > self.hi[i]) {
+            return false;
+        }
+        let mut n = 0;
+        for i in &self.cells[self.cell(1, p[1]) * CELLS + self.cell(0, p[0])] {
+            let t = self.tris[*i as usize].map(|q| q.map(|x| x as f64));
+            let (x, y) = (p[0] as f64, p[1] as f64);
+            let mut turn = 0;
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                let side = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+                turn += i32::from(a[1] <= y && b[1] > y && side > 0.0) - i32::from(a[1] > y && b[1] <= y && side < 0.0);
+            }
+            if turn != 0 {
+                let (u, w) = ([0, 1, 2].map(|c| t[1][c] - t[0][c]), [0, 1, 2].map(|c| t[2][c] - t[0][c]));
+                let nz = u[0] * w[1] - u[1] * w[0];
+                let (nx, ny) = (u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2]);
+                if t[0][2] - (nx * (x - t[0][0]) + ny * (y - t[0][1])) / nz > p[2] as f64 {
+                    n += turn;
+                }
+            }
+        }
+        n != 0
+    }
+}
+
+/// Paints everything that lies inside a shape in its colour. Later shapes go over earlier ones.
+/// `deep` is how far under the surface to look, so a shape that ends exactly at the surface still counts.
+pub fn from_shapes(m: &Mesh, shapes: &[(usize, Mesh)], deep: f32) -> BTreeMap<u32, String> {
+    let shapes: Vec<_> = shapes.iter().map(|(c, m)| (*c, Region::new(m))).collect();
+    let one = |t: &[u32; 3]| {
+        let (tri, n) = (m.tri(t), m.normal(t));
+        let near = |r: &Region| (0..3).all(|c| tri.iter().any(|p| p[c] >= r.lo[c] - deep) && tri.iter().any(|p| p[c] <= r.hi[c] + deep));
+        let mine: Vec<_> = shapes.iter().filter(|(_, r)| near(r)).collect();
+        if mine.is_empty() {
+            return None;
+        }
+        code_for(tri, &|p| {
+            let p = [0, 1, 2].map(|i| p[i] - n[i] * deep);
+            mine.iter().rev().find(|(_, r)| r.has(p)).map_or(0, |x| x.0)
+        })
+    };
+    // Detailed figures have hundreds of thousands of triangles.
+    let size = m.t.len().div_ceil(std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = m.t.chunks(size).enumerate().map(|(k, part)| s.spawn(move || part.iter().enumerate().filter_map(|(i, t)| Some(((k * size + i) as u32, one(t)?))).collect::<Vec<_>>())).collect();
+        jobs.into_iter().flat_map(|j| j.join().expect("paint thread")).collect()
+    })
+}
+
+/// The paint of a triangle for a piece cut out of it.
+pub fn moved(code: &str, from: [V3; 3], to: [V3; 3]) -> Option<String> {
+    if !code.ends_with('3') {
+        return Some(code.to_string());
+    }
+    let mut leaves = vec![];
+    parts(code, from, &mut |t, c| leaves.push((t, c))).ok()?;
+    let n = cross(sub(from[1], from[0]), sub(from[2], from[0]));
+    // Looked at along the direction the triangle faces most, so it is never seen edge-on.
+    let a = (0..3).max_by(|a, b| n[*a].abs().total_cmp(&n[*b].abs()))?;
+    let (u, w) = ((a + 1) % 3, (a + 2) % 3);
+    code_for(to, &|p| {
+        // How far outside each piece the point is; rounding can put it just next to all of them.
+        let off = |t: &[V3; 3]| {
+            let turn = if n[a] > 0.0 { 1.0 } else { -1.0 };
+            (0..3).map(|i| (t[i], t[(i + 1) % 3])).map(|(q, r)| -turn * ((r[u] - q[u]) * (p[w] - q[w]) - (r[w] - q[w]) * (p[u] - q[u]))).fold(f32::MIN, f32::max)
+        };
+        leaves.iter().min_by(|x, y| off(&x.0).max(0.0).total_cmp(&off(&y.0).max(0.0))).map_or(0, |l| l.1)
+    })
+}
+
 impl Paint {
     /// Makes sure that everything in it can be used on this model.
     pub fn check(&self, triangles: usize) -> Result<()> {
@@ -159,6 +302,46 @@ mod tests {
         let p = read("80003");
         assert_eq!(p.len(), 4);
         assert_eq!(p.iter().filter(|(_, c)| *c == 1).collect::<Vec<_>>(), [&([0., 0., 0.], 1)]);
+    }
+
+    #[test]
+    fn writes_codes_that_read_back_the_same() {
+        assert_eq!(code_for(T, &|_| 0), None);
+        assert_eq!(code_for(T, &|_| 1).as_deref(), Some("8"));
+        assert_eq!(code_for(T, &|_| 3).as_deref(), Some("1C"));
+        let code = code_for(T, &|p| if p[0] < 1.0 { 2 } else { 0 }).unwrap();
+        let mut area = [0.0; 3];
+        parts(&code, T, &mut |t, c| { let n = cross(sub(t[1], t[0]), sub(t[2], t[0])); area[c] += dot(n, n).sqrt() / 2.0 }).unwrap();
+        // Left of the line: 8 minus the 4.5 to its right.
+        assert!((area[2] - 3.5).abs() < 0.3 && area[1] == 0.0, "{area:?}");
+        // Half of it cut off: what is painted on the rest stays.
+        let half = moved(&code, T, [[0., 0., 0.], [4., 0., 0.], [0., 2., 0.]]).unwrap();
+        let mut left = 0.0;
+        parts(&half, [[0., 0., 0.], [4., 0., 0.], [0., 2., 0.]], &mut |t, c| if c == 2 { let n = cross(sub(t[1], t[0]), sub(t[2], t[0])); left += dot(n, n).sqrt() / 2.0 }).unwrap();
+        assert!((left - 1.75).abs() < 0.3, "{left}");
+    }
+
+    #[test]
+    fn colours_what_lies_inside_a_shape() {
+        use crate::mesh::shapes::cuboid;
+        let area = |codes: &BTreeMap<u32, String>, m: &Mesh, colour: usize| {
+            let mut sum = 0.0;
+            for (i, code) in codes {
+                parts(code, m.tri(&m.t[*i as usize]), &mut |t, c| if c == colour { let n = cross(sub(t[1], t[0]), sub(t[2], t[0])); sum += dot(n, n).sqrt() / 2.0 }).unwrap();
+            }
+            sum
+        };
+        let m = Mesh::from_soup(&cuboid([0.; 3], [40., 40., 10.]));
+        // A 10 mm square inlay in the middle of the top that ends exactly at the surface, and one that is not on it at all.
+        let inlay = Mesh::from_soup(&cuboid([15., 15., 9.], [25., 25., 10.]));
+        let away = Mesh::from_soup(&cuboid([90., 90., 0.], [95., 95., 9.]));
+        let codes = from_shapes(&m, &[(1, inlay), (2, away)], 0.05);
+        assert!((area(&codes, &m, 1) - 100.0).abs() < 8.0, "{}", area(&codes, &m, 1));
+        assert_eq!(area(&codes, &m, 2), 0.0);
+        // The lower half all around, sides and bottom.
+        let half = Mesh::from_soup(&cuboid([-1., -1., -1.], [41., 41., 5.]));
+        let codes = from_shapes(&m, &[(1, half)], 0.05);
+        assert!((area(&codes, &m, 1) - 2400.0).abs() < 60.0, "{}", area(&codes, &m, 1));
     }
 
     #[test]

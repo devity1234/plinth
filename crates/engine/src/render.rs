@@ -145,11 +145,22 @@ fn render_painted(m: &Mesh, of: &[u8], turn: f32, tilt: f32, px: u32, colours: &
 }
 
 /// Writes one picture per view plus numbered 3 x 3 sheets for the reviewer. Returns the sheet names.
-pub fn write_views(m: &Mesh, dir: &Path) -> Result<Vec<String>> {
+/// Painted areas show in their colour; the rest is grey, on which shapes are easiest to judge.
+pub fn write_views(m: &Mesh, dir: &Path, paint: Option<&crate::paint::Paint>) -> Result<Vec<String>> {
     std::fs::create_dir_all(dir)?;
+    let mut colours = vec![[196, 202, 208]];
+    let painted = match paint {
+        Some(p) => {
+            colours.extend(p.colours.iter().map(|c| parse_hex(c)));
+            Some(p.cut(&m.t.iter().map(|t| m.tri(t)).collect::<Vec<_>>())?)
+        }
+        None => None,
+    };
+    let (m, of) = painted.as_ref().map_or((m, &[][..]), |(m, of)| (m, &of[..]));
+    let colours = &colours;
     const PX: u32 = 420;
     let shots: Vec<RgbaImage> = std::thread::scope(|s| {
-        let jobs: Vec<_> = VIEWS.iter().map(|v| s.spawn(move || render(m, v.turn, v.tilt, PX, [196, 202, 208], Some([250, 250, 250])))).collect();
+        let jobs: Vec<_> = VIEWS.iter().map(|v| s.spawn(move || render_painted(m, of, v.turn, v.tilt, PX, colours, Some([250, 250, 250])))).collect();
         jobs.into_iter().map(|j| j.join().expect("render thread")).collect()
     });
     let mut sheets = vec![];
@@ -238,7 +249,7 @@ mod tests {
     #[test]
     fn writes_all_views() {
         let dir = tempfile::tempdir().unwrap();
-        let sheets = write_views(&Mesh::from_soup(&cuboid([0.; 3], [20.; 3])), dir.path()).unwrap();
+        let sheets = write_views(&Mesh::from_soup(&cuboid([0.; 3], [20.; 3])), dir.path(), None).unwrap();
         assert_eq!(sheets.len(), 2);
         assert!(dir.path().join("view18.png").exists());
     }

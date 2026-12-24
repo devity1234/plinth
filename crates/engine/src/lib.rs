@@ -17,6 +17,7 @@ pub mod render;
 pub mod server;
 pub mod simulator;
 pub mod slicer;
+pub mod split;
 pub mod store;
 pub mod tools;
 

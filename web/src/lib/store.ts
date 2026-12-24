@@ -60,10 +60,14 @@ export async function api<T = unknown>(path: string, method = "GET", body?: unkn
 export const onThisComputer = () => /^https?:\/\/(127\.0\.0\.1|localhost)\b/.test(home?.base ?? "");
 
 export const fileUrl = (d: string, n: number, name: string, extra = "") => `${home?.base}/api/files/${d}/${n}/${name}?token=${home?.token}${extra}`;
+/** Changes whenever a version is sliced again, so the browser never shows a file from before. */
+const cut = (v: Version) => `&a=${v.attempt}-${v.slice?.minutes}-${v.slice?.grams}-${v.slice?.layers}`;
+/** The model, or one plate of a model in parts. */
+export const modelUrl = (d: Design, v: Version, plate?: number | null) => (plate ? fileUrl(d.id, v.n, `plates/${plate}/model.stl`, cut(v)) : fileUrl(d.id, v.n, "model.stl", `&a=${v.attempt}`));
 /** The painted areas. Slicing follows every change to them, so its result tells old paint from new. */
-export const paintUrl = (d: Design, v: Version) => fileUrl(d.id, v.n, "paint.json", `&a=${v.attempt}-${v.slice?.minutes}-${v.slice?.grams}`);
+export const paintUrl = (d: Design, v: Version, plate?: number | null) => fileUrl(d.id, v.n, plate ? `plates/${plate}/paint.json` : "paint.json", cut(v));
 /** The lines of a sliced version, or of whatever a printer is printing right now. */
-export const pathUrl = (d: Design, v: Version) => `${home?.base}/api/designs/${d.id}/${v.n}/path?token=${home?.token}&a=${v.attempt}-${v.slice?.minutes}-${v.slice?.grams}-${v.slice?.layers}`;
+export const pathUrl = (d: Design, v: Version, plate?: number | null) => `${home?.base}/api/designs/${d.id}/${v.n}/path?token=${home?.token}${cut(v)}${plate ? `&plate=${plate}` : ""}`;
 export const printerPathUrl = (printer: string, file: string) => `${home?.base}/api/printers/${printer}/path?token=${home?.token}&f=${encodeURIComponent(file)}`;
 export const cameraUrl = (printer: string, tick: number) => `${home?.base}/api/printers/${printer}/camera?token=${home?.token}&t=${tick}`;
 
@@ -101,6 +105,8 @@ type State = {
   /** The model page a pasted link led to. */
   page: Page | null;
   fetching: boolean;
+  /** The printer whose plate has to be checked right now. */
+  asking: string | null;
 };
 
 const saved = <T,>(k: string): T | null => {
@@ -136,6 +142,7 @@ export const use = create<State>(() => ({
   remix: false,
   page: null,
   fetching: false,
+  asking: null,
 }));
 /** Several parts of the state at once; a screen that asks for these is not redrawn when anything else changes. */
 export const parts = <K extends keyof State>(...keys: K[]) => use(useShallow((s) => Object.fromEntries(keys.map((k) => [k, s[k]])) as { [P in K]: State[P] }));

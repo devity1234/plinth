@@ -26,6 +26,7 @@ rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+spade = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 tower-http = { version = "0.6", features = ["cors"] }

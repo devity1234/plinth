@@ -1,7 +1,7 @@
 //! The two measured quality checks: is the mesh sound, and will it print.
 //! Both look only at geometry, so the same model always gets the same answer.
 
-use crate::mesh::*;
+use crate::{mesh::*, split};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -98,29 +98,13 @@ pub fn mesh_checks(m: &Mesh) -> Vec<Check> {
 
 /// Finds pieces that hang in the air with nothing under or around them.
 fn loose_parts(m: &Mesh) -> Check {
-    let mut parent: Vec<u32> = (0..m.v.len() as u32).collect();
-    fn find(p: &mut [u32], mut i: u32) -> u32 {
-        while p[i as usize] != i {
-            p[i as usize] = p[p[i as usize] as usize];
-            i = p[i as usize];
-        }
-        i
-    }
-    for t in &m.t {
-        let a = find(&mut parent, t[0]);
-        for &k in &t[1..] {
-            let b = find(&mut parent, k);
-            parent[b as usize] = a;
-        }
-    }
     let mut boxes: HashMap<u32, (V3, V3)> = HashMap::new();
-    for t in &m.t {
-        for &i in t {
-            let r = find(&mut parent, i);
-            let e = boxes.entry(r).or_insert(([f32::MAX; 3], [f32::MIN; 3]));
+    for (t, shell) in m.t.iter().zip(m.shells()) {
+        let e = boxes.entry(shell).or_insert(([f32::MAX; 3], [f32::MIN; 3]));
+        for p in m.tri(t) {
             for c in 0..3 {
-                e.0[c] = e.0[c].min(m.v[i as usize][c]);
-                e.1[c] = e.1[c].max(m.v[i as usize][c]);
+                e.0[c] = e.0[c].min(p[c]);
+                e.1[c] = e.1[c].max(p[c]);
             }
         }
     }
@@ -151,20 +135,24 @@ fn loose_parts(m: &Mesh) -> Check {
 
 // ---------------------------------------------------------------- check 2
 
+/// Whether a model goes on the plate in one go, straight or turned by a quarter.
+pub fn fits(size: V3, bed: Bed) -> bool {
+    (size[0] <= bed.size[0] && size[1] <= bed.size[1] || size[1] <= bed.size[0] && size[0] <= bed.size[1]) && size[2] <= bed.size[2]
+}
+
 pub fn print_checks(m: &Mesh, bed: Bed) -> (Vec<Check>, Stats) {
     let mut out = vec![];
     let size = m.size();
     let (lo, _) = m.bounds();
-    let fits = (size[0] <= bed.size[0] && size[1] <= bed.size[1] || size[1] <= bed.size[0] && size[0] <= bed.size[1]) && size[2] <= bed.size[2];
+    let whole = fits(size, bed);
     let dims = format!("{:.0} × {:.0} × {:.0} mm", size[0], size[1], size[2]);
-    out.push(if fits {
+    let parts = split::count(size, split::room(bed.size, 1));
+    out.push(if whole {
         check("Fits the printer", Level::Ok, dims)
+    } else if split::too_many(parts) {
+        check("Fits the printer", Level::Fail, format!("{dims} is far larger than the {:.0} × {:.0} × {:.0} mm build space. It would take {parts} parts", bed.size[0], bed.size[1], bed.size[2]))
     } else {
-        check(
-            "Fits the printer",
-            Level::Fail,
-            format!("{dims} is larger than the {:.0} × {:.0} × {:.0} mm build space", bed.size[0], bed.size[1], bed.size[2]),
-        )
+        check("Fits the printer", Level::Ok, format!("{dims} is larger than the plate, so it is made in parts that fit together"))
     });
 
     // Resting surface.
@@ -193,7 +181,9 @@ pub fn print_checks(m: &Mesh, bed: Bed) -> (Vec<Check>, Stats) {
     let (_, com) = m.volume();
     let margin = hull_margin(&hull(feet), [com[0] as f32, com[1] as f32]);
     let lean = (com[2] as f32 - lo[2]) / margin.max(0.01);
-    out.push(if margin <= 0.0 {
+    out.push(if !whole {
+        check("Stays upright", Level::Ok, "Every part stands on its own flat side")
+    } else if margin <= 0.0 {
         check("Stays upright", Level::Fail, "The weight sits outside the base, so it would tip over")
     } else if lean > 15.0 {
         check("Stays upright", Level::Fail, "Too tall for its base: it would wobble loose while printing")
@@ -450,7 +440,10 @@ mod tests {
         let sheet = Mesh::from_soup(&cuboid([0.; 3], [30., 0.3, 20.]));
         assert_eq!(level(&print_checks(&sheet, BED).0, "Walls thick enough"), Level::Fail);
         let big = Mesh::from_soup(&cuboid([0.; 3], [300., 30., 20.]));
-        assert_eq!(level(&print_checks(&big, BED).0, "Fits the printer"), Level::Fail);
+        let list = print_checks(&big, BED).0;
+        assert!(list[0].level == Level::Ok && list[0].detail.contains("in parts"), "{list:?}");
+        let vast = Mesh::from_soup(&cuboid([0.; 3], [3000., 3000., 3000.]));
+        assert_eq!(level(&print_checks(&vast, BED).0, "Fits the printer"), Level::Fail);
         let pole = Mesh::from_soup(&cuboid([0.; 3], [5., 5., 200.]));
         assert_eq!(level(&print_checks(&pole, BED).0, "Stays upright"), Level::Fail);
     }

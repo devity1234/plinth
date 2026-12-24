@@ -215,7 +215,7 @@ mod tests {
         let app = App::open(dir.clone()).unwrap();
         let v = app.version("d1", 1).unwrap();
         assert!(!v.approved && v.status == Status::Approve);
-        assert!(queue::add(&app, "d1", 1, "any", 1).unwrap_err().to_string().contains("approve"));
+        assert!(queue::add(&app, "d1", 1, "any", 1, None).unwrap_err().to_string().contains("approve"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -123,10 +123,42 @@ fn holds(f: &Filament, material: &str) -> bool {
     f.loaded && !base.is_empty() && material.split('@').next().unwrap_or("").to_uppercase().split([' ', '-']).any(|w| w == base)
 }
 
-/// The toolhead a print should use. Where Plinth picks the plastic, that is the loaded one with the right plastic
-/// and the closest colour; otherwise the one the person chose for this printer. Watch.tsx shows the same choice.
+/// What a print can be made of: the spools in the printer it goes to, or else in the first one of that kind.
+/// Remembered while the printer is off, and empty when nobody knows.
+pub fn spools(app: &App, printer: Option<&str>, machine: &str) -> Vec<Filament> {
+    let all = app.saved.lock().printers.clone();
+    let Some(p) = all.iter().find(|p| Some(p.id.as_str()) == printer).or(all.iter().find(|p| p.machine == machine)) else { return vec![] };
+    let now = app.live.lock().get(&p.id).map(|l| l.filaments.clone()).filter(|f| !f.is_empty());
+    now.unwrap_or(p.spools.clone()).into_iter().filter(|f| f.loaded && !f.material.trim().is_empty()).collect()
+}
+
+/// The loaded colours of one plastic.
+pub fn colours(spools: &[Filament], material: &str) -> Vec<String> {
+    spools.iter().filter(|f| holds(f, material)).map(|f| f.colour.to_uppercase()).collect()
+}
+pub fn closest(list: &[String], colour: &str) -> Option<String> {
+    list.iter().min_by_key(|c| far(c, colour)).cloned()
+}
+
+/// Keeps a design to what is in the printer: its plastic where Plinth picks that, and always its colour.
+pub fn use_loaded(p: &crate::slicer::Profiles, o: &mut SliceOptions, spools: &[Filament]) {
+    let fits = colours(spools, &o.material);
+    // A colour the person picked decides which of the loaded plastics it is.
+    let picked = spools.iter().find(|f| !o.auto_colour && f.colour.eq_ignore_ascii_case(&o.colour) && !fits.contains(&f.colour.to_uppercase()));
+    if o.auto_material && (fits.is_empty() || picked.is_some()) {
+        if let Some(f) = picked.or(spools.first()) {
+            crate::slicer::use_plastic(p, o, &f.material);
+        }
+    }
+    if let Some(c) = closest(&colours(spools, &o.material), &o.colour) {
+        o.colour = c;
+    }
+}
+
+/// The toolhead a print should use: the loaded one with the right plastic and the closest colour. The one the
+/// person chose for this printer decides between equals, and where nothing fits.
 pub fn toolhead(p: &Printer, live: &Live, o: &SliceOptions) -> u8 {
-    if !o.auto_material || !p.machine.contains("U1") {
+    if !p.machine.contains("U1") {
         return p.tool;
     }
     let fits = live.filaments.iter().enumerate().filter(|(_, f)| holds(f, &o.material));
@@ -264,16 +296,22 @@ pub async fn action(app: &App, p: &Printer, what: &str) -> Result<()> {
     rpc(app, &p.link, &format!("printer.print.{what}"), json!({})).await.map(|_| ())
 }
 
-pub async fn camera(app: &App, link: &Link) -> Result<Vec<u8>> {
+/// A picture from inside the printer, and what kind of picture it is.
+pub async fn camera(app: &App, link: &Link) -> Result<(String, Vec<u8>)> {
+    match link {
+        Link::Cloud { .. } => bail!("The camera only works on your own network. Add this printer there too."),
+        Link::Sm2 { .. } => bail!("This printer has no camera that Plinth can see"),
+        _ => {}
+    }
     let (url, key) = base(app, link).await?;
     // The stock U1 only refreshes its picture for a while after being asked to.
     let _ = rpc(app, link, "camera.start_monitor", json!({ "domain": "lan", "interval": 0 })).await;
     for path in ["/webcam/snapshot.jpg", "/server/files/camera/monitor.jpg"] {
         let r = app.http.get(format!("{url}{path}")).header("X-Api-Key", &key).timeout(Duration::from_secs(5)).send().await;
         if let Ok(r) = r {
-            let picture = r.headers().get("content-type").and_then(|c| c.to_str().ok()).is_some_and(|c| c.starts_with("image/"));
-            if r.status().is_success() && picture {
-                return Ok(r.bytes().await?.to_vec());
+            let kind = r.headers().get("content-type").and_then(|c| c.to_str().ok()).unwrap_or("").to_string();
+            if r.status().is_success() && kind.starts_with("image/") {
+                return Ok((kind, r.bytes().await?.to_vec()));
             }
         }
     }
@@ -444,7 +482,7 @@ mod tests {
         // Values as a real U1 reports them.
         let l = klipper_live(&json!({ "print_task_config": { "filament_type": ["PETG", "PLA"], "filament_vendor": ["Generic", "Polymaker"], "filament_color_rgba": ["000000FF", "6F4C2FFF"], "filament_exist": [true, false] } }));
         assert_eq!(l.filaments[1].colour, "#6F4C2F");
-        let mut p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true };
+        let mut p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true, spools: vec![] };
         assert!(wrong_filament(&p, &l, "Snapmaker PLA SnapSpeed @U1").unwrap().contains("holds PETG"));
         assert!(wrong_filament(&p, &l, "Generic PETG-CF @U1").is_none());
         p.tool = 1;
@@ -456,7 +494,7 @@ mod tests {
     #[test]
     fn finds_the_toolhead_with_the_right_plastic_and_colour() {
         let l = klipper_live(&json!({ "print_task_config": { "filament_type": ["PLA", "TPU", "PLA", "PLA"], "filament_vendor": ["", "", "", ""], "filament_color_rgba": ["000000FF", "FF0000FF", "E03020FF", "FF0000FF"], "filament_exist": [true, true, true, false] } }));
-        let p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true };
+        let p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true, spools: vec![] };
         let o = |material: &str, colour: &str, auto_material| SliceOptions { material: material.into(), colour: colour.into(), auto_material, ..Settings::default().defaults };
         // Red PLA: not the red TPU, and not the empty toolhead.
         assert_eq!(toolhead(&p, &l, &o("Snapmaker PLA Basic @U1", "#FF0000", true)), 2);
@@ -467,8 +505,12 @@ mod tests {
         assert!(toolheads(&p, &l, &both, &["#FF0000".into(), "#00FF00".into()]).unwrap_err().to_string().contains("only 2 of your toolheads have"));
         assert_eq!(toolheads(&p, &Live::default(), &both, &["#FF0000".into()]).unwrap(), [0, 1]);
         assert_eq!(mapping(&[2, 0]), "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=2\nSET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=1 MAP_EXTRUDER=0\nSET_PRINT_USED_EXTRUDERS EXTRUDERS=2,0");
-        // Nothing fits, or the person chose the plastic: the toolhead they set stays, and the plastic check decides.
+        // Nothing fits: the toolhead they set stays, and the plastic check decides.
         assert_eq!(toolhead(&p, &l, &o("Generic PETG @U1", "#FF0000", true)), 0);
-        assert_eq!(toolhead(&p, &l, &o("Snapmaker PLA Basic @U1", "#FF0000", false)), 0);
+        // A colour is always a loaded one, so it decides even when the person chose the plastic.
+        assert_eq!(toolhead(&p, &l, &o("Snapmaker PLA Basic @U1", "#FF0000", false)), 2);
+        assert_eq!(colours(&l.filaments, "Snapmaker PLA Basic @U1"), ["#000000", "#E03020"]);
+        assert_eq!(closest(&colours(&l.filaments, "Generic PLA @U1"), "#FF8800").as_deref(), Some("#E03020"));
+        assert_eq!(closest(&colours(&l.filaments, "Generic PETG @U1"), "#FF8800"), None);
     }
 }

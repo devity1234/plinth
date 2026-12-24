@@ -144,6 +144,27 @@ impl Mesh {
         }
     }
 
+    /// Which connected surface each triangle belongs to, numbered from 0.
+    pub fn shells(&self) -> Vec<u32> {
+        let mut parent: Vec<u32> = (0..self.v.len() as u32).collect();
+        fn find(p: &mut [u32], mut i: u32) -> u32 {
+            while p[i as usize] != i {
+                p[i as usize] = p[p[i as usize] as usize];
+                i = p[i as usize];
+            }
+            i
+        }
+        for t in &self.t {
+            let a = find(&mut parent, t[0]);
+            for &k in &t[1..] {
+                let b = find(&mut parent, k);
+                parent[b as usize] = a;
+            }
+        }
+        let mut number = HashMap::new();
+        self.t.iter().map(|t| { let r = find(&mut parent, t[0]); let n = number.len() as u32; *number.entry(r).or_insert(n) }).collect()
+    }
+
     pub fn scale(&mut self, k: f32) {
         for p in &mut self.v {
             *p = p.map(|c| c * k);

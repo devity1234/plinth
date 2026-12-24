@@ -1,6 +1,6 @@
 //! Prompt in, printable file out: design, three quality checks, repair, slice, queue.
 
-use crate::{agents, checks, devices, mesh::Mesh, model::*, queue, render, slicer, store::*, tools};
+use crate::{agents, checks, devices, mesh::Mesh, model::*, paint::Paint, printers, queue, render, slicer, split, store::*, tools};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::{
@@ -33,6 +33,7 @@ pub fn blank_version(n: u32, prompt: String, kind: Kind, engine: Engine, pick: O
         paint: vec![],
         why: String::new(),
         slice: None,
+        parts: None,
         approved: false,
         auto_print: None,
         images: vec![],
@@ -58,6 +59,7 @@ pub fn spawn(app: &Shared, design: &str, n: u32, from: From) {
             s.detail.clear();
         }
         v.slice = None;
+        v.parts = None;
         // A new shape needs a new look. Other print settings do not.
         v.approved &= from == From::Slice;
     });
@@ -102,6 +104,13 @@ struct Review {
     summary: String,
     #[serde(default)]
     issues: Vec<Issue>,
+}
+
+/// Areas a script wants in another colour: the file with each shape and the number of its colour.
+#[derive(Default)]
+struct Wish {
+    colours: Vec<String>,
+    shapes: Vec<(String, usize)>,
 }
 
 struct Reply {
@@ -198,11 +207,13 @@ impl Job {
             std::fs::write(dir.join("model.py"), &r.script)?;
             let base_title = first.kind != Kind::Edit;
             let profiles = slicer::load(&self.app).ok();
+            let spools = printers::spools(&self.app, first.auto_print.as_deref(), &first.options.machine);
             self.edit(|v| {
                 (v.engine, v.notes) = (r.engine, r.notes.clone());
                 if let Some(p) = &profiles {
                     let before = v.options.clone();
                     slicer::choose(p, &mut v.options, &r.print);
+                    printers::use_loaded(p, &mut v.options, &spools);
                     // A reason without a choice of its own would only confuse.
                     let chose = v.options != before || v.options.auto_material || v.options.auto_colour || (v.options.goal != Goal::Normal && !v.options.by_hand);
                     v.why = if chose { r.why.clone() } else { String::new() };
@@ -225,18 +236,36 @@ impl Job {
                 return Ok(Some(format!("The script did not run.\n{e}")));
             }
         }
-        let path = dir.join("model.stl");
-        let mesh = tokio::task::spawn_blocking(move || -> Result<Mesh> {
+        let (d, wish) = (dir.clone(), self.script_colours()?);
+        let deep = if self.get()?.engine == Engine::Blender { 0.5 } else { 0.05 };
+        let (mesh, painted) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let path = d.join("model.stl");
             let mut m = Mesh::load(&path)?;
+            let (lo, hi) = m.bounds();
+            let off = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]];
             m.settle();
             m.save_stl(&path)?;
-            Ok(m)
+            let mut shapes = vec![];
+            for (file, colour) in &wish.shapes {
+                let mut s = Mesh::load(&d.join(file))?;
+                s.v.iter_mut().for_each(|p| *p = crate::mesh::sub(*p, off));
+                shapes.push((*colour, s));
+            }
+            let faces = if shapes.is_empty() { Default::default() } else { crate::paint::from_shapes(&m, &shapes, deep) };
+            if faces.is_empty() {
+                return Ok((m, None));
+            }
+            let p = Paint { colours: wish.colours, faces, model: crate::paint::fingerprint(&path)? };
+            write_atomic(&d.join("paint.json"), &serde_json::to_vec(&p)?)?;
+            Ok((m, Some(p.colours)))
         })
         .await??;
         let mesh = std::sync::Arc::new(mesh);
-        // Paint sticks to the triangles it was put on, so it only survives if the same model came out again.
-        if !first.paint.is_empty() && crate::paint::load(&dir).is_none() {
-            self.edit(|v| v.paint.clear());
+        match painted {
+            Some(colours) => self.edit(|v| v.paint = colours),
+            // Paint sticks to the triangles it was put on, so it only survives if the same model came out again.
+            None if !first.paint.is_empty() && crate::paint::load(&dir).is_none() => self.edit(|v| v.paint.clear()),
+            None => {}
         }
         let (m, d, colour) = (mesh.clone(), dir.clone(), first.options.colour.clone());
         tokio::task::spawn_blocking(move || render::write_thumb(&d, Some(&m), &colour)).await??;
@@ -263,14 +292,14 @@ impl Job {
 
         // ---- check 3: every angle
         self.stage("angles", StageState::Running, "Taking pictures from 18 angles", vec![]);
-        let (m, d) = (mesh.clone(), dir.join("views"));
-        let sheets = tokio::task::spawn_blocking(move || render::write_views(&m, &d)).await??;
+        let (m, d) = (mesh.clone(), dir.clone());
+        let sheets = tokio::task::spawn_blocking(move || render::write_views(&m, &d.join("views"), crate::paint::load(&d).as_ref())).await??;
         let Some(pick) = self.app.settings().reviewer.or(first.pick.clone()) else {
             self.stage("angles", StageState::Skipped, "Pick an AI to have every angle checked", vec![]);
             return Ok(None);
         };
         self.stage("angles", StageState::Running, "Looking at all 18 angles", vec![]);
-        let review = self.review(&pick, first, &stats, sheets.iter().map(|s| dir.join("views").join(s)).collect()).await?;
+        let review = self.review(&pick, &self.get()?, &stats, sheets.iter().map(|s| dir.join("views").join(s)).collect()).await?;
         self.edit(|v| v.issues = review.issues.clone());
         let detail = format!("{} ({:.0}/100)", review.summary, review.score);
         self.stage("angles", if review.pass { StageState::Passed } else { StageState::Failed }, detail, vec![]);
@@ -286,6 +315,44 @@ impl Job {
             })
             .collect();
         Ok(Some(format!("Seen from every angle, the model was rejected: {}\n{}", review.summary, list.join("\n"))))
+    }
+
+    /// The shapes the script wants in other colours, matched to what is loaded. Colours that come out the same are one.
+    fn script_colours(&self) -> Result<Wish> {
+        let (v, dir) = (self.get()?, self.dir());
+        #[derive(Deserialize)]
+        struct Info {
+            #[serde(default)]
+            paint: Vec<String>,
+        }
+        let mut w = Wish::default();
+        if v.kind == Kind::Import {
+            return Ok(w);
+        }
+        let info: Info = serde_json::from_slice(&std::fs::read(dir.join("info.json"))?)?;
+        let loaded = printers::colours(&printers::spools(&self.app, v.auto_print.as_deref(), &v.options.machine), &v.options.material);
+        let heads = slicer::load(&self.app).map_or(1, |p| p.heads(&v.options.machine));
+        for (i, c) in info.paint.iter().enumerate().filter(|(_, c)| crate::paint::is_colour(c)) {
+            let own = v.options.colour.to_uppercase();
+            // Another area should stand out, so it takes the closest colour that the model does not have itself.
+            let others: Vec<String> = loaded.iter().filter(|x| **x != own).cloned().collect();
+            let c = if loaded.is_empty() { c.to_uppercase() } else { printers::closest(&others, c).unwrap_or(own.clone()) };
+            let known = w.colours.iter().position(|x| *x == c);
+            // With no toolhead left it stays in the model's own colour.
+            if c == own || (known.is_none() && w.colours.len() + 1 >= heads) {
+                w.shapes.push((format!("paint{}.stl", i + 1), 0));
+                continue;
+            }
+            let at = known.unwrap_or_else(|| {
+                w.colours.push(c);
+                w.colours.len() - 1
+            });
+            w.shapes.push((format!("paint{}.stl", i + 1), at + 1));
+        }
+        if w.colours.is_empty() {
+            w.shapes.clear();
+        }
+        Ok(w)
     }
 
     /// Records a measured check and returns what failed, worded for the AI.
@@ -418,27 +485,37 @@ impl Job {
             Goal::Strong => "Goal: strength. It has to take real loads.\n",
         };
         let tune = o.goal != Goal::Normal && !o.by_hand;
+        let spools = printers::spools(&self.app, v.auto_print.as_deref(), &o.machine);
+        let heads = profiles.as_ref().map_or(1, |p| p.heads(&o.machine));
+        if !spools.is_empty() {
+            let list: Vec<String> = spools.iter().map(|f| format!("{} in {}", f.material, f.colour.to_uppercase())).collect();
+            q += &format!("In the printer now: {}. Nothing else can be printed with.\n", list.join("; "));
+        }
         if o.auto_material {
-            let kinds = profiles.map(|p| slicer::plastics(&p, &o.machine)).filter(|k| !k.is_empty()).unwrap_or(vec!["PLA".into(), "PETG".into(), "TPU".into()]);
-            q += &format!("You choose the plastic. Possible: {}.\n", kinds.join(", "));
+            let mut kinds: Vec<String> = spools.iter().map(|f| f.material.clone()).collect();
+            kinds.sort();
+            kinds.dedup();
+            if kinds.is_empty() {
+                kinds = profiles.map(|p| slicer::plastics(&p, &o.machine)).filter(|k| !k.is_empty()).unwrap_or(vec!["PLA".into(), "PETG".into(), "TPU".into()]);
+            }
+            q += &format!("You choose the plastic. Possible: {}. If another one would really be better, still use the best of these and say in NOTES what to load instead.\n", kinds.join(", "));
         }
         if o.auto_colour {
-            q += "You choose the colour: colour=#RRGGBB, one that suits the object.\n";
+            q += if spools.is_empty() { "You choose the colour: colour=#RRGGBB, one that suits the object.\n" } else { "You choose the colour: colour=#RRGGBB, one of those in the printer that has the plastic you chose.\n" };
         }
-        if o.auto_material || o.auto_colour {
-            let all = self.app.saved.lock().printers.clone();
-            let printer = all.iter().find(|p| Some(&p.id) == v.auto_print.as_ref()).or(all.iter().find(|p| p.machine == o.machine));
-            let loaded: Vec<String> = printer
-                .and_then(|p| Some(self.app.live.lock().get(&p.id)?.filaments.clone()))
-                .unwrap_or_default()
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.loaded && !f.material.is_empty())
-                .map(|(i, f)| format!("toolhead {}: {} in {}", i + 1, f.material, f.colour))
-                .collect();
-            if !loaded.is_empty() {
-                q += &format!("In the printer now: {}. Choose from these, plastic and colour together, unless the object would fail in all of them. If it needs another plastic, choose that and say in NOTES what to load.\n", loaded.join("; "));
-            }
+        if heads > 1 {
+            // One print is one plastic, so what counts is how many colours there are of the same.
+            let most = if o.auto_material { spools.iter().map(|f| printers::colours(&spools, &f.material).len()).max() } else { Some(printers::colours(&spools, &o.material).len()) };
+            let limit = if spools.is_empty() { heads } else { heads.min(most.unwrap_or(1)) };
+            q += &if limit < 2 {
+                "Only one colour of a plastic is loaded, so leave out `paint`.\n".to_string()
+            } else if o.several {
+                format!("Print it in several colours: up to {limit} in total, all of the same plastic. Use `paint` for the areas that should stand out.\n")
+            } else {
+                format!("Up to {limit} colours of the same plastic are possible with `paint`. Use it only if the person asks for more than one colour.\n")
+            };
+        } else {
+            q += "This printer has one colour per print, so leave out `paint`.\n";
         }
         if tune {
             q += "You choose the layer height, infill, walls and whether it is hollow. The settings above are the starting point for this goal.\n";
@@ -508,6 +585,9 @@ impl Job {
         if !sizes.is_empty() {
             q += &format!("\nReal sizes in mm of what it has to fit:\n- {}\n", sizes.join("\n- "));
         }
+        if !v.paint.is_empty() {
+            q += &format!("\nIt prints in {} colours. Grey in the pictures is the model's own colour, {}. The coloured areas print in {}.\n", v.paint.len() + 1, v.options.colour, v.paint.join(", "));
+        }
         q += &format!("\nMeasured: {:.1} × {:.1} × {:.1} mm, {:.1} cm³. It is watertight and in one piece.\n\nThe pictures, by number:\n", stats.size[0], stats.size[1], stats.size[2], stats.volume_cm3);
         for (i, view) in render::VIEWS.iter().enumerate() {
             q += &format!("{}: {}\n", i + 1, view.name);
@@ -537,14 +617,33 @@ impl Job {
         if paint.is_none() && !v.paint.is_empty() {
             self.edit(|v| v.paint.clear());
         }
-        let (slice, list) = slicer::slice(&self.app, &self.dir(), &v.options, &stats, paint.as_ref()).await?;
+        let bed = slicer::load(&self.app)?.bed(&v.options.machine)?;
+        let plates = self.dir().join("plates");
+        if plates.exists() {
+            std::fs::remove_dir_all(&plates)?;
+        }
+        // Several colours leave less of the plate: behind the model is where the nozzles are cleaned.
+        let space = split::room(bed.size, 2);
+        let clear = paint.is_none() || (stats.size[0] <= space[0] && stats.size[1] <= space[1]);
+        let (slice, list, parts) = if clear && checks::fits(stats.size, bed) {
+            let (slice, list) = slicer::slice(&self.app, &self.dir(), &v.options, &stats, paint.as_ref()).await?;
+            (slice, list, None)
+        } else {
+            let (slice, list, parts) = self.slice_parts(&v.options, bed, paint).await?;
+            (slice, list, Some(parts))
+        };
         if checks::failed(&list) {
             self.stage("slice", StageState::Failed, "The printer file is not safe to print", list);
             self.end(Status::Review, None);
             return Ok(());
         }
-        self.stage("slice", StageState::Passed, format!("{} layers", slice.layers), list);
+        let detail = match &parts {
+            Some(p) => format!("{} on {}", some(p.parts as usize, "part"), some(p.plates.len(), "plate")),
+            None => format!("{} layers", slice.layers),
+        };
+        self.stage("slice", StageState::Passed, detail, list);
         self.edit(|v| {
+            v.parts = parts;
             v.options = slice.options.clone();
             v.slice = Some(slice);
             v.status = if v.approved { Status::Ready } else { Status::Approve };
@@ -555,6 +654,86 @@ impl Job {
         }
         to_printer(&self.app, &self.id, self.n)
     }
+
+    /// Cuts a model that is too large, and slices every plate of parts on its own.
+    async fn slice_parts(&self, o: &SliceOptions, bed: checks::Bed, paint: Option<Paint>) -> Result<(Slice, Vec<checks::Check>, Parts)> {
+        self.stage("slice", StageState::Running, "Cutting it into parts that fit your printer", vec![]);
+        // Files of an earlier print in one piece would be of the wrong thing now.
+        for f in ["print.gcode", "path.bin"] {
+            let _ = std::fs::remove_file(self.dir().join(f));
+        }
+        let dir = self.dir();
+        type Made = (Vec<(PathBuf, u32, checks::Stats, Option<Paint>)>, Parts);
+        let (plates, mut parts) = tokio::task::spawn_blocking(move || -> Result<Made> {
+            let soup = crate::mesh::stl_soup(&std::fs::read(dir.join("model.stl"))?)?;
+            let none = Default::default();
+            let cut = split::split(&soup, paint.as_ref().map_or(&none, |p| &p.faces), split::room(bed.size, 1 + paint.as_ref().map_or(0, |p| p.colours.len())))?;
+            let mut out = vec![];
+            for (i, plate) in cut.plates.into_iter().enumerate() {
+                let to = dir.join("plates").join((i + 1).to_string());
+                std::fs::create_dir_all(&to)?;
+                let whole = Mesh { v: plate.soup.iter().flatten().copied().collect(), t: (0..plate.soup.len() as u32).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect() };
+                whole.save_stl(&to.join("model.stl"))?;
+                // What each part needs, not what the plate as a whole looks like.
+                let each: Vec<_> = plate.parts.iter().map(|m| checks::print_checks(m, bed).1).collect();
+                let stats = checks::Stats { size: whole.size(), triangles: whole.t.len(), needs_supports: each.iter().any(|s| s.needs_supports), needs_brim: each.iter().any(|s| s.needs_brim), ..Default::default() };
+                let paint = match &paint {
+                    Some(p) => {
+                        let p = Paint { colours: p.colours.clone(), faces: plate.codes, model: crate::paint::fingerprint(&to.join("model.stl"))? };
+                        write_atomic(&to.join("paint.json"), &serde_json::to_vec(&p)?)?;
+                        Some(p)
+                    }
+                    None => None,
+                };
+                out.push((to, plate.parts.len() as u32, stats, paint));
+            }
+            Ok((out, Parts { parts: cut.parts as u32, pins: cut.pins as u32, plain: cut.plain as u32, plates: vec![] }))
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("This model could not be cut into parts. Try it a little smaller, or ask the AI for a simpler shape."))??;
+
+        let n = plates.len();
+        let mut total = Slice { options: o.clone(), minutes: 0, grams: 0.0, metres: 0.0, cost: 0.0, layers: 0, supports: false };
+        let mut checks: Vec<checks::Check> = vec![];
+        for (i, (dir, count, stats, paint)) in plates.iter().enumerate() {
+            self.stage("slice", StageState::Running, if n > 1 { format!("Slicing plate {} of {n}", i + 1) } else { "Slicing".into() }, vec![]);
+            let (s, list) = slicer::slice(&self.app, dir, o, stats, paint.as_ref()).await.with_context(|| format!("Plate {}", i + 1))?;
+            total.minutes += s.minutes;
+            total.grams += s.grams;
+            total.metres += s.metres;
+            total.cost += s.cost;
+            total.layers += s.layers;
+            total.supports |= s.supports;
+            parts.plates.push(Plate { parts: *count, minutes: s.minutes, grams: s.grams, layers: s.layers });
+            // A colour that is only on another plate is no news.
+            for mut c in list.into_iter().filter(|c| c.name != "Paint") {
+                match checks.iter_mut().find(|x| x.name == c.name) {
+                    Some(x) if x.level == checks::Level::Ok && c.level != checks::Level::Ok => {
+                        c.detail = format!("Plate {}: {}", i + 1, c.detail);
+                        *x = c;
+                    }
+                    Some(_) => {}
+                    None => checks.push(c),
+                }
+            }
+        }
+        if let Some(c) = checks.iter_mut().find(|c| c.name == "Complete") {
+            c.detail = format!("{} layers over {}", total.layers, some(n, "plate"));
+        }
+        let how = match (parts.parts, parts.pins, parts.plain) {
+            (1, ..) => "It fits in one piece when it lies at an angle".to_string(),
+            (p, 0, _) => format!("{p} parts that need glue: they are too thin for pins"),
+            (p, pins, 0) => format!("{p} parts with {}", some(pins as usize, "pin")),
+            (p, pins, plain) => format!("{p} parts with {}. {} too thin for one and {} glue", some(pins as usize, "pin"), if plain == 1 { "One joint is".into() } else { format!("{plain} joints are") }, if plain == 1 { "needs" } else { "need" }),
+        };
+        checks.insert(0, checks::Check { name: "Parts".into(), level: checks::Level::Ok, detail: how });
+        Ok((total, checks, parts))
+    }
+}
+
+/// “1 part”, “3 parts”.
+fn some(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// Queues an approved version on the printer that was chosen for it.
@@ -563,7 +742,7 @@ pub fn to_printer(app: &App, id: &str, n: u32) -> Result<()> {
     let Some(printer) = v.auto_print.filter(|_| v.approved) else { return Ok(()) };
     // Once only: slicing again later must not print again.
     app.edit_version(id, n, |v| v.auto_print = None);
-    queue::add(app, id, n, &printer, 1)
+    queue::add(app, id, n, &printer, 1, None)
 }
 
 fn parse_reply(text: &str) -> Result<Reply> {

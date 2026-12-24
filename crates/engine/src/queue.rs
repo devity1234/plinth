@@ -4,7 +4,8 @@ use crate::{model::*, printers, store::*};
 use anyhow::{bail, Context, Result};
 use std::time::Duration;
 
-pub fn add(app: &App, design: &str, n: u32, printer: &str, copies: u32) -> Result<()> {
+/// `only` is one plate of a print that takes several, to print that one again.
+pub fn add(app: &App, design: &str, n: u32, printer: &str, copies: u32, only: Option<u32>) -> Result<()> {
     let d = app.design(design).context("That design is gone")?;
     let v = d.versions.iter().find(|v| v.n == n).context("That version is gone")?;
     if !v.approved {
@@ -15,28 +16,43 @@ pub fn add(app: &App, design: &str, n: u32, printer: &str, copies: u32) -> Resul
     if s.options.machine != p.machine {
         bail!("This was sliced for {}, not {}. Slice it again for this printer.", s.options.machine, p.machine);
     }
+    // Every plate of a print in parts waits for an empty plate of its own.
+    let plates: Vec<(Option<u32>, String, u32, f32)> = match &v.parts {
+        Some(p) if p.plates.len() > 1 => p.plates.iter().zip(1..).filter(|(_, i)| only.is_none_or(|o| o == *i)).map(|(x, i)| (Some(i), format!("{}, plate {i} of {}", d.title, p.plates.len()), x.minutes, x.grams)).collect(),
+        Some(_) => vec![(Some(1), d.title.clone(), s.minutes, s.grams)],
+        None => vec![(None, d.title.clone(), s.minutes, s.grams)],
+    };
     app.change(|a| {
-        for _ in 0..copies.clamp(1, 50) {
+        for (plate, title, minutes, grams) in (0..copies.clamp(1, 50)).flat_map(|_| plates.clone()) {
             let id = uuid::Uuid::new_v4().simple().to_string();
             a.queue.push(Job {
-                file: file_name(&d.title, n, &id),
+                file: file_name(&title, n, &id),
                 id,
                 design: design.into(),
                 version: n,
-                title: d.title.clone(),
+                plate,
+                title,
                 printer: printer.into(),
                 state: JobState::Waiting,
                 added_at: chrono::Utc::now(),
                 started_at: None,
                 ended_at: None,
-                minutes: s.minutes,
-                grams: s.grams,
+                minutes,
+                grams,
                 sent: 0.0,
                 error: None,
             });
         }
     });
     Ok(())
+}
+
+/// Where the files of one plate are.
+pub fn plate_dir(version: std::path::PathBuf, plate: Option<u32>) -> std::path::PathBuf {
+    match plate {
+        Some(i) => version.join("plates").join(i.to_string()),
+        None => version,
+    }
 }
 
 /// Unique per job, so an old print of the same design is never mistaken for this one.
@@ -85,6 +101,14 @@ async fn watch(app: Shared, id: String) {
             Ok(live) => {
                 misses = 0;
                 publish(&app, &id, live.clone());
+                if !live.filaments.is_empty() && live.filaments != p.spools {
+                    let spools = live.filaments.clone();
+                    app.change(|a| {
+                        if let Some(p) = a.printers.iter_mut().find(|p| p.id == id) {
+                            p.spools = spools;
+                        }
+                    });
+                }
                 follow(&app, &p, &live);
                 // Whoever started it, something is on the plate now.
                 if p.plate_clear && matches!(live.state.as_str(), "printing" | "paused") {
@@ -179,7 +203,7 @@ async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
         if let Some(why) = printers::wrong_filament(p, live, &material) {
             bail!("{why}");
         }
-        let file = app.folder(&job.design, job.version).join("print.gcode");
+        let file = plate_dir(app.folder(&job.design, job.version), job.plate).join("print.gcode");
         let (a, id) = (app.clone(), job.id.clone());
         let last = std::sync::atomic::AtomicU32::new(0);
         let name = printers::upload(app, &p.link, &file, &job.file, move |x| {

@@ -273,6 +273,8 @@ pub async fn import(app: &Shared, body: Vec<u8>, name: &str, source: Option<Sour
         }
         if let Ok(profiles) = slicer::load(app) {
             slicer::fit_options(&profiles, &mut options);
+            let spools = crate::printers::spools(app, print_on.as_deref(), &options.machine);
+            crate::printers::use_loaded(&profiles, &mut options, &spools);
         }
         let mut v = pipeline::blank_version(1, String::new(), Kind::Import, Engine::Import, pick.clone(), options);
         v.auto_print = print_on.clone();

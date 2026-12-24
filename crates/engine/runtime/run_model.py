@@ -74,8 +74,8 @@ def params(table):
     return out
 
 
-def write_stl(vertices, triangles):
-    with open(OUT, "wb") as f:
+def write_stl(vertices, triangles, to=None):
+    with open(to or OUT, "wb") as f:
         f.write(b"\0" * 80 + struct.pack("<I", len(triangles)))
         for tri in triangles:
             f.write(b"\0" * 12)
@@ -84,19 +84,53 @@ def write_stl(vertices, triangles):
             f.write(b"\0\0")
 
 
-def finish_cad(scope):
-    from build123d import Compound, Shape, export_stl
-    shape = scope.get("result")
-    if shape is None:
-        raise SystemExit("The script must put the finished shape in a variable called result")
+def colours(scope):
+    """paint = {"#RRGGBB": shape or list of shapes}, checked. Each one is written to paint1.stl, paint2.stl and so on."""
+    wish = scope.get("paint") or {}
+    if not isinstance(wish, dict):
+        raise SystemExit('paint must look like {"#FFFFFF": shape}')
+    out = []
+    for colour, shapes in list(wish.items())[:8]:
+        if not (isinstance(colour, str) and len(colour) == 7 and colour[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in colour[1:])):
+            raise SystemExit("paint colours must look like #FFFFFF, not %r" % (colour,))
+        out.append((colour, list(shapes) if isinstance(shapes, (list, tuple)) else [shapes]))
+    return out
+
+
+def solid_of(shape):
+    from build123d import Compound, Shape
     if hasattr(shape, "part") and not isinstance(shape, Shape):   # a BuildPart context
         shape = shape.part
     if isinstance(shape, (list, tuple)):
-        shape = Compound(children=[s.part if hasattr(s, "part") and not isinstance(s, Shape) else s for s in shape])
+        shape = Compound(children=[solid_of(s) for s in shape])
+    return shape
+
+
+def finish_cad(scope):
+    from build123d import export_stl
+    shape = scope.get("result")
+    if shape is None:
+        raise SystemExit("The script must put the finished shape in a variable called result")
+    shape = solid_of(shape)
     if not shape.solids():
         raise SystemExit("result has no solid in it (volume is zero)")
     diagonal = shape.bounding_box().diagonal
     export_stl(shape, OUT, tolerance=min(0.05, diagonal / 2000), angular_tolerance=0.15)
+    done = []
+    for colour, shapes in colours(scope):
+        # A new list each time: joining shapes in a compound takes them out of the one they were in.
+        solids = [s for x in shapes for s in solid_of(x).solids()]
+        if not solids:
+            raise SystemExit("The shape for paint %s is not a solid" % colour)
+        done.append(colour)
+        with open("paint%d.stl" % len(done), "wb") as f:
+            parts = []
+            for s in solids:
+                export_stl(s, "part.stl", tolerance=min(0.05, diagonal / 2000), angular_tolerance=0.15)
+                parts.append(open("part.stl", "rb").read()[84:])
+                os.remove("part.stl")
+            f.write(b"\0" * 80 + struct.pack("<I", sum(len(p) for p in parts) // 50) + b"".join(parts))
+    return done
 
 
 def clear_blender():
@@ -119,24 +153,40 @@ def finish_blender(scope):
     elif not isinstance(wanted, (list, tuple)):
         wanted = [wanted]
     graph = bpy.context.evaluated_depsgraph_get()
-    joined = bmesh.new()
-    for o in wanted:
-        e = o.evaluated_get(graph)
-        mesh = e.to_mesh()
-        if mesh is None:
-            continue
-        part = bmesh.new()
-        part.from_mesh(mesh)
-        part.transform(o.matrix_world)
-        if o.matrix_world.determinant() < 0:   # mirrored by a negative scale
-            bmesh.ops.reverse_faces(part, faces=part.faces)
-        tmp = bpy.data.meshes.new("part")
-        part.to_mesh(tmp)
-        part.free()
-        joined.from_mesh(tmp)
-        e.to_mesh_clear()
+
+    def gather(objects):
+        joined = bmesh.new()
+        for o in objects:
+            e = o.evaluated_get(graph)
+            mesh = e.to_mesh()
+            if mesh is None:
+                continue
+            part = bmesh.new()
+            part.from_mesh(mesh)
+            part.transform(o.matrix_world)
+            if o.matrix_world.determinant() < 0:   # mirrored by a negative scale
+                bmesh.ops.reverse_faces(part, faces=part.faces)
+            tmp = bpy.data.meshes.new("part")
+            part.to_mesh(tmp)
+            part.free()
+            joined.from_mesh(tmp)
+            e.to_mesh_clear()
+        return joined
+
+    joined = gather(wanted)
     if not joined.faces:
         raise SystemExit("The script left no solid objects in the scene")
+    done = []
+    for colour, objects in colours(scope):
+        area = gather(objects)
+        if not area.faces:
+            raise SystemExit("The object for paint %s has no surface" % colour)
+        bmesh.ops.triangulate(area, faces=area.faces)
+        bmesh.ops.recalc_face_normals(area, faces=area.faces)
+        area.verts.index_update()
+        done.append(colour)
+        write_stl([tuple(v.co) for v in area.verts], [[v.index for v in f.verts] for f in area.faces], "paint%d.stl" % len(done))
+        area.free()
     bmesh.ops.remove_doubles(joined, verts=joined.verts, dist=0.0005)
     joined.verts.index_update()
     islands, seen = 0, set()
@@ -183,6 +233,7 @@ def finish_blender(scope):
     final.verts.ensure_lookup_table()
     final.verts.index_update()
     write_stl([tuple(v.co) for v in final.verts], [[v.index for v in f.verts] for f in final.faces])
+    return done
 
 
 def main():
@@ -206,8 +257,8 @@ def main():
     safe["__import__"] = limited_import
     scope["__builtins__"] = safe
     exec(compile(tree, "model.py", "exec"), scope)
-    (finish_blender if IN_BLENDER else finish_cad)(scope)
-    json.dump({"params": specs}, open(INFO, "w", encoding="utf8"))
+    done = (finish_blender if IN_BLENDER else finish_cad)(scope)
+    json.dump({"params": specs, "paint": done}, open(INFO, "w", encoding="utf8"))
 
 
 try:

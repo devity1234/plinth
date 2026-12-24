@@ -127,6 +127,12 @@ async fn rpc(State(s): State<Shared>, Json(q): Json<Value>) -> Json<Value> {
     Json(a)
 }
 
-async fn camera() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/plain")], "no camera on a virtual printer")
+/// A drawing of the plate, with the print still on it until the next one starts.
+async fn camera(State(s): State<Shared>) -> impl IntoResponse {
+    let mut s = s.lock();
+    s.tick();
+    let high = if s.total > 0.0 { 190.0 * (s.done / s.total).min(1.0) } else { 0.0 };
+    let part = if high > 0.0 { format!(r##"<path d="M520 {t}h240v{high}h-240z" fill="#2f6fde"/><path d="M520 {t}l50-34h240l-50 34z" fill="#5b8fe8"/><path d="M760 {t}l50-34v{high}l-50 34z" fill="#2557b3"/>"##, t = 520.0 - high) } else { String::new() };
+    let lines: String = (1..12).map(|i| format!("M{} 400L{} 640", 330 + i * 52, 140 + i * 84)).collect();
+    ([(header::CONTENT_TYPE, "image/svg+xml")], format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><path fill="#15181b" d="M0 0h1280v720H0z"/><path fill="#22272b" d="M150 60h980l80 420H70z"/><path fill="#3a4147" d="M330 400h624l194 240H140z"/><path d="{lines}M286 455h712M231 523h828" stroke="#566068" stroke-width="2" fill="none"/>{part}</svg>"##))
 }

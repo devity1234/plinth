@@ -10,7 +10,9 @@ From an idea to a finished 3D print, for Snapmaker printers. Describe what you w
   2. **Printability** analysis (overhangs, wall thickness, bed adhesion)
   3. **18-Angle Visual Check & Auto-Repair** to catch and fix defects automatically
 - **Optimize for What You Want** — Pick Mix, Save plastic, Save time, Strong or No optimization. The AI designs the part for it and picks the plastic, layers, walls and inside to match, from what is loaded in your printer.
-- **Paint in Several Colours** — Fill areas or brush spots on the model in 3D, and each colour prints from its own toolhead.
+- **Several Colours, Only the Ones You Have** — Plinth offers the spools loaded in your printer and nothing else. Let the AI colour parts of the design, or fill areas and brush spots on the model in 3D. Each colour prints from its own toolhead.
+- **Bigger Than Your Printer** — Plinth knows the size of your printer. A model that does not fit is cut into parts with holes and matching pins, packed on as few plates as possible, and queued plate by plate.
+- **See the Plate Before You Print** — The printer's camera shows up right where Plinth asks if the plate is empty (printers on your own network).
 - **Real Device Sizes** — Ask for a stand or case for a current iPhone, Galaxy or Pixel, and it is built on the maker's own measurements.
 - **Mandatory Preview & Approval Gate** — Nothing prints without your explicit sign-off. Inspect the sliced preview, approve the job, and confirm the build plate is clear before starting.
 - **Live 3D Toolpath Progress & Countdown** — Watch your print progress in real time with a live 3D toolpath visualization and remaining-time countdown.

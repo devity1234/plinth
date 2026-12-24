@@ -36,6 +36,7 @@ export function Slicing({ value: given, onChange, colour = true, fresh = false }
     const next = { ...value, goal, byHand: false };
     onChange(await api<Options>("/aim", "POST", next).catch(() => next));
   };
+  const loaded = useLoaded(value.machine, value.autoMaterial ? undefined : value.material);
   const tuned = value.goal !== "normal" && !value.byHand;
   return (
     <div className="grid gap-4">
@@ -60,43 +61,47 @@ export function Slicing({ value: given, onChange, colour = true, fresh = false }
       </Field>
       {colour && (
         <Field label="Colour" hint={value.autoColour ? "The AI picks one that suits the design, from what is loaded." : undefined}>
-          <Colour value={value.autoColour ? "" : value.colour} machine={value.machine} onAuto={() => set({ autoColour: true })} onChange={(colour) => set({ colour, autoColour: false })} />
+          <Colour value={value.autoColour ? "" : value.colour} machine={value.machine} material={value.autoMaterial ? undefined : value.material} onAuto={() => set({ autoColour: true })} onChange={(colour) => set({ colour, autoColour: false })} />
+        </Field>
+      )}
+      {colour && (choices?.heads ?? 1) > 1 && (
+        <Field label="Colours" hint={value.several ? (loaded.length === 1 ? "Only one spool is loaded, so it stays one colour until you load another." : "The AI colours areas of the model with the spools in your printer. You can also paint them yourself later.") : "You can still ask for more colours in your prompt, or paint them on later."}>
+          <Segments label="Colours" value={value.several ? "several" : "one"} options={[["one", "One"], ["several", "Several"]]} onChange={(v) => set({ several: v === "several" })} />
         </Field>
       )}
     </div>
   );
 }
 
-/** What the printer holds right now, or only the spools of one plastic. */
-export function useLoaded(machine: string, material?: string) {
-  const printer = use((s) => s.printers.find((p) => p.machine === machine)?.id);
-  const held = use((s) => (printer ? s.live[printer]?.filaments : undefined));
+/** What the printer holds, or only the spools of one plastic. Remembered while the printer is off. */
+export function useLoaded(machine: string, material?: string, printer?: string | null) {
+  const p = use((s) => s.printers.find((p) => p.id === printer) ?? s.printers.find((p) => p.machine === machine));
+  const now = use((s) => (p ? s.live[p.id]?.filaments : undefined));
+  const held = now?.length ? now : p?.spools;
   // “PETG” fits “Snapmaker PETG-CF @U1”, the way the engine matches them.
   const words = material?.split("@")[0].toUpperCase().split(/[ -]/);
   return (held ?? []).filter((f) => f.loaded && f.material && (!words || words.includes(f.material.toUpperCase().split(/[ -]/)[0])));
 }
 
-/** Colours to pick from: first what the printer holds, then the usual ones, then any. */
-export function Colour({ value, machine, material, onChange, onAuto }: { value: string; machine: string; /** Only offer spools of this plastic. */ material?: string; onChange: (hex: string) => void; onAuto?: () => void }) {
-  const loaded = useLoaded(machine, material);
-  const dot = (c: string, name: string) => (
-    <button key={name} type="button" aria-label={name} title={name} aria-pressed={c.toUpperCase() === value.toUpperCase()} onClick={() => onChange(c.toUpperCase())} className="size-7 rounded-full border border-black/15 transition-transform hover:scale-110 active:scale-95 aria-pressed:outline-2 aria-pressed:outline-offset-2 aria-pressed:outline-foreground dark:border-white/25 pointer-coarse:size-9" style={{ background: c }} />
-  );
+/** Colours to pick from: the spools in the printer and nothing else. While no printer is known, any colour. */
+export function Colour({ value, machine, material, printer, onChange, onAuto }: { value: string; machine: string; /** Only offer spools of this plastic. */ material?: string; printer?: string | null; onChange: (hex: string) => void; onAuto?: () => void }) {
+  const known = useLoaded(machine, undefined, printer).length > 0;
+  const loaded = useLoaded(machine, material, printer);
+  const colours = known ? [...new Map(loaded.map((f) => [f.colour.toUpperCase(), `${f.material} in your printer`]))] : SWATCHES.map((c) => [c, `Colour ${c}`]);
   return (
-    <div className="grid gap-2.5">
-      {loaded.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {loaded.map((f, i) => dot(f.colour, `${f.material} in your printer${loaded.filter((x) => x.material === f.material).length > 1 ? `, ${i + 1}` : ""}`))}
-          <span className="ml-1 text-[13px] text-muted-foreground">in your printer</span>
-        </div>
-      )}
-      <div className="flex flex-wrap gap-1.5">
+    <div className="grid gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         {onAuto && <button type="button" aria-pressed={!value} onClick={onAuto} className="h-7 rounded-full border px-3 text-[13px] font-medium transition-colors hover:bg-accent aria-pressed:border-foreground aria-pressed:bg-accent pointer-coarse:h-9">Auto</button>}
-        {SWATCHES.map((c) => dot(c, `Colour ${c}`))}
-        <label title="Pick any colour" className="relative size-7 overflow-hidden rounded-full border bg-[conic-gradient(#e33,#fd3,#3c6,#3bd,#53e,#e3a,#e33)] pointer-coarse:size-9">
-          <input type="color" aria-label="Pick any colour" value={value || "#2F6FDE"} onChange={(e) => onChange(e.target.value.toUpperCase())} className="absolute inset-0 size-full cursor-pointer opacity-0" />
-        </label>
+        {colours.map(([c, name]) => (
+          <button key={c} type="button" aria-label={`${name}, ${c}`} title={name} aria-pressed={c === value.toUpperCase()} onClick={() => onChange(c)} className="size-7 rounded-full border border-black/15 transition-transform hover:scale-110 active:scale-95 aria-pressed:outline-2 aria-pressed:outline-offset-2 aria-pressed:outline-foreground dark:border-white/25 pointer-coarse:size-9" style={{ background: c }} />
+        ))}
+        {!known && (
+          <label title="Pick any colour" className="relative size-7 overflow-hidden rounded-full border bg-[conic-gradient(#e33,#fd3,#3c6,#3bd,#53e,#e3a,#e33)] pointer-coarse:size-9">
+            <input type="color" aria-label="Pick any colour" value={value || "#2F6FDE"} onChange={(e) => onChange(e.target.value.toUpperCase())} className="absolute inset-0 size-full cursor-pointer opacity-0" />
+          </label>
+        )}
       </div>
+      <p className="text-[13px] text-muted-foreground">{!known ? "Add your printer to see only the colours it has." : colours.length ? "These are the spools in your printer." : `No ${material ? plain(material) : "plastic"} is in your printer. Load a spool of it, or pick another plastic.`}</p>
     </div>
   );
 }
