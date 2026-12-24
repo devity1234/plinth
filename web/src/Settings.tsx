@@ -1,6 +1,7 @@
 import QRCode from "qrcode";
 import { useEffect, useState, type ReactNode } from "react";
-import { api, applyTheme, attempt, install, loadProviders, parts, toast, type Theme } from "./lib/store";
+import { api, applyTheme, attempt, install, loadProviders, parts, toast, type Theme, use } from "./lib/store";
+import { phone, tellPhone } from "./lib/links";
 import type { Settings as All } from "./lib/types";
 import { ConnectButton, ConnectStatus } from "./Connect";
 import { ModelPicker, ProviderIcon } from "./ModelPicker";
@@ -78,6 +79,22 @@ function Defaults({ s }: { s: All }) {
 }
 
 function Phone({ on }: { on: boolean }) {
+  return phone ? <Computers /> : <Pairing on={on} />;
+}
+
+/** On a phone: which computer does the work. */
+function Computers() {
+  const computer = use((s) => s.computer);
+  return (
+    <Group title="Your computers">
+      <Line label={computer ? `Working on ${computer}` : "Working on your computer"} about="It uses the AI subscriptions of that computer. When it is off, this phone switches to another one you added that is on.">
+        <Button small onClick={() => tellPhone("add")}>Add another computer</Button>
+      </Line>
+    </Group>
+  );
+}
+
+function Pairing({ on }: { on: boolean }) {
   const [link, setLink] = useState("");
   const [qr, setQr] = useState("");
   useEffect(() => {
@@ -92,7 +109,7 @@ function Phone({ on }: { on: boolean }) {
         <div className="flex items-center gap-5 py-4 max-sm:flex-col max-sm:items-start">
           <img src={qr} alt="Pairing code" className="size-40 rounded-xl border bg-white" />
           <div className="grid gap-3">
-            <p>Scan this in the Plinth app for iPhone. Without the app, scan it with the camera and use Plinth in the browser.</p>
+            <p>Scan this in the Plinth app on your phone. You can add several computers there; it uses whichever is on. Without the app, scan it with the camera and use Plinth in the browser.</p>
             <p className="text-[13px] text-muted-foreground">Anyone with this code can use your printers, so only share it with people you trust.</p>
             <Button small className="justify-self-start" onClick={() => attempt(() => navigator.clipboard.writeText(link), "Link copied")}>Copy link</Button>
           </div>

@@ -81,6 +81,8 @@ type State = {
   live: Record<string, Live>;
   tools: Tool[];
   views: string[];
+  /** The name of the computer this window works on. */
+  computer: string;
   providers: Provider[] | null;
   sending: Record<string, number>;
   installing: Record<string, string>;
@@ -117,6 +119,7 @@ export const use = create<State>(() => ({
   live: {},
   tools: [],
   views: [],
+  computer: "",
   providers: null,
   sending: {},
   installing: {},
@@ -186,8 +189,8 @@ darkQuery.addEventListener("change", () => applyTheme());
 type App = { settings: Settings; printers: Printer[]; queue: Job[] };
 
 async function load() {
-  const s = await api<{ app: App; designs: Design[]; live: Record<string, Live>; tools: Tool[]; connecting: Connecting[]; views: string[] }>("/state");
-  use.setState({ ...s.app, designs: Object.fromEntries(s.designs.map((d) => [d.id, d])), live: s.live, tools: s.tools, connecting: Object.fromEntries(s.connecting.map((c) => [c.id, c])), views: s.views, link: "open" });
+  const s = await api<{ app: App; designs: Design[]; live: Record<string, Live>; tools: Tool[]; connecting: Connecting[]; views: string[]; computer: string }>("/state");
+  use.setState({ ...s.app, designs: Object.fromEntries(s.designs.map((d) => [d.id, d])), live: s.live, tools: s.tools, connecting: Object.fromEntries(s.connecting.map((c) => [c.id, c])), views: s.views, computer: s.computer, link: "open" });
 }
 
 export async function loadProviders(refresh = false) {

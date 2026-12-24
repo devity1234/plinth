@@ -71,7 +71,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var retryButton: MaterialButton
     private lateinit var forgetButton: MaterialButton
 
-    private var pairing: Pairing? = null
+    /** Every computer this phone was paired with. Any of them that is on does the work with its own subscriptions. */
+    private var pairings: List<Pairing> = emptyList()
+    /** The person wants to pair one more, so the form shows although others are known. */
+    private var adding = false
     private var activeHome: Home? = null
     private var pendingSharedUrl: String? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -95,9 +98,9 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
 
         pendingSharedUrl = extractSharedUrl(intent)
-        pairing = loadPairing()
+        pairings = loadPairings()
 
-        if (pairing != null) {
+        if (pairings.isNotEmpty()) {
             showPairingUi(looking = true, error = null)
             findComputer(leaveOnFail = false)
         } else {
@@ -119,7 +122,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (pairing != null && activeHome != null) {
+        if (pairings.isNotEmpty() && activeHome != null && !adding) {
             findComputer(leaveOnFail = false)
         }
     }
@@ -161,7 +164,7 @@ class MainActivity : AppCompatActivity() {
             } else false
         }
         retryButton.setOnClickListener { findComputer(leaveOnFail = false) }
-        forgetButton.setOnClickListener { forgetPairing() }
+        forgetButton.setOnClickListener { addComputer() }
     }
 
     private fun applyWindowInsets() {
@@ -176,7 +179,11 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
+                if (adding) {
+                    // Changed their mind about pairing another computer.
+                    adding = false
+                    if (activeHome != null) showWebView() else findComputer(leaveOnFail = false)
+                } else if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
                     webView.goBack()
                 } else {
                     isEnabled = false
@@ -319,10 +326,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        pairing = parsed
-        savePairing(parsed)
+        // The key is the computer: pairing the same one again only updates its addresses.
+        pairings = listOf(parsed) + pairings.filter { it.token != parsed.token }
+        savePairings()
+        adding = false
         activeHome = null
-        findComputer(leaveOnFail = false)
+        findComputer(leaveOnFail = false, first = parsed)
     }
 
     private fun parsePairingLink(link: String): Pairing? {
@@ -360,8 +369,10 @@ class MainActivity : AppCompatActivity() {
         return Pairing(listOf(normalized), token)
     }
 
-    private fun findComputer(leaveOnFail: Boolean) {
-        val current = pairing ?: return
+    /** The computer in use, or the one just paired, is asked before the others. */
+    private fun findComputer(leaveOnFail: Boolean, first: Pairing? = null) {
+        if (pairings.isEmpty()) return
+        val favourite = first ?: pairings.firstOrNull { it.token == activeHome?.token }
         findJob?.cancel()
         findJob = scope.launch {
             if (activeHome == null) {
@@ -369,31 +380,30 @@ class MainActivity : AppCompatActivity() {
             }
             val attempts = if (activeHome == null) 4 else 1
             var lastRefused = false
-            var matchedBase: String? = null
+            var matched: Home? = null
 
             for (attempt in 0 until attempts) {
                 if (attempt > 0) delay(2000)
                 val results = withContext(Dispatchers.IO) {
-                    current.addresses.map { addr ->
-                        async { knock(addr, current.token) }
-                    }.awaitAll()
+                    pairings.flatMap { p -> p.addresses.map { p to it } }
+                        .map { (p, addr) -> async { knock(addr, p.token) } }
+                        .awaitAll()
                 }
-                val ok = results.firstOrNull { it.first != null }?.first
-                if (ok != null) {
-                    matchedBase = ok
-                    break
-                }
+                val on = results.mapNotNull { it.first }
+                matched = on.firstOrNull { it.token == favourite?.token } ?: on.firstOrNull()
+                if (matched != null) break
                 lastRefused = results.any { it.second }
-                if (lastRefused) break
+                if (lastRefused && pairings.size == 1) break
             }
 
-            if (matchedBase != null) {
-                val nextHome = Home(matchedBase, current.token)
+            val nextHome = matched
+            if (nextHome != null) {
                 val changed = activeHome != nextHome
                 activeHome = nextHome
                 showWebView()
                 if (changed) {
-                    webView.loadUrl(nextHome.base)
+                    // The key travels in the address: a script set from outside can arrive after the page has looked for it.
+                    webView.loadUrl("${nextHome.base}/#pair=${nextHome.token}")
                 }
             } else {
                 if (leaveOnFail) {
@@ -411,18 +421,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun knock(address: String, token: String): Pair<String?, Boolean> {
+    private fun knock(address: String, token: String): Pair<Home?, Boolean> {
         return try {
             val conn = (URL("$address/api/pairing").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 5000
+                // A computer that is off must not hold up one that is on.
+                connectTimeout = 2500
                 readTimeout = 5000
                 setRequestProperty("Authorization", "Bearer $token")
             }
             val code = conn.responseCode
             conn.disconnect()
             when (code) {
-                200 -> address to false
+                200 -> Home(address, token) to false
                 401 -> null to true
                 else -> null to false
             }
@@ -434,9 +445,17 @@ class MainActivity : AppCompatActivity() {
     private fun forgetPairing() {
         findJob?.cancel()
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().clear().apply()
-        pairing = null
+        pairings = emptyList()
+        adding = false
         activeHome = null
         webView.loadUrl("about:blank")
+        showPairingUi(looking = false, error = null)
+    }
+
+    private fun addComputer() {
+        findJob?.cancel()
+        adding = true
+        pairUrlInput.text = null
         showPairingUi(looking = false, error = null)
     }
 
@@ -449,8 +468,8 @@ class MainActivity : AppCompatActivity() {
         webView.visibility = View.GONE
         pairContainer.visibility = View.VISIBLE
 
-        val isPaired = pairing != null
-        pairTitle.text = getString(if (isPaired) R.string.pair_looking_title else R.string.pair_title)
+        val isPaired = pairings.isNotEmpty() && !adding
+        pairTitle.text = getString(if (isPaired) R.string.pair_looking_title else if (adding) R.string.pair_forget else R.string.pair_title)
         pairSubtitle.text = getString(if (isPaired) R.string.pair_looking_subtitle else R.string.pair_subtitle)
 
         if (!error.isNullOrBlank()) {
@@ -465,27 +484,33 @@ class MainActivity : AppCompatActivity() {
         pairForm.visibility = if (!looking && !isPaired) View.VISIBLE else View.GONE
     }
 
-    private fun savePairing(p: Pairing) {
-        val obj = JSONObject().apply {
-            put("addresses", JSONArray(p.addresses))
-            put("token", p.token)
-        }
+    private fun savePairings() {
+        val list = JSONArray(pairings.map { p ->
+            JSONObject().apply {
+                put("addresses", JSONArray(p.addresses))
+                put("token", p.token)
+            }
+        })
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .edit()
-            .putString(KEY_PAIRING, obj.toString())
+            .putString(KEY_PAIRING, list.toString())
             .apply()
     }
 
-    private fun loadPairing(): Pairing? {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_PAIRING, null) ?: return null
+    private fun loadPairings(): List<Pairing> {
+        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_PAIRING, null) ?: return emptyList()
         return try {
-            val obj = JSONObject(raw)
-            val arr = obj.getJSONArray("addresses")
-            val addresses = (0 until arr.length()).map { arr.getString(it) }
-            val token = obj.getString("token")
-            if (addresses.isNotEmpty() && token.isNotBlank()) Pairing(addresses, token) else null
+            // Earlier versions kept a single computer.
+            val list = if (raw.startsWith("[")) JSONArray(raw) else JSONArray().put(JSONObject(raw))
+            (0 until list.length()).mapNotNull { i ->
+                val obj = list.getJSONObject(i)
+                val arr = obj.getJSONArray("addresses")
+                val addresses = (0 until arr.length()).map { arr.getString(it) }
+                val token = obj.getString("token")
+                if (addresses.isNotEmpty() && token.isNotBlank()) Pairing(addresses, token) else null
+            }
         } catch (_: Exception) {
-            null
+            emptyList()
         }
     }
 
@@ -502,6 +527,17 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun unpair() {
             runOnUiThread { forgetPairing() }
+        }
+
+        @JavascriptInterface
+        fun add() {
+            runOnUiThread { addComputer() }
+        }
+
+        /** The page lost its computer; another one may be on. */
+        @JavascriptInterface
+        fun lost() {
+            runOnUiThread { if (!adding) findComputer(leaveOnFail = false) }
         }
 
         @JavascriptInterface

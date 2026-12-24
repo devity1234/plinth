@@ -49,11 +49,13 @@ pub fn router(app: Shared) -> Router {
         .route("/tools/{id}/install", post(install))
         .route("/machines", get(machines))
         .route("/choices", get(choices))
+        .route("/aim", post(aim))
         .route("/designs", post(create))
         .route("/import", post(import))
         .route("/designs/{id}", patch(rename).delete(remove))
         .route("/designs/{id}/{n}/resize", post(resize))
         .route("/designs/{id}/{n}/slice", post(reslice))
+        .route("/designs/{id}/{n}/colour", post(recolour))
         .route("/designs/{id}/{n}/retry", post(retry))
         .route("/designs/{id}/{n}/cancel", post(cancel))
         .route("/files/{id}/{n}/{*name}", get(file))
@@ -115,7 +117,15 @@ async fn state(State(app): S) -> Json<Value> {
     let mut designs: Vec<Design> = app.designs.lock().values().cloned().collect();
     designs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let live = app.live.lock().clone();
-    Json(json!({ "app": app.public(), "designs": designs, "live": live, "tools": tools::list(&app), "connecting": app.connecting.lock().values().map(|c| c.status.clone()).collect::<Vec<_>>(), "views": crate::render::VIEWS.iter().map(|v| v.name).collect::<Vec<_>>(), "platform": std::env::consts::OS }))
+    Json(json!({ "app": app.public(), "designs": designs, "live": live, "tools": tools::list(&app), "connecting": app.connecting.lock().values().map(|c| c.status.clone()).collect::<Vec<_>>(), "views": crate::render::VIEWS.iter().map(|v| v.name).collect::<Vec<_>>(), "computer": computer(), "platform": std::env::consts::OS }))
+}
+
+/// What this computer calls itself, so a phone paired with several can say which one it is using.
+fn computer() -> String {
+    let file = || std::fs::read_to_string("/etc/hostname").ok();
+    let ask = || String::from_utf8(std::process::Command::new("hostname").output().ok()?.stdout).ok();
+    let name = std::env::var("COMPUTERNAME").ok().or_else(file).or_else(ask).unwrap_or_default();
+    name.trim().trim_end_matches(".local").to_string()
 }
 
 async fn events(State(app): S, up: WebSocketUpgrade) -> Response {
@@ -188,6 +198,12 @@ async fn choices(State(app): S, Query(q): Query<HashMap<String, String>>) -> Ans
     Ok(Json(p.choices(q.get("machine").context("which machine?")?)))
 }
 
+/// The settings a goal stands for, so the person sees them before anything is made.
+async fn aim(State(app): S, Json(mut o): Json<SliceOptions>) -> Answer {
+    slicer::aim(&*slicer::load(&app)?, &mut o);
+    Ok(Json(serde_json::to_value(o)?))
+}
+
 // ---------------------------------------------------------------- designs
 
 #[derive(Deserialize)]
@@ -235,14 +251,22 @@ fn save_images(app: &App, id: &str, n: u32, images: &[String]) -> Result<Vec<Str
         .collect()
 }
 
-/// The options a new design starts with: the defaults, matched to the printer it will go to.
-fn starting_options(app: &App, printer: Option<&str>, given: Option<SliceOptions>) -> SliceOptions {
-    let mut o = given.unwrap_or(app.settings().defaults);
-    if let Some(p) = printer.and_then(|id| app.printer(id)) {
-        o.machine = p.machine;
-        if let Ok(profiles) = slicer::load(app) {
-            slicer::fit_options(&profiles, &mut o);
-        }
+/// The options a new design starts with: the defaults, matched to its goal and the printer it will go to.
+/// `old` is what the version it builds on was made with.
+pub fn starting_options(app: &App, printer: Option<&str>, given: Option<SliceOptions>, old: Option<&SliceOptions>) -> SliceOptions {
+    let mut o = given.or(old.cloned()).unwrap_or(app.settings().defaults);
+    let printer = printer.and_then(|id| app.printer(id));
+    if let Some(p) = &printer {
+        o.machine = p.machine.clone();
+    }
+    let Ok(profiles) = slicer::load(app) else { return o };
+    slicer::fit_options(&profiles, &mut o);
+    if !o.by_hand && old.is_none_or(|x| x.goal != o.goal) {
+        slicer::aim(&profiles, &mut o);
+    }
+    // What is in the printer is the best guess until the AI has seen what it is for.
+    if let Some(f) = printer.filter(|_| o.auto_material).and_then(|p| app.live.lock().get(&p.id)?.filaments.get(p.tool as usize).cloned()).filter(|f| f.loaded) {
+        slicer::use_plastic(&profiles, &mut o, &f.material);
     }
     o
 }
@@ -267,7 +291,7 @@ async fn create(State(app): S, Json(c): Json<Create>) -> Answer {
             n = if f.remix { 1 } else { src.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1 };
             // An edit keeps the engine: the script it changes is written for that one.
             let engine = if old.engine == Engine::Import { Engine::Blender } else { old.engine };
-            let options = starting_options(&app, c.print_on.as_deref(), c.options.or(Some(old.options.clone())));
+            let options = starting_options(&app, c.print_on.as_deref(), c.options, Some(&old.options));
             let mut v = pipeline::blank_version(n, prompt, if f.remix { Kind::Remix } else { Kind::Edit }, engine, Some(c.pick), options);
             v.images = save_images(&app, &id, n, &c.images)?;
             v.auto_print = c.print_on;
@@ -283,7 +307,7 @@ async fn create(State(app): S, Json(c): Json<Create>) -> Answer {
         None => {
             id = uuid::Uuid::new_v4().simple().to_string();
             n = 1;
-            let options = starting_options(&app, c.print_on.as_deref(), c.options);
+            let options = starting_options(&app, c.print_on.as_deref(), c.options, None);
             let title: String = prompt.chars().take(48).collect();
             let mut v = pipeline::blank_version(1, prompt, Kind::Prompt, engine, Some(c.pick), options);
             v.images = save_images(&app, &id, 1, &c.images)?;
@@ -461,6 +485,27 @@ async fn reslice(State(app): S, Path((id, n)): Path<(String, u32)>, Json(o): Jso
         app.edit_version(&id, n, |v| v.options = o);
     }
     pipeline::spawn(&app, &id, n, pipeline::From::Slice);
+    done()
+}
+
+/// Another colour of the same plastic changes nothing about the lines, so nothing is sliced again.
+async fn recolour(State(app): S, Path((id, n)): Path<(String, u32)>, Json(c): Json<String>) -> Answer {
+    if c.len() != 7 || !c.starts_with('#') || !c[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail_with("That is not a colour")?;
+    }
+    if app.version(&id, n).context("That version is gone")?.status == Status::Working {
+        bail_with("This version is still being worked on")?;
+    }
+    // The picture first: the window asks for it as soon as it hears about the new colour.
+    let (dir, hex) = (app.folder(&id, n), c.clone());
+    if dir.join("model.stl").is_file() {
+        tokio::task::spawn_blocking(move || crate::render::write_thumb(&crate::mesh::Mesh::load(&dir.join("model.stl"))?, &dir.join("thumb.png"), crate::render::parse_hex(&hex))).await??;
+    }
+    app.edit_version(&id, n, |v| {
+        for o in [Some(&mut v.options), v.slice.as_mut().map(|s| &mut s.options)].into_iter().flatten() {
+            (o.colour, o.auto_colour) = (c.clone(), false);
+        }
+    });
     done()
 }
 

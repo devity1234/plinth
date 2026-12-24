@@ -7,7 +7,7 @@ import type { Check, Design, Job, Options, Stage, StageState, Version } from "./
 import { ago, cn, duration, num, plain, plateOf } from "./lib/utils";
 import { effortName, ProviderIcon } from "./ModelPicker";
 import { PrintDialog } from "./PrintDialog";
-import { Slicing } from "./Slicing";
+import { Colour, GOALS, Slicing } from "./Slicing";
 import { Button, IconButton, Menu, MenuItem, Modal, Select, Slider } from "./ui/kit";
 import type { Moment } from "./studio-scene";
 import type { Angle, Play } from "./Viewer";
@@ -170,7 +170,7 @@ export function Thumb({ design, version, className }: { design: Design; version:
   const done = version.stages[0].state === "passed";
   return (
     <span className={cn("grid shrink-0 place-items-center overflow-hidden bg-bench", className)}>
-      {done ? <img src={fileUrl(design.id, version.n, "thumb.png", `&a=${version.attempt}${version.stages[1].state}`)} alt="" loading="lazy" className="size-full object-contain" onError={(e) => (e.currentTarget.style.visibility = "hidden")} onLoad={(e) => (e.currentTarget.style.visibility = "")} /> : <Beads version={version} className="w-1/2" />}
+      {done ? <img src={fileUrl(design.id, version.n, "thumb.png", `&a=${version.attempt}${version.stages[1].state}${version.options.colour.slice(1)}`)} alt="" loading="lazy" className="size-full object-contain" onError={(e) => (e.currentTarget.style.visibility = "hidden")} onLoad={(e) => (e.currentTarget.style.visibility = "")} /> : <Beads version={version} className="w-1/2" />}
     </span>
   );
 }
@@ -271,7 +271,8 @@ function Panel({ design, version: v, job, onAngle, onColour }: { design: Design;
 
         {v.notes && <Section title="Notes from the AI"><p className="whitespace-pre-line text-muted-foreground">{v.notes}</p></Section>}
         {v.params.length > 0 && !working && <Sizes v={v} base={base} design={design} />}
-        {v.stages[2].state !== "idle" && !working && <Reslice v={v} base={base} onColour={onColour} />}
+        {v.stages[2].state !== "idle" && !working && <Paint v={v} base={base} onColour={onColour} />}
+        {v.stages[2].state !== "idle" && !working && <Reslice v={v} base={base} />}
         {v.log.length > 0 && (
           <Section title="What was fixed on the way">
             <ul className="grid gap-1.5 text-[13px] text-muted-foreground">{v.log.map((l, i) => <li key={i}>{l}</li>)}</ul>
@@ -450,7 +451,21 @@ function Sizes({ v, base, design }: { v: Version; base: string; design: Design }
   );
 }
 
-function Reslice({ v, base, onColour }: { v: Version; base: string; onColour: (c: string | null) => void }) {
+/** Changes the colour at once: another colour prints with the same lines. */
+function Paint({ v, base, onColour }: { v: Version; base: string; onColour: (c: string | null) => void }) {
+  const [now, setNow] = useState(v.options.colour);
+  useEffect(() => setNow(v.options.colour), [v.options.colour]);
+  // The colour field fires on every step; save once it rests.
+  useEffect(() => {
+    if (now === v.options.colour) return;
+    onColour(now);
+    const t = setTimeout(() => void attempt(() => api(`${base}/colour`, "POST", now)).then(() => onColour(null)), 350);
+    return () => clearTimeout(t);
+  }, [now]);
+  return <Section title="Colour"><Colour value={now} machine={v.options.machine} onChange={setNow} /></Section>;
+}
+
+function Reslice({ v, base }: { v: Version; base: string }) {
   const [o, setO] = useState<Options>(v.options);
   useEffect(() => setO(v.options), [v.options]);
   const [open, setOpen] = useState(false);
@@ -458,14 +473,17 @@ function Reslice({ v, base, onColour }: { v: Version; base: string; onColour: (c
   return (
     <Section title="How it prints" extra={<Button small look="ghost" onClick={() => setOpen(!open)}>{open ? "Hide" : "Change"}</Button>}>
       {!open ? (
-        <p className="text-muted-foreground">{plain(v.options.material)}, {plain(v.options.quality)}, {v.options.infill}% infill{v.slice?.supports ? ", with supports" : ""}</p>
+        <div className="text-muted-foreground">
+          <p><span className="font-medium text-foreground">{GOALS[v.options.goal][0]}.</span> {plain(v.options.material)}, {plain(v.options.quality)}, {v.options.hollow ? "hollow inside" : `${v.options.infill}% infill`}{v.options.walls > 0 && `, ${v.options.walls} walls`}{v.slice?.supports ? ", with supports" : ""}</p>
+          {v.why && <p className="mt-1.5">{v.why}</p>}
+        </div>
       ) : (
         <>
-          <Slicing value={o} onChange={(x) => { setO(x); onColour(x.colour); }} />
+          <Slicing value={o} onChange={setO} colour={false} />
           {changed && (
             <div className="mt-4 flex gap-2">
               <Button small look="solid" onClick={() => attempt(() => api(`${base}/slice`, "POST", o), "Slicing again")}>Slice with these</Button>
-              <Button small look="ghost" onClick={() => { setO(v.options); onColour(null); }}>Reset</Button>
+              <Button small look="ghost" onClick={() => setO(v.options)}>Reset</Button>
             </div>
           )}
         </>

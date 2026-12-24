@@ -116,6 +116,99 @@ impl Profiles {
     }
 }
 
+/// The number a layer profile starts with: “0.24mm Standard @…”.
+pub fn layer_of(quality: &str) -> f32 {
+    quality.split("mm").next().and_then(|x| x.trim().parse().ok()).unwrap_or(0.2)
+}
+
+/// The kind of plastic in a filament profile, like PLA or PETG.
+fn kind_of(p: &Profiles, material: &str) -> String {
+    p.flat("filament", material).ok().and_then(|f| f.get("filament_type").and_then(|t| t.as_str().or(t[0].as_str()).map(str::to_uppercase))).unwrap_or_default()
+}
+
+/// Every kind of plastic this machine has settings for, without the ones that only hold prints up.
+pub fn plastics(p: &Profiles, machine: &str) -> Vec<String> {
+    let mut v: Vec<_> = p.fitting("filament", machine).iter().filter(|m| !m.contains("Support")).map(|m| kind_of(p, m)).filter(|k| !k.is_empty() && !["PVA", "BVOH"].contains(&k.as_str())).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Changes the plastic to one of this kind, keeping the one already chosen if it is that kind.
+pub fn use_plastic(p: &Profiles, o: &mut SliceOptions, kind: &str) {
+    let kind = kind.trim().to_uppercase();
+    if kind.is_empty() || kind_of(p, &o.material) == kind {
+        return;
+    }
+    let list: Vec<String> = p.fitting("filament", &o.machine).into_iter().filter(|m| !m.contains("Support") && kind_of(p, m) == kind).collect();
+    let stem = |s: &str| s.split('@').next().unwrap_or("").trim().to_uppercase();
+    // The plain kind first: nobody wants the wood or the glow version by surprise.
+    let plain = [format!("SNAPMAKER {kind} BASIC"), format!("SNAPMAKER {kind}"), format!("GENERIC {kind}")];
+    if let Some(m) = plain.iter().find_map(|w| list.iter().find(|m| stem(m) == *w)).or(list.first()) {
+        o.material = m.clone();
+    }
+}
+
+/// The plainest layer profile closest to this height.
+pub fn use_layer(p: &Profiles, o: &mut SliceOptions, height: f32) {
+    let far = |q: &String| ((layer_of(q) - height).abs() * 1000.0) as u32 * 2 + u32::from(!q.contains("Standard"));
+    if let Some(q) = p.fitting("process", &o.machine).into_iter().filter(|q| !q.contains("Color Mixing")).min_by_key(far) {
+        o.quality = q;
+    }
+}
+
+/// Sets what a goal stands for. Measured on a 90 g phone stand: Plastic saves 30 % of the plastic and 27 % of the
+/// time, Time saves 36 % of the time, and Mix sits between them.
+pub fn aim(p: &Profiles, o: &mut SliceOptions) {
+    let nozzle = p.bed(&o.machine).map_or(0.4, |b| b.nozzle);
+    let (layer, infill, walls, hollow) = match o.goal {
+        Goal::Normal => return,
+        Goal::Mix => (0.6, 12, 0, true),
+        Goal::Plastic => (0.5, 10, 0, true),
+        Goal::Time => (0.7, 10, 0, true),
+        Goal::Strong => (0.5, 30, 4, false),
+    };
+    (o.infill, o.walls, o.hollow, o.by_hand) = (infill, walls, hollow, false);
+    use_layer(p, o, layer * nozzle);
+}
+
+/// What the AI picked for one design. Everything it left out stays as it was.
+#[derive(Debug, Default, PartialEq, Clone)]
+pub struct Choice {
+    pub plastic: Option<String>,
+    pub layer: Option<f32>,
+    pub infill: Option<u8>,
+    pub walls: Option<u8>,
+    pub hollow: Option<bool>,
+    pub colour: Option<String>,
+}
+
+/// Takes over the AI's choice, only where the person left the choice to it, and within what prints well.
+pub fn choose(p: &Profiles, o: &mut SliceOptions, c: &Choice) {
+    if let Some(k) = c.plastic.as_deref().filter(|_| o.auto_material) {
+        use_plastic(p, o, k);
+    }
+    if let Some(c) = c.colour.clone().filter(|_| o.auto_colour) {
+        o.colour = c;
+    }
+    if o.goal == Goal::Normal || o.by_hand {
+        return;
+    }
+    if let Some(h) = c.layer {
+        let nozzle = p.bed(&o.machine).map_or(0.4, |b| b.nozzle);
+        use_layer(p, o, h.clamp(nozzle * 0.2, nozzle * 0.7));
+    }
+    if let Some(i) = c.infill {
+        o.infill = i.clamp(5, 60);
+    }
+    if let Some(w) = c.walls {
+        o.walls = w.clamp(2, 6);
+    }
+    if let Some(h) = c.hollow {
+        o.hollow = h;
+    }
+}
+
 /// Swaps in a material or quality that exists for the machine when the chosen one does not.
 pub fn fit_options(p: &Profiles, o: &mut SliceOptions) {
     let nearest = |list: Vec<String>, want: &str, fallback: &str| {
@@ -135,6 +228,12 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats) -> Re
     let supports = o.supports.unwrap_or(stats.needs_supports);
     let mut process = p.flat("process", &o.quality)?;
     process.insert("sparse_infill_density".into(), json!(format!("{}%", o.infill.min(100))));
+    if o.hollow {
+        process.insert("sparse_infill_pattern".into(), json!("lightning"));
+    }
+    if o.walls > 0 {
+        process.insert("wall_loops".into(), json!(o.walls.min(10).to_string()));
+    }
     process.insert("enable_support".into(), json!(if supports { "1" } else { "0" }));
     if supports {
         process.insert("support_type".into(), json!("tree(auto)"));

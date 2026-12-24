@@ -9,7 +9,7 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        PlinthPage(home: home, bridge: bridge, lost: {
+        PlinthPage(home: home, bridge: bridge, computer: computer, lost: {
             Task {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if await computer.find(leave: true) { bridge.page?.load(URLRequest(url: home.base)) }
@@ -55,6 +55,7 @@ final class Bridge: ObservableObject {
 private struct PlinthPage: UIViewRepresentable {
     let home: Home
     let bridge: Bridge
+    let computer: Computer
     let lost: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -90,8 +91,14 @@ private struct PlinthPage: UIViewRepresentable {
         init(_ view: PlinthPage) { self.view = view }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            if let body = message.body as? [String: Any], let text = body["browse"] as? String, let url = URL(string: text), url.scheme == "https" {
+            guard let body = message.body as? [String: Any] else { return }
+            if let text = body["browse"] as? String, let url = URL(string: text), url.scheme == "https" {
                 view.bridge.site = Bridge.Site(url: url)
+            } else if body["add"] != nil {
+                view.computer.adding = true
+            } else if body["lost"] != nil {
+                // This computer went to sleep; another one may be on.
+                Task { await view.computer.find() }
             }
         }
 

@@ -11,6 +11,7 @@ struct PlinthApp: App {
             Group {
                 if let home = computer.home {
                     HomeView(home: home, computer: computer).id(home)
+                        .sheet(isPresented: $computer.adding) { PairView(computer: computer) }
                 } else {
                     PairView(computer: computer)
                 }

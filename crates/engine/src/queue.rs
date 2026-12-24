@@ -171,6 +171,11 @@ fn next(app: &App, p: &Printer, live: &Live) -> Option<Job> {
 
 async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
     edit_job(app, &job.id, |j| j.state = JobState::Sending);
+    let mut p = p.clone();
+    if let Some(v) = app.version(&job.design, job.version) {
+        p.tool = printers::toolhead(&p, live, &v.options);
+    }
+    let p = &p;
     let r = async {
         let material = app.version(&job.design, job.version).and_then(|v| v.slice).context("The sliced file is gone. Slice it again.")?.options.material;
         if let Some(why) = printers::wrong_filament(p, live, &material) {

@@ -10,7 +10,7 @@
     <string name="pair_token_hint">Pairing token</string>
     <string name="pair_connect">Connect</string>
     <string name="pair_retry">Try again</string>
-    <string name="pair_forget">Use another computer</string>
+    <string name="pair_forget">Add another computer</string>
     <string name="pair_or_manual">Or enter host and token manually</string>
     <string name="pair_error_invalid">That is not a valid Plinth pairing link or host/token.</string>
     <string name="pair_error_refused">Your computer no longer knows this phone. Pair it again.</string>

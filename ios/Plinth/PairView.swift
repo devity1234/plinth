@@ -16,7 +16,7 @@ struct PairView: View {
                 .resizable()
                 .frame(width: 60, height: 60)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            Text(computer.isPaired ? "Looking for your computer" : "Connect to your computer")
+            Text(computer.isPaired ? "Looking for your computer" : computer.knowsOthers ? "Add another computer" : "Connect to your computer")
                 .font(.title.weight(.semibold))
             Text(computer.problem ?? (computer.isPaired
                 ? "This takes a moment."
@@ -28,7 +28,7 @@ struct PairView: View {
             } else if computer.isPaired {
                 Button { Task { await computer.find() } } label: { wide("Try again") }
                     .buttonStyle(.borderedProminent)
-                Button { computer.forget() } label: { wide("Use another computer") }
+                Button { computer.adding = true } label: { wide("Add another computer") }
                     .buttonStyle(.bordered)
             } else {
                 if DataScannerViewController.isSupported {
@@ -48,6 +48,10 @@ struct PairView: View {
                 }
                 .padding(14)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                if computer.knowsOthers {
+                    Button { computer.adding = false } label: { wide("Back") }
+                        .buttonStyle(.bordered)
+                }
             }
         }
         .controlSize(.large)
@@ -73,7 +77,7 @@ struct PairView: View {
 
     private func wide(_ text: String) -> some View {
         Text(text)
-            .foregroundStyle(text == "Use another computer" ? Color.primary : Color(uiColor: .systemBackground))
+            .foregroundStyle(text == "Add another computer" || text == "Back" ? Color.primary : Color(uiColor: .systemBackground))
             .frame(maxWidth: .infinity)
     }
 }

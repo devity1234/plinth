@@ -43,7 +43,17 @@ impl App {
     pub fn open(dir: PathBuf) -> Result<Shared> {
         std::fs::create_dir_all(dir.join("designs"))?;
         let mut saved: Saved = match std::fs::read(dir.join("app.json")) {
-            Ok(b) => serde_json::from_slice(&b).context("app.json is damaged")?,
+            Ok(b) => {
+                let raw: serde_json::Value = serde_json::from_slice(&b).context("app.json is damaged")?;
+                // Saved before there were goals: new designs start with the usual one, everything else stays.
+                let older = raw["settings"]["defaults"].is_object() && raw["settings"]["defaults"]["goal"].is_null();
+                let mut s: Saved = serde_json::from_value(raw).context("app.json is damaged")?;
+                if older {
+                    let d = &mut s.settings.defaults;
+                    (d.goal, d.auto_material, d.auto_colour) = (Goal::Mix, true, true);
+                }
+                s
+            }
             Err(_) => Saved::default(),
         };
         if saved.token.is_empty() {

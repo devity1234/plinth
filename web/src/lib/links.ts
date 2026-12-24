@@ -1,9 +1,19 @@
 import { api, attempt, go, toast, use } from "./store";
 import type { Page } from "./types";
 
-/** Which shell this page runs in. A plain browser has none and can't catch a site's own buttons. */
-export const shell = (window as { __PLINTH__?: { shell?: "desktop" | "ios" } }).__PLINTH__?.shell;
-type Native = { webkit?: { messageHandlers?: { plinth?: { postMessage(m: unknown): void } } } };
+type Native = { __PLINTH__?: { shell?: "desktop" | "ios" }; webkit?: { messageHandlers?: { plinth?: { postMessage(m: unknown): void } } }; PlinthAndroid?: { add?(): void; lost?(): void } };
+const native = window as Native;
+/** Whether a model site can open inside Plinth, where the site's own buttons are caught. */
+export const shell = native.__PLINTH__?.shell === "desktop" || native.__PLINTH__?.shell === "ios" ? native.__PLINTH__.shell : undefined;
+export const phone = shell === "ios" || !!native.PlinthAndroid;
+
+/** Tells the phone app to pair one more computer, or that this one is gone and another may be on. */
+export function tellPhone(what: "add" | "lost") {
+  if (native.PlinthAndroid) native.PlinthAndroid[what]?.();
+  else if (shell === "ios") native.webkit?.messageHandlers?.plinth?.postMessage({ [what]: true });
+}
+
+use.subscribe((s, was) => { if (s.link === "lost" && was.link !== "lost") tellPhone("lost"); });
 
 /** The address, when the text is nothing but a link. */
 export function linkIn(text: string): string | null {
@@ -32,7 +42,7 @@ export function landed(ids: string[]) {
 
 /** Opens a model site where Plinth can catch its download and "open in slicer" buttons. */
 export function openSite(url: string) {
-  if (shell === "ios") (window as Native).webkit?.messageHandlers?.plinth?.postMessage({ browse: url });
+  if (shell === "ios") native.webkit?.messageHandlers?.plinth?.postMessage({ browse: url });
   else if (shell === "desktop") void attempt(() => api("/browse", "POST", { url }));
   else open(url, "_blank", "noreferrer");
 }

@@ -4,6 +4,7 @@ pub mod agents;
 pub mod checks;
 pub mod cloud;
 pub mod connect;
+pub mod devices;
 pub mod links;
 pub mod mesh;
 pub mod model;

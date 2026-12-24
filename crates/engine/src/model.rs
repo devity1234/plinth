@@ -86,9 +86,39 @@ pub struct Param {
     pub step: Option<f64>,
 }
 
+/// What the person cares about most. The AI designs for it and picks print settings that serve it.
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Goal {
+    /// Exactly the settings the person chose, nothing tuned.
+    #[default]
+    Normal,
+    Mix,
+    Plastic,
+    Time,
+    Strong,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SliceOptions {
+    #[serde(default)]
+    pub goal: Goal,
+    /// The AI picks the plastic, from what is loaded where that is known.
+    #[serde(default)]
+    pub auto_material: bool,
+    /// The AI picks the colour too, until the person does.
+    #[serde(default)]
+    pub auto_colour: bool,
+    /// The person changed layers, infill, walls or the inside themselves, so the AI leaves those alone.
+    #[serde(default)]
+    pub by_hand: bool,
+    /// Air inside, with thin branches only where a top surface needs holding up.
+    #[serde(default)]
+    pub hollow: bool,
+    /// Lines around the outside. 0 is what the layer profile says.
+    #[serde(default)]
+    pub walls: u8,
     /// Orca profile names.
     pub machine: String,
     pub material: String,
@@ -142,6 +172,9 @@ pub struct Version {
     #[serde(default)]
     pub issues: Vec<Issue>,
     pub options: SliceOptions,
+    /// Why the AI picked these print settings.
+    #[serde(default)]
+    pub why: String,
     pub slice: Option<Slice>,
     /// The user looked at the model and said yes. Without this it never gets into a print queue.
     #[serde(default)]
@@ -316,6 +349,12 @@ impl Default for Settings {
             price_per_kg: 20.0,
             currency: "$".into(),
             defaults: SliceOptions {
+                goal: Goal::Mix,
+                auto_material: true,
+                auto_colour: true,
+                by_hand: false,
+                hollow: false,
+                walls: 0,
                 machine: "Snapmaker U1 (0.4 nozzle)".into(),
                 material: "Snapmaker PLA SnapSpeed @U1 0.4 nozzle".into(),
                 quality: "0.20mm Standard @Snapmaker U1 (0.4 nozzle)".into(),

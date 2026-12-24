@@ -1,13 +1,14 @@
-import { ArrowUpIcon, BoxIcon, PaperclipIcon, PrinterIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, BoxIcon, PaperclipIcon, PrinterIcon, SlidersHorizontalIcon, SquareIcon, XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, attempt, focusComposer, go, setPick, takeFiles, parts, use } from "./lib/store";
 import { follow, linkIn } from "./lib/links";
-import type { Design, Engine, Version } from "./lib/types";
+import type { Design, Engine, Options, Version } from "./lib/types";
 import { cn } from "./lib/utils";
 import { ModelPicker } from "./ModelPicker";
+import { GOALS, goals, Slicing } from "./Slicing";
 import { ComposerControl, ComposerControlIcon } from "./t3/ComposerControl";
 import { composerMainSurfaceClassName, ComposerSurface } from "./t3/ComposerSurface";
-import { Menu, MenuItem } from "./ui/kit";
+import { Button, Menu, MenuItem, Modal } from "./ui/kit";
 
 const ENGINES: Record<"auto" | "cad" | "blender", [string, string]> = {
   auto: ["Best tool", "Picks for you"],
@@ -21,6 +22,11 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
   // Where it goes once the user approves it. Nothing prints before that.
   const [printOn, setPrintOn] = useState<string | null | undefined>(undefined);
   const [sending, setSending] = useState(false);
+  // Print settings for this one design. Null: what it was made with, or the ones from Settings.
+  const [own, setOwn] = useState<Options | null>(null);
+  const [tuning, setTuning] = useState(false);
+  const usual = use((s) => s.settings?.defaults);
+  const options = own ?? version?.options ?? usual;
   const area = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const editing = !!design && !!version;
@@ -28,7 +34,10 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
   const link = linkIn(draft);
   const working = version?.status === "working";
 
-  useEffect(() => setPrintOn(undefined), [design?.id]);
+  useEffect(() => {
+    setPrintOn(undefined);
+    setOwn(null);
+  }, [design?.id, version?.n]);
   useLayoutEffect(() => {
     const t = area.current!;
     t.style.height = "0";
@@ -47,12 +56,14 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
         engine: engine as Engine,
         images,
         printOn: target?.id ?? null,
+        options: own,
         from: editing ? { design: design.id, version: version.n, remix } : null,
       }),
     );
     setSending(false);
     if (r) {
       use.setState({ draft: "", images: [] });
+      setOwn(null);
       go({ name: "studio", design: r.id, version: r.version });
     }
   };
@@ -129,6 +140,26 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
                 ))}
               </Menu>
             )}
+            {options && (
+              <Menu
+                trigger={
+                  <ComposerControl className="h-8 gap-2 px-2.5 text-sm text-foreground/80" aria-label={`Optimize for: ${GOALS[options.goal][0]}`} title="What the print is optimized for">
+                    <ComposerControlIcon icon={SlidersHorizontalIcon} />
+                    <span className="hidden @[40rem]/composer-surface:inline">{GOALS[options.goal][0]}</span>
+                  </ComposerControl>
+                }
+              >
+                {goals.map((g) => (
+                  <MenuItem key={g} onClick={() => setOwn({ ...options, goal: g, byHand: false })} className="h-auto py-1.5">
+                    <span className="grid">
+                      <span className={cn(g === options.goal && "font-semibold")}>{GOALS[g][0]}</span>
+                      <span className="text-[13px] text-muted-foreground">{GOALS[g][1]}</span>
+                    </span>
+                  </MenuItem>
+                ))}
+                <MenuItem onClick={() => setTuning(true)} className="mt-1 rounded-t-none border-t">Plastic, layers and more</MenuItem>
+              </Menu>
+            )}
             {printers.length > 0 && (
               <Menu
                 trigger={
@@ -162,6 +193,15 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
           </div>
         </div>
       </ComposerSurface.Host>
+      {options && (
+        <Modal open={tuning} onClose={() => setTuning(false)} title={editing ? "Print settings for this change" : "Print settings for this design"}>
+          <Slicing value={options} onChange={setOwn} />
+          <div className="mt-5 flex justify-end gap-2">
+            {own && <Button look="ghost" onClick={() => setOwn(null)}>Reset</Button>}
+            <Button look="solid" onClick={() => setTuning(false)}>Done</Button>
+          </div>
+        </Modal>
+      )}
     </ComposerSurface.Shell>
   );
 }

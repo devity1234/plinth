@@ -116,6 +116,27 @@ fn filaments(c: &Value) -> Vec<Filament> {
         .collect()
 }
 
+/// Whether a toolhead holds the plastic a print was sliced for: “PETG” fits “Snapmaker PETG-CF @U1”.
+fn holds(f: &Filament, material: &str) -> bool {
+    let base = f.material.to_uppercase();
+    let base = base.split([' ', '-']).next().unwrap_or("");
+    f.loaded && !base.is_empty() && material.split('@').next().unwrap_or("").to_uppercase().split([' ', '-']).any(|w| w == base)
+}
+
+/// The toolhead a print should use. Where Plinth picks the plastic, that is the loaded one with the right plastic
+/// and the closest colour; otherwise the one the person chose for this printer. Watch.tsx shows the same choice.
+pub fn toolhead(p: &Printer, live: &Live, o: &SliceOptions) -> u8 {
+    if !o.auto_material || !p.machine.contains("U1") {
+        return p.tool;
+    }
+    let far = |f: &Filament| {
+        let (a, b) = (crate::render::parse_hex(&f.colour), crate::render::parse_hex(&o.colour));
+        (0..3).map(|i| a[i].abs_diff(b[i]) as u32).sum::<u32>()
+    };
+    let fits = live.filaments.iter().enumerate().filter(|(_, f)| holds(f, &o.material));
+    fits.min_by_key(|(i, f)| (far(f), *i != p.tool as usize)).map_or(p.tool, |(i, _)| i as u8)
+}
+
 /// Printing PLA settings into PETG ruins the print at best, so a known mismatch stops the job.
 pub fn wrong_filament(p: &Printer, live: &Live, material: &str) -> Option<String> {
     let f = live.filaments.get(p.tool as usize)?;
@@ -123,10 +144,7 @@ pub fn wrong_filament(p: &Printer, live: &Live, material: &str) -> Option<String
     if !f.loaded {
         return Some(format!("Toolhead {n} has no filament loaded"));
     }
-    let words: Vec<String> = material.split('@').next().unwrap_or("").split([' ', '-']).map(str::to_uppercase).collect();
-    let held = f.material.to_uppercase();
-    let base = held.split([' ', '-']).next().unwrap_or("").to_string();
-    (!base.is_empty() && !words.contains(&base)).then(|| format!("Toolhead {n} holds {}, but this was sliced for {}. Pick another toolhead or slice it again.", f.material, material.split('@').next().unwrap_or("").trim()))
+    (!f.material.trim().is_empty() && !holds(f, material)).then(|| format!("Toolhead {n} holds {}, but this was sliced for {}. Pick another toolhead or slice it again.", f.material, material.split('@').next().unwrap_or("").trim()))
 }
 
 /// Reads a printer file back, to show a print that was started somewhere else. Changes nothing on the printer.
@@ -405,5 +423,18 @@ mod tests {
         assert!(wrong_filament(&p, &l, "Snapmaker PLA @U1").unwrap().contains("no filament"));
         p.tool = 3;
         assert!(wrong_filament(&p, &l, "Snapmaker PLA @U1").is_none());
+    }
+
+    #[test]
+    fn finds_the_toolhead_with_the_right_plastic_and_colour() {
+        let l = klipper_live(&json!({ "print_task_config": { "filament_type": ["PLA", "TPU", "PLA", "PLA"], "filament_vendor": ["", "", "", ""], "filament_color_rgba": ["000000FF", "FF0000FF", "E03020FF", "FF0000FF"], "filament_exist": [true, true, true, false] } }));
+        let p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true };
+        let o = |material: &str, colour: &str, auto_material| SliceOptions { material: material.into(), colour: colour.into(), auto_material, ..Settings::default().defaults };
+        // Red PLA: not the red TPU, and not the empty toolhead.
+        assert_eq!(toolhead(&p, &l, &o("Snapmaker PLA Basic @U1", "#FF0000", true)), 2);
+        assert_eq!(toolhead(&p, &l, &o("Generic TPU @U1", "#000000", true)), 1);
+        // Nothing fits, or the person chose the plastic: the toolhead they set stays, and the plastic check decides.
+        assert_eq!(toolhead(&p, &l, &o("Generic PETG @U1", "#FF0000", true)), 0);
+        assert_eq!(toolhead(&p, &l, &o("Snapmaker PLA Basic @U1", "#FF0000", false)), 0);
     }
 }

@@ -1,6 +1,6 @@
 //! Prompt in, printable file out: design, three quality checks, repair, slice, queue.
 
-use crate::{agents, checks, mesh::Mesh, model::*, queue, render, slicer, store::*, tools};
+use crate::{agents, checks, devices, mesh::Mesh, model::*, queue, render, slicer, store::*, tools};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::{
@@ -30,6 +30,7 @@ pub fn blank_version(n: u32, prompt: String, kind: Kind, engine: Engine, pick: O
         stats: None,
         issues: vec![],
         options,
+        why: String::new(),
         slice: None,
         approved: false,
         auto_print: None,
@@ -106,6 +107,8 @@ struct Reply {
     title: String,
     engine: Engine,
     notes: String,
+    print: slicer::Choice,
+    why: String,
     script: String,
 }
 
@@ -193,7 +196,17 @@ impl Job {
             let r = self.design(first, feedback).await?;
             std::fs::write(dir.join("model.py"), &r.script)?;
             let base_title = first.kind != Kind::Edit;
-            self.edit(|v| (v.engine, v.notes) = (r.engine, r.notes.clone()));
+            let profiles = slicer::load(&self.app).ok();
+            self.edit(|v| {
+                (v.engine, v.notes) = (r.engine, r.notes.clone());
+                if let Some(p) = &profiles {
+                    let before = v.options.clone();
+                    slicer::choose(p, &mut v.options, &r.print);
+                    // A reason without a choice of its own would only confuse.
+                    let chose = v.options != before || v.options.auto_material || v.options.auto_colour || (v.options.goal != Goal::Normal && !v.options.by_hand);
+                    v.why = if chose { r.why.clone() } else { String::new() };
+                }
+            });
             if base_title && !r.title.is_empty() {
                 self.app.edit_design(&self.id, |d| d.title = r.title.clone());
             }
@@ -312,9 +325,13 @@ impl Job {
     async fn design(&self, v: &Version, feedback: &str) -> Result<Reply> {
         let pick = v.pick.clone().context("Pick an AI first")?;
         let dir = self.dir();
-        let bed = slicer::load(&self.app).and_then(|p| p.bed(&v.options.machine)).map(|b| b.size).unwrap_or([264.0, 264.0, 270.0]);
-        let mut q = format!("Build space: {:.0} × {:.0} × {:.0} mm. Material: {}.\n", bed[0], bed[1], bed[2], v.options.material.split('@').next().unwrap_or("PLA").trim());
         let story = self.story(v);
+        // An earlier try may have changed the settings, so they are read again.
+        let mut q = self.printing(&self.get()?);
+        let sizes = devices::facts(&story.join("\n"));
+        if !sizes.is_empty() {
+            q += &format!("\nReal sizes in mm, measured by the makers. Use exactly these:\n- {}\n\n", sizes.join("\n- "));
+        }
         let has_base = dir.join("base.stl").is_file();
         let engine = if has_base { Engine::Blender } else { v.engine };
         match engine {
@@ -372,6 +389,62 @@ impl Job {
         Ok(r)
     }
 
+    /// How this will be printed, in words the AI can design for.
+    fn printing(&self, v: &Version) -> String {
+        let o = &v.options;
+        let profiles = slicer::load(&self.app).ok();
+        let bed = profiles.as_ref().and_then(|p| p.bed(&o.machine).ok()).unwrap_or(checks::Bed { size: [264.0, 264.0, 270.0], nozzle: 0.4 });
+        let plastic = o.material.split('@').next().unwrap_or("PLA").trim();
+        let line = bed.nozzle * 1.05;
+        let mut q = format!(
+            "Build space: {:.0} × {:.0} × {:.0} mm.\nPrint settings: {plastic}, {:.2} mm layers, {:.1} mm nozzle (one line is {line:.2} mm wide), {} around the outside, {}% infill{}.\n",
+            bed.size[0], bed.size[1], bed.size[2],
+            slicer::layer_of(&o.quality),
+            bed.nozzle,
+            if o.walls > 0 { format!("{} lines", o.walls) } else { "2 lines".into() },
+            o.infill,
+            if o.hollow { ", hollow inside (only thin branches hold up the top surfaces)" } else { "" }
+        );
+        q += match o.goal {
+            Goal::Normal => "Goal: none. Design it the usual way.\n",
+            Goal::Mix => "Goal: a good mix of little plastic, little time and enough strength.\n",
+            Goal::Plastic => "Goal: save plastic. Use as few grams as the job allows.\n",
+            Goal::Time => "Goal: save time. Make it print as fast as the job allows.\n",
+            Goal::Strong => "Goal: strength. It has to take real loads.\n",
+        };
+        let tune = o.goal != Goal::Normal && !o.by_hand;
+        if o.auto_material {
+            let kinds = profiles.map(|p| slicer::plastics(&p, &o.machine)).filter(|k| !k.is_empty()).unwrap_or(vec!["PLA".into(), "PETG".into(), "TPU".into()]);
+            q += &format!("You choose the plastic. Possible: {}.\n", kinds.join(", "));
+        }
+        if o.auto_colour {
+            q += "You choose the colour: colour=#RRGGBB, one that suits the object.\n";
+        }
+        if o.auto_material || o.auto_colour {
+            let all = self.app.saved.lock().printers.clone();
+            let printer = all.iter().find(|p| Some(&p.id) == v.auto_print.as_ref()).or(all.iter().find(|p| p.machine == o.machine));
+            let loaded: Vec<String> = printer
+                .and_then(|p| Some(self.app.live.lock().get(&p.id)?.filaments.clone()))
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.loaded && !f.material.is_empty())
+                .map(|(i, f)| format!("toolhead {}: {} in {}", i + 1, f.material, f.colour))
+                .collect();
+            if !loaded.is_empty() {
+                q += &format!("In the printer now: {}. Choose from these, plastic and colour together, unless the object would fail in all of them. If it needs another plastic, choose that and say in NOTES what to load.\n", loaded.join("; "));
+            }
+        }
+        if tune {
+            q += "You choose the layer height, infill, walls and whether it is hollow. The settings above are the starting point for this goal.\n";
+        }
+        q += if o.auto_material || o.auto_colour || tune { "Give your choices in PRINT and the reason in WHY.\n" } else { "The person chose these settings. Design for them and leave out PRINT and WHY.\n" };
+        if let Some(s) = v.parent.and_then(|n| self.app.version(&self.id, n)).and_then(|p| p.slice) {
+            q += &format!("The version being changed took {} minutes and {:.0} g of plastic.\n", s.minutes, s.grams);
+        }
+        q
+    }
+
     async fn build(&self) -> Result<()> {
         let v = self.get()?;
         let dir = self.dir();
@@ -425,6 +498,10 @@ impl Job {
         }
         if v.kind == Kind::Import {
             q += "- (they dropped in their own finished file; only check that nothing is broken)\n";
+        }
+        let sizes = devices::facts(&story.join("\n"));
+        if !sizes.is_empty() {
+            q += &format!("\nReal sizes in mm of what it has to fit:\n- {}\n", sizes.join("\n- "));
         }
         q += &format!("\nMeasured: {:.1} × {:.1} × {:.1} mm, {:.1} cm³. It is watertight and in one piece.\n\nThe pictures, by number:\n", stats.size[0], stats.size[1], stats.size[2], stats.volume_cm3);
         for (i, view) in render::VIEWS.iter().enumerate() {
@@ -497,7 +574,30 @@ fn parse_reply(text: &str) -> Result<Reply> {
         _ if script.contains("import bpy") => Engine::Blender,
         _ => Engine::Cad,
     };
-    Ok(Reply { title: field("TITLE").chars().take(60).collect(), engine, notes: field("NOTES"), script })
+    // Only the lines above the script count; a comment in it could start with the same word.
+    let head = &text[..start];
+    let line = |name: &str| head.lines().find_map(|l| l.trim().trim_matches('*').strip_prefix(name).map(|x| x.trim_matches([':', '*', ' ']).to_string())).unwrap_or_default();
+    Ok(Reply { title: field("TITLE").chars().take(60).collect(), engine, notes: field("NOTES"), print: parse_print(&line("PRINT")), why: line("WHY").chars().take(300).collect(), script })
+}
+
+/// Reads “plastic=PETG; layer=0.24; infill=12; walls=3; inside=hollow”. Anything unclear is left out.
+fn parse_print(text: &str) -> slicer::Choice {
+    let mut c = slicer::Choice::default();
+    for part in text.split([';', ',']) {
+        let Some((k, v)) = part.split_once(['=', ':']) else { continue };
+        let v = v.trim().trim_matches('`');
+        let number = v.trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<f32>().ok();
+        match k.trim().trim_matches('`').to_lowercase().as_str() {
+            "plastic" | "material" => c.plastic = Some(v.to_string()).filter(|v| !v.is_empty()),
+            "layer" | "layers" => c.layer = number,
+            "infill" => c.infill = number.map(|n| n.clamp(0.0, 100.0) as u8),
+            "walls" => c.walls = number.map(|n| n.clamp(0.0, 20.0) as u8),
+            "colour" | "color" => c.colour = Some(v.to_uppercase()).filter(|v| v.len() == 7 && v.starts_with('#') && v[1..].bytes().all(|b| b.is_ascii_hexdigit())),
+            "inside" => c.hollow = Some(v.to_lowercase().starts_with("hollow")),
+            _ => {}
+        }
+    }
+    c
 }
 
 fn parse_review(text: &str) -> Result<Review> {
@@ -536,6 +636,17 @@ mod tests {
         assert!(r.script.ends_with("result = Box(1,1,1)"));
         assert!(parse_reply("Sorry, no.").is_err());
         assert!(parse_reply("```python\nx = 1").is_err());
+    }
+
+    #[test]
+    fn reads_the_print_settings_the_ai_picked() {
+        let r = parse_reply("TITLE: Hook\nENGINE: cad\nNOTES: Ok.\nPRINT: plastic=PETG; layer=0.24 mm; infill=20%; walls=3; inside=filled; colour=#1f2326\nWHY: It carries weight.\n```python\nWHY = 1\nPRINT = 2\n```").unwrap();
+        assert_eq!(r.print, slicer::Choice { plastic: Some("PETG".into()), layer: Some(0.24), infill: Some(20), walls: Some(3), hollow: Some(false), colour: Some("#1F2326".into()) });
+        assert_eq!(r.why, "It carries weight.");
+        // Nothing picked, nothing changed, even with the words inside the script.
+        let r = parse_reply("TITLE: Hook\nENGINE: cad\nNOTES: Ok.\n```python\nPRINT = 2\n```").unwrap();
+        assert_eq!((r.print, r.why.as_str()), (slicer::Choice::default(), ""));
+        assert_eq!(parse_print("infill=lots; walls=; nonsense; colour=blue"), slicer::Choice::default());
     }
 
     #[test]
