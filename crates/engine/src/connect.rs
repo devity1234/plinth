@@ -158,7 +158,8 @@ async fn install(w: &Way) -> Result<()> {
             .with_context(|| format!("The {} installer download failed", w.name))?
             .text()
             .await?;
-        let path = std::env::temp_dir().join(format!("plinth-install-{}.sh", std::process::id()));
+        // A name of its own: two subscriptions can be connecting at the same time.
+        let path = std::env::temp_dir().join(format!("plinth-install-{}.sh", uuid::Uuid::new_v4().simple()));
         tokio::fs::write(&path, body).await?;
         script_file = Some(path.clone());
         let mut c = agents::start("bash".as_ref());
