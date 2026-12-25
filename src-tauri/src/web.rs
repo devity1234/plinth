@@ -15,6 +15,16 @@ const CATCH: &str = include_str!("../../extension/catch.js");
 
 /// Sends a slicer link to the engine. False when the address is an ordinary one.
 pub fn take(app: &AppHandle, url: &Url) -> bool {
+    if url.scheme() == "plinth" && url.host_str() == Some("make") {
+        // From the gallery. It only fills in the prompt; the person still presses the button.
+        if let Some(p) = url.query_pairs().find(|(k, _)| k == "prompt").map(|(_, v)| v.chars().take(4000).collect::<String>()) {
+            let engine = app.state::<Shared>();
+            *engine.asked.lock() = Some(p);
+            engine.emit("asked", ());
+            crate::show(app);
+        }
+        return true;
+    }
     let Some(file) = links::slicer_link(url.as_str()) else { return false };
     let page = url.query_pairs().find(|(k, _)| k == "page").map(|(_, v)| v.into_owned());
     let app = app.clone();
@@ -72,8 +82,11 @@ pub fn open(app: &AppHandle, url: Url) {
                     *destination = dir.join(name);
                     downloads.lock().unwrap().insert(url.to_string(), destination.clone());
                 }
-                DownloadEvent::Finished { url, success, .. } => {
-                    let Some(file) = downloads.lock().unwrap().remove(url.as_str()) else { return true };
+                DownloadEvent::Finished { url, path, success } => {
+                    let mut all = downloads.lock().unwrap();
+                    // A site may send the file from another address than the one that was asked for.
+                    let known = all.iter().find(|(u, f)| *u == url.as_str() || path.as_ref() == Some(*f)).map(|(u, _)| u.clone()).or_else(|| all.keys().next().filter(|_| all.len() == 1).cloned());
+                    let Some(file) = known.and_then(|u| all.remove(&u)) else { return true };
                     let app = w.app_handle().clone();
                     tauri::async_runtime::spawn(async move {
                         if success {

@@ -8,7 +8,10 @@
     "beforeBuildCommand": { "cwd": "../web", "script": "npm run build" }
   },
   "app": { "windows": [], "security": { "csp": null } },
-  "plugins": { "deep-link": { "desktop": { "schemes": ["plinth"] } } },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["plinth"] } },
+    "updater": { "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVCRjc0RUJCNkQyREYzNDIKUldSQzh5MXR1MDczNjhKQXVBTmI0eksvVXZ0ZnhuYnMvaFJrNnBQaThGQ000NUxucXd5YmQveDUK", "endpoints": [] }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

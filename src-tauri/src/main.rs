@@ -1,9 +1,10 @@
 //! The window around the engine: Plinth itself, a browser for model sites, the tray and notifications.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
 mod web;
 
-use plinth_engine::{events::RecvError, model::JobState, store::Shared};
+use plinth_engine::{events::RecvError, model::JobState, notify, store::Shared};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tauri::{
@@ -12,9 +13,13 @@ use tauri::{
     webview::{DownloadEvent, NewWindowResponse},
     AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
+
+/// How the computer starts Plinth by itself: working, but without a window in the way.
+const HIDDEN: &str = "--hidden";
 
 fn main() {
     #[cfg(target_os = "linux")]
@@ -25,6 +30,8 @@ fn main() {
         // Its page script would swallow every link that opens a new tab, also on model sites.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::Builder::new().arg(HIDDEN).build())
         .setup(setup)
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {
@@ -101,6 +108,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => fail(&format!("{e:#}")),
     };
     app.manage(running.app.clone());
+    running.app.shell.store(true, std::sync::atomic::Ordering::Relaxed);
+    let tray = tray(app).map_err(|e| eprintln!("no icon in the tray: {e}")).is_ok();
+    // Without that icon a hidden window could not be found again.
+    let hidden = tray && std::env::args().any(|a| a == HIDDEN);
     #[cfg(target_os = "linux")]
     let drawn = linux::watch_first_picture(&running.app.dir);
 
@@ -111,6 +122,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .title("Plinth")
         .inner_size(1360.0, 860.0)
         .min_inner_size(380.0, 560.0)
+        .visible(!hidden)
         .initialization_script(format!("if (location.origin === {}) window.__PLINTH__ = {home};", json!(running.url)))
         // Tauri would swallow dropped files; the page handles them itself.
         .disable_drag_drop_handler()
@@ -137,12 +149,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build()?;
     // On a small screen the bottom of the window would be under the taskbar.
-    if window.current_monitor().ok().flatten().is_some_and(|m| { let s = m.size().to_logical::<f64>(m.scale_factor()); s.width < 1400.0 || s.height < 940.0 }) {
+    if !hidden && window.current_monitor().ok().flatten().is_some_and(|m| { let s = m.size().to_logical::<f64>(m.scale_factor()); s.width < 1400.0 || s.height < 940.0 }) {
         let _ = window.maximize();
-    }
-
-    if let Err(e) = tray(app) {
-        eprintln!("no icon in the tray: {e}");
     }
 
     // Links from the browser extension, also the one that started Plinth.
@@ -152,6 +160,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let h = handle.clone();
     app.deep_link().on_open_url(move |e| e.urls().iter().for_each(|u| { web::take(&h, u); }));
 
+    autostart(&handle, running.app.settings().autostart);
     tauri::async_runtime::spawn(listen(handle, running.app));
     Ok(())
 }
@@ -171,6 +180,16 @@ fn tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Keeps the computer's list of programs to start in step with the setting.
+fn autostart(app: &AppHandle, on: bool) {
+    let list = app.autolaunch();
+    // Written again even if it is there already: an update may have moved the program.
+    let r = if on { list.enable() } else if list.is_enabled().unwrap_or(false) { list.disable() } else { Ok(()) };
+    if let Err(e) = r {
+        eprintln!("starting with the computer: {e}");
+    }
+}
+
 pub fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -182,7 +201,9 @@ pub fn show(app: &AppHandle) {
 /// Closing the window must not stop a queue that still has work, or lock out a paired phone.
 fn needed(engine: &Shared) -> bool {
     let a = engine.saved.lock();
-    a.settings.remote || a.queue.iter().any(|j| matches!(j.state, JobState::Waiting | JobState::Sending | JobState::Printing)) || !engine.running.lock().is_empty()
+    a.settings.remote || a.settings.autostart || a.queue.iter().any(|j| matches!(j.state, JobState::Waiting | JobState::Sending | JobState::Printing)) || !engine.running.lock().is_empty()
+        // An installation that is cut off leaves half a program behind.
+        || !engine.connecting.lock().is_empty() || engine.installing.iter().any(|m| m.try_lock().is_err())
 }
 
 /// "part.stl", "part (2).stl", ... so a download never replaces a file.
@@ -201,18 +222,18 @@ async fn listen(app: AppHandle, engine: Shared) {
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
         };
+        if let Some((head, body)) = notify::words(&text) {
+            if !app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false)) {
+                let _ = app.notification().builder().title(head).body(body).show();
+            }
+            continue;
+        }
         // Most messages are printer updates; those are not worth reading here.
-        if !["finished", "approve", "browse", "caught"].iter().any(|k| text.contains(&format!("\"type\":\"{k}\""))) {
+        if !["browse", "caught", "autostart", "install-update"].iter().any(|k| text.contains(&format!("\"type\":\"{k}\""))) {
             continue;
         }
         let Ok(m) = serde_json::from_str::<Value>(&text) else { continue };
         let d = &m["data"];
-        let title = d["title"].as_str().unwrap_or("Your print");
-        let say = |head: &str, body: String| {
-            if !app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false)) {
-                let _ = app.notification().builder().title(head).body(body).show();
-            }
-        };
         match m["type"].as_str() {
             Some("browse") => {
                 if let Some(Ok(url)) = d.as_str().map(|u| u.parse()) {
@@ -220,8 +241,10 @@ async fn listen(app: AppHandle, engine: Shared) {
                 }
             }
             Some("caught") => show(&app),
-            Some("approve") => say("Ready for you to approve", title.to_string()),
-            Some("finished") => say(if d["state"] == "done" { "Print finished" } else { "Print stopped" }, format!("{title} on {}", d["printer"].as_str().unwrap_or("the printer"))),
+            Some("autostart") => autostart(&app, d == true),
+            Some("install-update") => {
+                tauri::async_runtime::spawn(update::install(app.clone(), engine.clone()));
+            }
             _ => {}
         }
     }
