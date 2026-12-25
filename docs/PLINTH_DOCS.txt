@@ -1002,6 +1002,7 @@
 [PUBLIC API]    look(app) -> version or nothing
                 free(app) -> ok or the reason why not now
 [NOTES]         Only files signed with Plinth's own key are installed. Without that key no update can be made, so keep a copy of it.
+                The file is downloaded with Plinth's own client, because the one in the updater has no encryption set up.
                 It waits while a model is made or a print is sent. A running print goes on by itself.
                 The address PLINTH_UPDATES replaces the real one, for tests.
                 Versions up to 0.4.0 can't update themselves and need the new installer once.
