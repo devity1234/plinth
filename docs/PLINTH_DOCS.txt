@@ -953,6 +953,7 @@
 [PURPOSE]       Builds a finished, correct phone case, so the AI only decides how it looks.
 [DEPENDENCIES]  build123d or Blender, devices.json
 [BRIDGES]       POST /designs/{id}/{n}/rim | client->server | makes a new version with only the rim of the case, to try the fit with little plastic
+                POST /designs/{id}/{n}/slice | client->server | options; for a case in another plastic it makes a new version with the right room and returns { id, version }
 [DATA KEYS]     info.json fits : list of { name, case } : empty : what the model has to fit
 [PUBLIC API]    case(name, wall=1.6, back=1.6, lip=None, above=1.1, fit=0.0, buttons="covered") -> shape
                 back_area(name, border=4.0, back=1.6) -> shape : where the back may be cut open for a pattern

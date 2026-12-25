@@ -381,7 +381,7 @@ function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onP
         {v.notes && <Section title="Notes from the AI"><p className="whitespace-pre-line text-muted-foreground">{v.notes}</p></Section>}
         {v.params.length > 0 && !working && <Sizes v={v} base={base} design={design} />}
         {v.stages[2].state !== "idle" && !working && <Paint v={v} base={base} onColour={onColour} onPaint={painting ? undefined : onPaint} />}
-        {v.stages[2].state !== "idle" && !working && <Reslice v={v} base={base} />}
+        {v.stages[2].state !== "idle" && !working && <Reslice id={design.id} v={v} base={base} />}
         {v.log.length > 0 && (
           <Section title="What was fixed on the way">
             <ul className="grid gap-1.5 text-[13px] text-muted-foreground">{v.log.map((l, i) => <li key={i}>{l}</li>)}</ul>
@@ -678,7 +678,7 @@ function alike(a: string, b: string) {
   return p.reduce((s, x, i) => s + Math.abs(x - q[i]), 0) < 90;
 }
 
-function Reslice({ v, base }: { v: Version; base: string }) {
+function Reslice({ id, v, base }: { id: string; v: Version; base: string }) {
   const [o, setO] = useState<Options>(v.options);
   useEffect(() => setO(v.options), [v.options]);
   const [open, setOpen] = useState(false);
@@ -695,7 +695,7 @@ function Reslice({ v, base }: { v: Version; base: string }) {
           <Slicing value={o} onChange={setO} colour={false} parts={(v.parts?.parts ?? 0) > 1} />
           {changed && (
             <div className="mt-4 flex gap-2">
-              <Button small look="solid" onClick={() => attempt(() => api(`${base}/slice`, "POST", o), "Slicing again")}>Slice with these</Button>
+              <Button small look="solid" onClick={async () => { const r = await attempt(() => api<{ version?: number }>(`${base}/slice`, "POST", o), "Slicing again"); if (r?.version) go({ name: "studio", design: id, version: r.version }); }}>Slice with these</Button>
               <Button small look="ghost" onClick={() => setO(v.options)}>Reset</Button>
             </div>
           )}

@@ -569,22 +569,30 @@ async fn resize(State(app): S, Path((id, n)): Path<(String, u32)>, Json(values):
     if old.params.is_empty() {
         bail_with("This model has no sizes to change")?;
     }
-    let next = d.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1;
     let changed: Vec<String> = old.params.iter().filter_map(|p| values.get(&p.key).filter(|x| **x != p.value).map(|x| format!("{} {}", p.label, (x * 100.0).round() / 100.0))).collect();
     if changed.is_empty() {
         bail_with("Move a slider first")?;
     }
-    let mut v = pipeline::blank_version(next, changed.join(", "), Kind::Resize, old.engine, old.pick.clone(), old.options.clone());
-    v.parent = Some(n);
-    v.notes = old.notes.clone();
+    let mut v = rebuilt(&old, changed.join(", "));
     v.params = old.params.iter().cloned().map(|mut p| {
         p.value = values.get(&p.key).copied().unwrap_or(p.value).clamp(p.min, p.max);
         p
     }).collect();
-    pipeline::inherit(&app, (&id, n), (&id, next))?;
-    app.edit_design(&id, |d| d.versions.push(v));
-    pipeline::spawn(&app, &id, next, pipeline::From::Start);
-    Ok(Json(json!({ "id": id, "version": next })))
+    rebuild(&app, &id, v)
+}
+/// The same script once more, for something other than its words. The caller changes what is different.
+fn rebuilt(old: &Version, why: String) -> Version {
+    let mut v = pipeline::blank_version(0, why, Kind::Resize, old.engine, old.pick.clone(), old.options.clone());
+    (v.parent, v.notes, v.params) = (Some(old.n), old.notes.clone(), old.params.clone());
+    v
+}
+fn rebuild(app: &Shared, id: &str, mut v: Version) -> Answer {
+    v.n = app.design(id).context("That design is gone")?.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1;
+    let (n, from) = (v.n, v.parent.context("It has nothing to build on")?);
+    pipeline::inherit(app, (id, from), (id, n))?;
+    app.edit_design(id, |d| d.versions.push(v));
+    pipeline::spawn(app, id, n, pipeline::From::Start);
+    Ok(Json(json!({ "id": id, "version": n })))
 }
 
 /// Only the rim of a case, as a version of its own: a few grams that show whether the phone fits before all of it is printed.
@@ -594,14 +602,10 @@ async fn rim(State(app): S, Path((id, n)): Path<(String, u32)>) -> Answer {
     if old.rim || !old.fits.iter().any(|f| f.case) {
         bail_with("Only a phone case has a rim to try")?;
     }
-    let next = d.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1;
-    let mut v = pipeline::blank_version(next, "Fit test, only the rim".into(), Kind::Resize, old.engine, old.pick.clone(), old.options.clone());
-    (v.parent, v.params, v.rim) = (Some(n), old.params.clone(), true);
+    let mut v = rebuilt(&old, "Fit test, only the rim".into());
+    v.rim = true;
     v.notes = "Print this first. If the phone sits tight without force, print the whole case. If not, change how tight it is on the whole case and try again.".into();
-    pipeline::inherit(&app, (&id, n), (&id, next))?;
-    app.edit_design(&id, |d| d.versions.push(v));
-    pipeline::spawn(&app, &id, next, pipeline::From::Start);
-    Ok(Json(json!({ "id": id, "version": next })))
+    rebuild(&app, &id, v)
 }
 
 fn idle(app: &App, id: &str, n: u32) -> Result<Version> {
@@ -622,6 +626,14 @@ async fn reslice(State(app): S, Path((id, n)): Path<(String, u32)>, Json(o): Jso
         bail_with("There is no finished model to slice")?;
     }
     if let Some(o) = o {
+        // Rubber sits tight, hard plastic needs room to go over the phone. So another plastic needs another case.
+        let old = app.version(&id, n).context("That version is gone")?;
+        let (was, now) = (slicer::plastic(&old.options.material), slicer::plastic(&o.material));
+        if was != now && old.kind != Kind::Import && old.fits.iter().any(|f| f.case) {
+            let mut v = rebuilt(&old, format!("Made for {now} instead of {was}"));
+            (v.options, v.rim) = (o, old.rim);
+            return rebuild(&app, &id, v);
+        }
         app.edit_version(&id, n, |v| {
             v.approved &= v.options.machine == o.machine;
             v.options = o;
