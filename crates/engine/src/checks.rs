@@ -240,8 +240,14 @@ pub fn print_checks(m: &Mesh, bed: Bed, strict: bool) -> (Vec<Check>, Stats) {
         check("Walls thick enough", Level::Ok, "Walls are thick enough to print")
     });
 
-    let needs_supports = overhang > (surface * 0.004).max(15.0);
-    let (hang, problem) = if needs_supports { hang(m, &bvh, overhang, strict) } else { Default::default() };
+    // Engraved lines, narrow slots and the rim of a phone case print in the air. Supports in there would only be a pain to pick out.
+    let limit = (surface * 0.004).max(15.0);
+    let spots = if overhang > limit { scatter(m, 1500, |t| hangs(m, t, lo[2])) } else { vec![] };
+    let each = overhang / spots.len().max(1) as f32;
+    let spots: Vec<_> = spots.into_iter().filter(|(p, _)| p[2] - lo[2] > 0.3 && !holds_itself(m, &bvh, *p, lo[2])).collect();
+    let overhang = spots.len() as f32 * each;
+    let needs_supports = overhang > limit;
+    let (hang, problem) = if needs_supports { hang(m, &bvh, spots, each, strict) } else { Default::default() };
     out.push(match problem {
         _ if !needs_supports => check("Supports", Level::Ok, "Prints without supports"),
         Some(p) => check("Supports", if strict { Level::Fail } else { Level::Warn }, p),
@@ -265,27 +271,39 @@ pub fn print_checks(m: &Mesh, bed: Bed, strict: bool) -> (Vec<Check>, Stats) {
 
 /// Just past 45 degrees, so a plain 45 degree chamfer does not count.
 fn hangs(m: &Mesh, t: &[u32; 3], floor: f32) -> bool {
-    m.normal(t)[2] < -0.73 && m.tri(t).iter().map(|p| p[2]).fold(f32::MAX, f32::min) - floor > 0.3
+    m.normal(t)[2] < -0.73 && m.tri(t).iter().map(|p| p[2]).fold(f32::MIN, f32::max) - floor > 0.3
 }
 
-/// Measures the supports a model needs, and says what is wrong if they would be hard to take off.
-fn hang(m: &Mesh, bvh: &Bvh, area: f32, strict: bool) -> (Hang, Option<String>) {
+/// Whether an underside prints without support: a short bridge from wall to wall, or a ledge hardly wider than its wall.
+fn holds_itself(m: &Mesh, bvh: &Bvh, p: V3, floor: f32) -> bool {
+    let below = bvh.hit(m, [p[0], p[1], p[2] - 0.02], [0.0, 0.0, -1.0], 3.0).unwrap_or(3.0).min(p[2] - floor);
+    // Looking from a little lower down, a gentle slope is far from its own body, so it does not pass for a ledge.
+    let from = [p[0], p[1], p[2] - below / 2.0];
+    let wall: [f32; 16] = std::array::from_fn(|i| {
+        let (y, x) = (i as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+        bvh.hit(m, from, [x, y, 0.0], 6.0).unwrap_or(f32::MAX)
+    });
+    // 6 mm is what rubber still bridges, the plastic that sags most.
+    wall.iter().any(|d| *d <= 1.2) || (0..8).any(|i| wall[i] + wall[i + 8] <= 6.0)
+}
+
+/// Measures the supports a model needs, and says what is wrong if they would be hard to take off. Every spot stands for `each` mm².
+fn hang(m: &Mesh, bvh: &Bvh, spots: Vec<(V3, V3)>, each: f32, strict: bool) -> (Hang, Option<String>) {
     let (lo, hi) = m.bounds();
+    let area = spots.len() as f32 * each;
     let mut h = Hang { area, ..Default::default() };
     // Level areas by height, half a millimetre at a time.
     let mut shelves: HashMap<i32, f32> = HashMap::new();
-    for t in m.t.iter().filter(|t| hangs(m, t, lo[2])) {
-        let z = m.tri(t).iter().map(|p| p[2]).fold(f32::MIN, f32::max) - lo[2];
+    for (p, n) in &spots {
+        let z = p[2] - lo[2];
         h.top = h.top.max(z);
-        if m.normal(t)[2] < -0.96 {
-            h.flat += m.area(t);
-            *shelves.entry((z * 2.0).round() as i32).or_default() += m.area(t);
+        if n[2] < -0.96 {
+            h.flat += each;
+            *shelves.entry((z * 2.0).round() as i32).or_default() += each;
         }
     }
     h.shelf = shelves.into_values().fold(0.0, f32::max);
 
-    let spots = scatter(m, 600, |t| hangs(m, t, lo[2]));
-    let each = area / spots.len().max(1) as f32;
     let far = dot(sub(hi, lo), sub(hi, lo)).sqrt();
     // From the middle of a support, is there a straight way out for pliers?
     let reach = |p: V3| {
@@ -476,6 +494,38 @@ mod tests {
     }
 
     #[test]
+    fn small_gaps_print_without_supports() {
+        // Undersides `gap` mm wide between legs, all across a plate that is 1 mm off the bed.
+        let grooves = |gap: f32| {
+            let mut soup = cuboid([0., 0., 1.], [100., 60., 3.]);
+            let mut x = 0.0;
+            while x < 100.0 {
+                soup.extend(cuboid([x, 0., 0.], [x + 3.0, 60., 1.2]));
+                x += 3.0 + gap;
+            }
+            print_checks(&Mesh::from_soup(&soup), BED, true).1.needs_supports
+        };
+        assert!(!grooves(2.4) && !grooves(5.0) && grooves(12.0));
+        // A wall with a ledge all along it.
+        let ledge = |out: f32| {
+            let mut soup = cuboid([0.; 3], [100., 20., 20.]);
+            soup.extend(cuboid([0., 19., 15.], [100., 20. + out, 20.]));
+            print_checks(&Mesh::from_soup(&soup), BED, true).1.needs_supports
+        };
+        assert!(!ledge(1.1) && ledge(5.0));
+        // An underside that rises gently away from its foot is no ledge.
+        let (n, r, h) = (48, 40.0f32, 10.0f32);
+        let at = |i: usize, r: f32, z: f32| { let (s, c) = (i as f32 * std::f32::consts::TAU / n as f32).sin_cos(); [r * c, r * s, z] };
+        let soup: Vec<_> = (0..n).flat_map(|i| {
+            let j = (i + 1) % n;
+            let (a, b, c, d) = (at(i, 5.0, 0.0), at(j, 5.0, 0.0), at(i, r, h), at(j, r, h));
+            [[[0., 0., 0.], b, a], [a, b, d], [a, d, c], [[0., 0., h], c, d]]
+        }).collect();
+        let (_, s) = print_checks(&Mesh::from_soup(&soup), BED, true);
+        assert!(s.needs_supports && s.hang.area > 4000.0, "{:?}", s.hang);
+    }
+
+    #[test]
     fn tells_easy_supports_from_hard_ones() {
         // Both are a slab on a foot. The first is open all round, the second is a box with a lid held up inside.
         let mut open = cuboid([0.; 3], [30., 30., 3.]);
@@ -489,7 +539,7 @@ mod tests {
         let mut shut = cuboid([0.; 3], [40., 40., 40.]);
         shut.extend(cuboid([3.; 3], [37.; 3]).into_iter().map(|[a, b, c]| [a, c, b]));
         let (c, s) = print_checks(&Mesh::from_soup(&shut), BED, true);
-        assert!(s.hang.trapped > 1000.0, "{:?}", s.hang);
+        assert!(s.hang.trapped > 900.0, "{:?}", s.hang);
         let d = &c.iter().find(|c| c.name == "Supports").unwrap().detail;
         assert!(d.contains("no tool gets to it, in the middle, about 37 mm up"), "{d}");
 
@@ -497,7 +547,7 @@ mod tests {
         let mut table = cuboid([0., 0., 20.], [40., 40., 24.]);
         table.extend(cuboid([15., 15., 0.], [25., 25., 20.5]));
         let (c, s) = print_checks(&Mesh::from_soup(&table), BED, true);
-        assert!(s.hang.on_model == 0.0 && (s.hang.shelf - 1600.0).abs() < 1.0 && s.hang.flat == s.hang.area, "{:?}", s.hang);
+        assert!(s.hang.on_model == 0.0 && (1400.0..1510.0).contains(&s.hang.shelf) && (s.hang.flat - s.hang.area).abs() < 1.0, "{:?}", s.hang);
         assert_eq!(level(&c, "Supports"), Level::Warn, "{c:?}");
     }
 }

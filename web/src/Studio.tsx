@@ -475,22 +475,30 @@ function Approve({ v, base, onChange }: { v: Version; base: string; onChange: ()
     if (free && !other && !p.plateClear) use.setState({ asking: p.id });
   };
   return (
-    <footer className="shrink-0 border-t p-5 max-lg:border-t-0 max-lg:p-4">
-      <p className="text-base font-semibold max-lg:mb-2">Print this?</p>
+    <footer className="shrink-0 border-t p-5 max-lg:border-t-0 max-lg:p-4 max-lg:pt-3">
+      <div className="flex items-baseline justify-between gap-3 max-lg:mb-2.5">
+        <p className="text-base font-semibold">Print this?</p>
+        <Brief slice={v.slice!} />
+      </div>
       <p className="mt-0.5 mb-3 max-lg:hidden text-[13px] text-muted-foreground">Every check passed. Turn it around, watch it print, then decide.</p>
-      <Facts slice={v.slice!} />
+      <div className="max-lg:hidden"><Facts slice={v.slice!} /></div>
       {printers.length > 1 && <Select label="Printer" className="mb-2" value={p.id} options={printers.map((x) => x.id)} format={(id) => printers.find((x) => x.id === id)?.name ?? ""} onChange={setOn} />}
-      <div className="grid gap-2">
-        {p && <Button look="solid" className="h-11 w-full min-w-0 text-[15px]" disabled={sent} onClick={() => approve(p.id)}><CheckIcon /><span className="truncate">Approve and print</span></Button>}
-        <div className="flex gap-2">
-          <Button look={p ? "soft" : "solid"} className="flex-1" disabled={sent} onClick={() => approve(null)}>{p ? "Approve, print later" : "Approve"}</Button>
-          <Button className="flex-1" onClick={() => { use.setState({ remix: false }); onChange(); }}>Change it</Button>
+      {/* A phone needs the room for the model and its story, so there it is one row. */}
+      <div className="grid gap-2 max-lg:flex">
+        {p && <Button look="solid" className="h-11 w-full min-w-0 text-[15px] max-lg:w-auto max-lg:flex-1 max-lg:px-3" disabled={sent} onClick={() => approve(p.id)}><CheckIcon className="max-lg:hidden" /><span className="truncate">Approve and print</span></Button>}
+        <div className={cn("flex gap-2", !p && "max-lg:flex-1")}>
+          <Button look={p ? "soft" : "solid"} className="flex-1 max-lg:h-11 max-lg:px-3" disabled={sent} onClick={() => approve(null)}>{p ? <><span className="max-lg:hidden">Approve, print later</span><span className="lg:hidden">Later</span></> : "Approve"}</Button>
+          <Button className="flex-1 max-lg:h-11 max-lg:px-3" onClick={() => { use.setState({ remix: false }); onChange(); }}>Change it</Button>
         </div>
       </div>
     </footer>
   );
 }
 
+function Brief({ slice: s }: { slice: NonNullable<Version["slice"]> }) {
+  const currency = use((x) => x.settings?.currency ?? "$");
+  return <p className="flex gap-3 text-[13px] font-medium whitespace-nowrap text-muted-foreground lg:hidden"><span>{duration(s.minutes)}</span><span>{num(s.grams, 1)} g</span><span>{currency}{s.cost.toFixed(2)}</span></p>;
+}
 function Facts({ slice: s }: { slice: NonNullable<Version["slice"]> }) {
   const currency = use((x) => x.settings?.currency ?? "$");
   return (

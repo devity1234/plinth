@@ -3,7 +3,9 @@
 # Needs: fedora/out/plinth.rpm. Leaves pictures and a log in fedora/out.
 set -euo pipefail
 cd "$(dirname "$0")"
-dnf install -y -q sudo python3 >/dev/null
+# A mirror that is down for a minute says nothing about Plinth.
+get() { for i in 1 2 3 4; do dnf install -y -q "$@" >/dev/null && return; sleep $((i * 15)); done; return 1; }
+get sudo python3
 useradd -m tester
 echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
 mkdir -p out /srv/plinth && cp out/plinth.rpm /srv/plinth/ && chmod -R a+rX /srv/plinth && chmod 777 out
@@ -17,7 +19,7 @@ sudo -iu tester bash -c 'curl -fsSL http://127.0.0.1:8123/install.sh | bash' >/d
 rpm -qa | sort > /srv/plinth/packages
 desktop=$(rpm -ql plinth | grep '\.desktop$'); cat "$desktop"
 
-dnf install -y -q xorg-x11-server-Xvfb dbus-daemon ImageMagick xdotool procps-ng mesa-dri-drivers google-noto-sans-fonts >/dev/null
+get xorg-x11-server-Xvfb dbus-daemon ImageMagick xdotool procps-ng mesa-dri-drivers google-noto-sans-fonts
 install -m755 standin-codex test.py -t /srv/plinth
 # Stands in for the web browser and writes down which pages were opened.
 printf '#!/bin/sh\necho "$1" >> /tmp/opened\n' > /srv/plinth/browser && chmod 755 /srv/plinth/browser
