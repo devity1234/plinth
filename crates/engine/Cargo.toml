@@ -29,7 +29,9 @@ sha2 = "0.10"
 spade = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
+tower-http = { version = "0.6", features = ["compression-gzip"] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 which = "7"
 zip = { version = "2", default-features = false, features = ["deflate"] }

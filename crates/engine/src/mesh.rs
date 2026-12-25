@@ -83,8 +83,7 @@ impl Mesh {
             }
             out.extend([0u8; 2]);
         }
-        std::fs::write(path, out)?;
-        Ok(())
+        crate::store::write_atomic(path, &out)
     }
 
     pub fn tri(&self, t: &[u32; 3]) -> [V3; 3] {

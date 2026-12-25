@@ -2,9 +2,9 @@
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     let r = plinth_engine::start(plinth_engine::data_dir(), plinth_engine::port()).await?;
     println!("Plinth is running. Open {}/#pair={}", r.url, r.token);
     tokio::signal::ctrl_c().await?;
+    plinth_engine::stop(&r.app).await;
     Ok(())
 }

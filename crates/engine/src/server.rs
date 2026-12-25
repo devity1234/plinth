@@ -1,6 +1,6 @@
 //! The HTTP and WebSocket interface. The desktop window, the phone and a browser all use this.
 
-use crate::{agents, connect, links, model::*, path, pipeline, printers, queue, slicer, store::*, tools};
+use crate::{agents, backup, connect, gallery, journal, links, model::*, notify, path, pipeline, printers, queue, slicer, store::*, tools, updates};
 use anyhow::{bail, Context, Result};
 use axum::{
     body::Body,
@@ -39,13 +39,21 @@ fn done() -> Answer {
 
 pub fn router(app: Shared) -> Router {
     let api = Router::new()
-        .route("/state", get(state))
+        // With hundreds of designs this is megabytes of text, and phones load it over Wi-Fi.
+        .route("/state", get(state).layer(tower_http::compression::CompressionLayer::new()))
         .route("/events", get(events))
         .route("/providers", get(providers))
         .route("/providers/{id}/connect", post(connect).delete(stop_connecting))
         .route("/providers/{id}/code", post(connect_code))
         .route("/settings", patch(settings))
-        .route("/pairing", get(pairing))
+        .route("/pairing", get(pairing).post(pair_anew))
+        .route("/asked", post(asked))
+        .route("/update", post(update))
+        .route("/update/look", post(look_for_update))
+        .route("/messages", post(messages))
+        .route("/messages/test", post(message_test))
+        .route("/report", get(report))
+        .route("/backup", get(save_all).post(bring_back).layer(DefaultBodyLimit::disable()))
         .route("/tools/{id}/install", post(install))
         .route("/machines", get(machines))
         .route("/choices", get(choices))
@@ -58,6 +66,8 @@ pub fn router(app: Shared) -> Router {
         .route("/designs/{id}/{n}/colour", post(recolour))
         .route("/designs/{id}/{n}/paint", post(paint))
         .route("/designs/{id}/{n}/retry", post(retry))
+        .route("/designs/{id}/{n}/card", get(card))
+        .route("/designs/{id}/{n}/package", get(package))
         .route("/designs/{id}/{n}/cancel", post(cancel))
         .route("/files/{id}/{n}/{*name}", get(file))
         .route("/queue", post(enqueue))
@@ -87,17 +97,26 @@ pub fn router(app: Shared) -> Router {
         .with_state(app)
 }
 
-/// Every call needs the token. Pictures and the event stream cannot send headers, so they carry it in the address.
-async fn guard(State(app): S, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, req: Request, next: Next) -> Response {
-    let given = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).map(String::from).or_else(|| q.get("token").cloned()).unwrap_or_default();
-    let want = app.saved.lock().token.clone();
-    // Compared without stopping early, so timing gives nothing away.
-    let same = given.len() == want.len() && given.bytes().zip(want.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) == 0;
-    if same {
+/// Every call needs the token. Pictures, downloads and the event stream cannot send headers, so they carry it in the
+/// address. Addresses end up in places like the browser's history, so there it only opens what changes nothing.
+async fn guard(State(app): S, ConnectInfo(from): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, req: Request, next: Next) -> Response {
+    let text = |h: header::HeaderName| headers.get(h).and_then(|h| h.to_str().ok());
+    let given = text(header::AUTHORIZATION).and_then(|h| h.strip_prefix("Bearer ")).map(String::from).or_else(|| q.get("token").filter(|_| req.method() == axum::http::Method::GET).cloned()).unwrap_or_default();
+    // A browser says which page is asking. Another website has no business here, even with the key.
+    let ours = match (text(header::ORIGIN), text(header::HOST)) {
+        (Some(o), Some(h)) => o.split_once("://").is_some_and(|(_, o)| o == h),
+        _ => true,
+    };
+    if ours && app.knows(&given) && welcome(&app, from) {
         next.run(req).await
     } else {
         (StatusCode::UNAUTHORIZED, Json(json!({ "error": "This device is not paired" }))).into_response()
     }
+}
+
+/// Other devices only while the person lets them. Lines that were open before the switch was turned off end too.
+fn welcome(app: &App, from: std::net::SocketAddr) -> bool {
+    from.ip().is_loopback() || app.settings().remote
 }
 
 async fn ui(uri: Uri) -> Response {
@@ -116,21 +135,30 @@ async fn state(State(app): S) -> Json<Value> {
     let mut designs: Vec<Design> = app.designs.lock().values().cloned().collect();
     designs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let live = app.live.lock().clone();
-    Json(json!({ "app": app.public(), "designs": designs, "live": live, "tools": tools::list(&app), "connecting": app.connecting.lock().values().map(|c| c.status.clone()).collect::<Vec<_>>(), "views": crate::render::VIEWS.iter().map(|v| v.name).collect::<Vec<_>>(), "computer": computer(), "platform": std::env::consts::OS }))
+    Json(json!({ "app": app.public(), "designs": designs, "live": live, "tools": tools::list(&app), "connecting": app.connecting.lock().values().map(|c| c.status.clone()).collect::<Vec<_>>(), "views": crate::render::VIEWS.iter().map(|v| v.name).collect::<Vec<_>>(), "computer": computer(), "platform": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"), "release": updates::public(&app), "installs": app.shell.load(std::sync::atomic::Ordering::Relaxed) }))
 }
 
 /// What this computer calls itself, so a phone paired with several can say which one it is using.
-fn computer() -> String {
+fn computer() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(ask_name)
+}
+fn ask_name() -> String {
     let file = || std::fs::read_to_string("/etc/hostname").ok();
     let ask = || String::from_utf8(std::process::Command::new("hostname").output().ok()?.stdout).ok();
     let name = std::env::var("COMPUTERNAME").ok().or_else(file).or_else(ask).unwrap_or_default();
     name.trim().trim_end_matches(".local").to_string()
 }
 
-async fn events(State(app): S, up: WebSocketUpgrade) -> Response {
+async fn events(State(app): S, ConnectInfo(from): ConnectInfo<std::net::SocketAddr>, Query(q): Query<HashMap<String, String>>, up: WebSocketUpgrade) -> Response {
     up.on_upgrade(move |mut s: ws::WebSocket| async move {
         let mut rx = app.events.subscribe();
+        let key = q.get("token").cloned().unwrap_or_default();
         loop {
+            // A new pairing code also ends the connections that were made with the old one.
+            if !app.knows(&key) || !welcome(&app, from) {
+                return;
+            }
             tokio::select! {
                 m = rx.recv() => match m {
                     Ok(t) => if s.send(ws::Message::Text(t.into())).await.is_err() { return },
@@ -172,7 +200,10 @@ async fn settings(State(app): S, ConnectInfo(from): ConnectInfo<std::net::Socket
         now[k] = v.clone();
     }
     let new: Settings = serde_json::from_value(now).context("That setting is not valid")?;
-    app.change(|a| a.settings = new);
+    let started = new.autostart;
+    if app.change(|a| std::mem::replace(&mut a.settings, new)).autostart != started {
+        app.emit("autostart", started);
+    }
     done()
 }
 
@@ -182,9 +213,89 @@ async fn pairing(State(app): S) -> Answer {
     let all = crate::addresses();
     let first = local_ip_address::local_ip().map(|i| i.to_string()).ok().filter(|i| all.contains(i)).or(all.first().cloned()).context("This computer is not on a network")?;
     let also: Vec<_> = all.into_iter().filter(|i| *i != first).collect();
-    let token = app.saved.lock().token.clone();
+    let token = app.saved.lock().phone_token.clone();
     let tail = if also.is_empty() { String::new() } else { format!("&also={}", also.join(",")) };
     Ok(Json(json!({ "url": format!("http://{first}:{}/#pair={token}{tail}", app.port()), "on": app.settings().remote, "away": also.iter().any(|a| a.starts_with("100.")) || first.starts_with("100.") })))
+}
+
+/// A new pairing code. Every phone and browser that was paired before has to pair again.
+async fn pair_anew(State(app): S, ConnectInfo(from): ConnectInfo<std::net::SocketAddr>) -> Answer {
+    if !from.ip().is_loopback() {
+        bail_with("Do this on the computer itself. The new code is shown there.")?;
+    }
+    app.change(|a| a.phone_token = uuid::Uuid::new_v4().simple().to_string());
+    // Wakes up every connection, so the old ones notice.
+    app.emit("paired-anew", ());
+    done()
+}
+
+/// A prompt that came with a link, once.
+async fn asked(State(app): S) -> Json<Value> {
+    Json(json!({ "prompt": app.asked.lock().take() }))
+}
+
+async fn update(State(app): S) -> Answer {
+    updates::install(&app)?;
+    done()
+}
+async fn look_for_update(State(app): S) -> Answer {
+    updates::look(&app).await?;
+    Ok(Json(updates::public(&app)))
+}
+
+/// Messages to the phone on or off. Turning them on makes a new channel.
+async fn messages(State(app): S, Json(b): Json<Value>) -> Answer {
+    let on = b["on"] == true;
+    app.change(|a| a.settings.phone_messages = on.then(notify::channel));
+    done()
+}
+async fn message_test(State(app): S) -> Answer {
+    notify::send(&app, "Plinth can reach you", "You get a message like this when a print is done or needs you.").await?;
+    done()
+}
+
+async fn report(State(app): S) -> Answer {
+    let text = tokio::task::spawn_blocking(move || journal::report(&app)).await?;
+    Ok(Json(json!({ "text": text })))
+}
+
+/// All designs in one file.
+async fn save_all(State(app): S) -> std::result::Result<Response, Fail> {
+    let file = app.dir.join(format!("copy-{}.zip", uuid::Uuid::new_v4().simple()));
+    let to = file.clone();
+    let made = tokio::task::spawn_blocking(move || backup::save(&app, &to)).await?;
+    let opened = match made {
+        Ok(()) => tokio::fs::File::open(&file).await.map_err(Into::into),
+        Err(e) => Err(e),
+    };
+    // It stays readable until it is sent, and is gone afterwards even if the download breaks off.
+    let _ = std::fs::remove_file(&file);
+    let f = opened?;
+    let name = format!("Plinth-designs-{}.zip", chrono::Local::now().format("%Y-%m-%d"));
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_LENGTH, f.metadata().await?.len())
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))
+        .body(Body::from_stream(tokio_util::io::ReaderStream::new(f)))?)
+}
+
+async fn bring_back(State(app): S, mut form: Multipart) -> Answer {
+    let mut f = form.next_field().await?.context("No file arrived")?;
+    let file = app.dir.join(format!("copy-{}.zip", uuid::Uuid::new_v4().simple()));
+    let r = async {
+        // Straight to the disk: a large library does not fit into memory.
+        let mut out = tokio::fs::File::create(&file).await?;
+        while let Some(part) = f.chunk().await? {
+            tokio::io::AsyncWriteExt::write_all(&mut out, &part).await?;
+        }
+        tokio::io::AsyncWriteExt::flush(&mut out).await?;
+        let (a, from) = (app.clone(), file.clone());
+        tokio::task::spawn_blocking(move || backup::restore(&a, &from)).await?
+    }
+    .await;
+    let _ = std::fs::remove_file(&file);
+    let (came, here) = r?;
+    Ok(Json(json!({ "came": came, "here": here })))
 }
 
 async fn install(State(app): S, Path(id): Path<String>) -> Answer {
@@ -388,14 +499,18 @@ async fn approve(State(app): S, Path((id, n)): Path<(String, u32)>, Json(a): Jso
     if v.stats.is_none() || !app.folder(&id, n).join("model.stl").is_file() {
         bail_with("There is no finished model to approve")?;
     }
-    let printer = a.print_on.as_deref().and_then(|p| app.printer(p));
+    let printer = match a.print_on.as_deref() {
+        Some(p) => Some(app.printer(p).context("That printer is gone")?),
+        None => None,
+    };
     let mut options = a.options.unwrap_or(v.options.clone());
     if let Some(p) = &printer {
         options.machine = p.machine.clone();
     }
     let as_seen = v.status == Status::Approve && v.slice.as_ref().is_some_and(|s| s.options == options);
-    // Another printer may need the model cut into other parts. Nobody has seen those yet, so it asks once more.
-    let same = v.slice.is_none_or(|s| s.options.machine == options.machine);
+    // Another printer may need the model cut into other parts, and one that was never sliced has not shown its print.
+    // Nobody has seen those yet, so it asks once more.
+    let same = v.slice.is_some_and(|s| s.options.machine == options.machine);
     app.edit_version(&id, n, |v| {
         (v.options, v.approved) = (options, same);
         v.auto_print = printer.map(|p| p.id);
@@ -569,17 +684,33 @@ async fn paint(State(app): S, Path((id, n)): Path<(String, u32)>, Json(mut p): J
     // Paint from before a spool was swapped may stay; it prints in the closest colour.
     only_loaded(&app, &v, &p.colours.iter().filter(|c| !v.paint.contains(c)).collect::<Vec<_>>())?;
     let (colours, own) = (p.colours.clone(), v.options.colour);
-    tokio::task::spawn_blocking(move || -> Result<()> {
+    // Taken before the work begins, so nothing queues the old print while its files change.
+    app.edit_version(&id, n, |v| (v.status, v.approved) = (Status::Working, false));
+    let done_painting = tokio::task::spawn_blocking(move || -> Result<()> {
         p.check(crate::mesh::stl_soup(&std::fs::read(dir.join("model.stl"))?)?.len())?;
         p.model = crate::paint::fingerprint(&dir.join("model.stl"))?;
         crate::store::write_atomic(&dir.join("paint.json"), &serde_json::to_vec(&p)?)?;
         crate::render::write_thumb(&dir, None, &own)
     })
-    .await??;
+    .await;
+    if let Err(e) = done_painting.map_err(anyhow::Error::from).flatten() {
+        app.edit_version(&id, n, |x| (x.status, x.approved) = (v.status, v.approved));
+        return Err(e.into());
+    }
     // It looks different now, so it needs a new yes.
-    app.edit_version(&id, n, |v| (v.paint, v.approved) = (colours, false));
+    app.edit_version(&id, n, |v| v.paint = colours);
     pipeline::spawn(&app, &id, n, pipeline::From::Slice);
     done()
+}
+
+/// What the gallery would show about a version.
+async fn card(State(app): S, Path((id, n)): Path<(String, u32)>) -> Answer {
+    Ok(Json(serde_json::to_value(gallery::card(&app, &id, n)?)?))
+}
+/// The file to hand in to the gallery.
+async fn package(State(app): S, Path((id, n)): Path<(String, u32)>, Query(words): Query<gallery::Words>) -> std::result::Result<Response, Fail> {
+    let (name, body) = tokio::task::spawn_blocking(move || gallery::pack(&app, &id, n, words)).await??;
+    Ok(([(header::CONTENT_TYPE, "application/zip".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))], body).into_response())
 }
 
 async fn retry(State(app): S, Path((id, n)): Path<(String, u32)>) -> Answer {
@@ -635,6 +766,9 @@ async fn printer_path(State(app): S, Path(id): Path<String>) -> std::result::Res
     let dir = app.dir.join("seen").join(&p.id);
     let name = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(file.as_bytes()));
     let code = dir.join(&name[..16]).with_extension("gcode");
+    // Two windows ask at the same time. The second one finds the file the first one fetched.
+    static FETCHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let turn = FETCHING.lock().await;
     if !code.is_file() {
         // Only the running print matters, so older ones go.
         let _ = std::fs::remove_dir_all(&dir);
@@ -642,6 +776,7 @@ async fn printer_path(State(app): S, Path(id): Path<String>) -> std::result::Res
         let body = printers::download(&app, &p.link, &file).await?;
         crate::store::write_atomic(&code, &body)?;
     }
+    drop(turn);
     drawn(code.clone(), code.with_extension("bin")).await
 }
 
@@ -723,7 +858,7 @@ async fn add_printer(State(app): S, Json(a): Json<AddPrinter>) -> Answer {
     let machine = a.machine.unwrap_or_else(|| if matches!(link, Link::Sm2 { .. }) { "Snapmaker A350 (0.4 nozzle)".into() } else { "Snapmaker U1 (0.4 nozzle)".into() });
     let id = uuid::Uuid::new_v4().simple().to_string();
     let name = if a.name.trim().is_empty() { found } else { a.name.trim().to_string() };
-    app.change(|s| s.printers.push(Printer { id: id.clone(), name, link, machine, tool: 0, plate_clear: false, spools: vec![] }));
+    app.change(|s| s.printers.push(Printer { id: id.clone(), name, link, machine, tool: 0, plate_clear: false, clear_for: None, spools: vec![] }));
     Ok(Json(json!({ "id": id })))
 }
 
@@ -732,13 +867,28 @@ struct EditPrinter {
     name: Option<String>,
     machine: Option<String>,
     tool: Option<u8>,
+    /// Routers hand out new addresses now and then.
+    address: Option<String>,
 }
 async fn edit_printer(State(app): S, Path(id): Path<String>, Json(e): Json<EditPrinter>) -> Answer {
+    let old = app.printer(&id).context("That printer is gone")?;
+    let mut link = old.link.clone();
+    if let Some(a) = e.address.as_deref().filter(|a| !a.trim().is_empty()) {
+        match &mut link {
+            Link::Lan { url, .. } => *url = printers::lan_url(a)?,
+            Link::Sm2 { host, .. } => *host = printers::host_of(a)?.to_string(),
+            _ => bail_with("Only a printer on your network has an address")?,
+        }
+        if link != old.link {
+            printers::status(&app, &link).await.context("No printer answers at that address")?;
+        }
+    }
     app.change(|a| {
         if let Some(p) = a.printers.iter_mut().find(|p| p.id == id) {
             p.name = e.name.filter(|n| !n.trim().is_empty()).unwrap_or(p.name.clone());
             p.machine = e.machine.unwrap_or(p.machine.clone());
             p.tool = e.tool.unwrap_or(p.tool).min(3);
+            p.link = link;
         }
     });
     done()
@@ -751,6 +901,7 @@ async fn drop_printer(State(app): S, Path(id): Path<String>) -> Answer {
         a.printers.retain(|p| p.id != id);
         a.queue.retain(|j| j.printer != id || j.state != JobState::Waiting);
     });
+    let _ = std::fs::remove_dir_all(app.dir.join("seen").join(&id));
     done()
 }
 async fn plate_clear(State(app): S, Path(id): Path<String>, Json(b): Json<Value>) -> Answer {
@@ -764,11 +915,17 @@ async fn plate_clear(State(app): S, Path(id): Path<String>, Json(b): Json<Value>
         "error" => bail_with("The printer reports a problem. Solve that first.")?,
         _ => bail_with("The printer does not answer")?,
     }
-    app.change(|a| {
+    let given = app.change(|a| {
+        let job = a.queue.iter().find(|j| j.printer == id && j.state == JobState::Waiting).map(|j| j.id.clone());
         if let Some(p) = a.printers.iter_mut().find(|p| p.id == id) {
-            p.plate_clear = clear;
+            (p.plate_clear, p.clear_for) = (clear && job.is_some(), job.clone().filter(|_| clear));
         }
+        job.is_some()
     });
+    // Without a print to start, the answer would be about whatever comes hours later.
+    if clear && !given {
+        bail_with("Nothing is waiting for this printer")?;
+    }
     done()
 }
 async fn printer_action(State(app): S, Path((id, action)): Path<(String, String)>) -> Answer {

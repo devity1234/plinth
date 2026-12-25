@@ -292,6 +292,9 @@ pub struct Printer {
     /// The user confirmed the plate is empty. Nothing starts without this.
     #[serde(default)]
     pub plate_clear: bool,
+    /// The job that answer was given for.
+    #[serde(default)]
+    pub clear_for: Option<String>,
     /// What it held when it was last on, so its colours are known while it is off.
     #[serde(default)]
     pub spools: Vec<Filament>,
@@ -373,6 +376,14 @@ pub struct Settings {
     pub defaults: SliceOptions,
     pub slicer_path: Option<String>,
     pub blender_path: Option<String>,
+    /// Look for newer versions of Plinth.
+    pub updates: bool,
+    /// Start Plinth together with the computer, so phones and the queue find it. The desktop app sees to it.
+    pub autostart: bool,
+    /// The ntfy channel for messages to the phone. None is off.
+    pub phone_messages: Option<String>,
+    /// Let the AI look at running prints through the camera and pause one that has gone wrong.
+    pub watch_prints: bool,
 }
 
 impl Default for Settings {
@@ -400,14 +411,38 @@ impl Default for Settings {
             },
             slicer_path: None,
             blender_path: None,
+            updates: true,
+            autostart: false,
+            phone_messages: None,
+            watch_prints: false,
         }
+    }
+}
+
+/// Everything printed so far. Kept apart from the queue, whose finished prints can be cleared.
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Totals {
+    pub prints: u32,
+    pub minutes: f64,
+    pub grams: f64,
+}
+impl Totals {
+    pub fn add(&mut self, j: &Job) {
+        // How long it really took, where that is known.
+        let took = j.started_at.zip(j.ended_at).map_or(j.minutes as f64, |(a, b)| (b - a).num_seconds() as f64 / 60.0);
+        (self.prints, self.minutes, self.grams) = (self.prints + 1, self.minutes + took, self.grams + j.grams as f64);
     }
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Saved {
+    /// The key of the window on this computer.
     pub token: String,
+    /// The key in the pairing code. A new one locks out every device that was paired with the old one.
+    pub phone_token: String,
+    pub totals: Option<Totals>,
     pub settings: Settings,
     pub printers: Vec<Printer>,
     pub queue: Vec<Job>,

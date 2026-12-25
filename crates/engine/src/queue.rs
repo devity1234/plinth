@@ -147,7 +147,7 @@ async fn watch(app: Shared, id: String) {
 fn used(app: &App, id: &str) {
     app.change(|a| {
         if let Some(p) = a.printers.iter_mut().find(|p| p.id == id) {
-            p.plate_clear = false;
+            (p.plate_clear, p.clear_for) = (false, None);
         }
     });
 }
@@ -170,7 +170,8 @@ fn follow(app: &App, p: &Printer, live: &Live) {
     let end = match live.state.as_str() {
         "printing" | "paused" if ours => None,
         "done" if ours && live.file == job.file => Some((JobState::Done, None)),
-        "cancelled" if ours => Some((JobState::Cancelled, None)),
+        // Right after a start this can still be about the print before it.
+        "cancelled" if live.file == job.file || (ours && !fresh) => Some((JobState::Cancelled, None)),
         "error" => Some((JobState::Failed, Some(live.message.clone()))),
         "idle" if !fresh => match p.link {
             // Snapmaker 2.0 goes straight back to idle and does not say how it ended.
@@ -181,10 +182,20 @@ fn follow(app: &App, p: &Printer, live: &Live) {
         _ => None,
     };
     if let Some((state, error)) = end {
-        edit_job(app, &job.id, |j| {
-            (j.state, j.error, j.ended_at) = (state, error, Some(chrono::Utc::now()));
+        if let Some(e) = &error {
+            tracing::warn!("a print stopped: {e}");
+        }
+        let next = app.change(|a| {
+            if let Some(j) = a.queue.iter_mut().find(|j| j.id == job.id) {
+                (j.state, j.error, j.ended_at) = (state, error, Some(chrono::Utc::now()));
+                if state == JobState::Done {
+                    let j = j.clone();
+                    a.totals.get_or_insert_default().add(&j);
+                }
+            }
+            a.queue.iter().find(|j| j.printer == p.id && j.state == JobState::Waiting).map(|j| j.title.clone())
         });
-        app.emit("finished", serde_json::json!({ "title": job.title, "state": state, "printer": p.name }));
+        app.emit("finished", serde_json::json!({ "title": job.title, "state": state, "printer": p.name, "next": next }));
     }
 }
 
@@ -198,14 +209,21 @@ fn next(app: &App, p: &Printer, live: &Live) -> Option<Job> {
     if mine().any(|j| matches!(j.state, JobState::Sending | JobState::Printing)) {
         return None;
     }
-    mine().find(|j| j.state == JobState::Waiting).cloned()
+    mine().find(|j| j.state == JobState::Waiting && Some(&j.id) == p.clear_for.as_ref()).cloned()
 }
 
 async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
     edit_job(app, &job.id, |j| j.state = JobState::Sending);
+    let stop = tokio_util::sync::CancellationToken::new();
+    app.sending.lock().insert(job.id.clone(), stop.clone());
     let r = async {
         let v = app.version(&job.design, job.version).context("That design is gone")?;
-        let material = v.slice.context("The sliced file is gone. Slice it again.")?.options.material;
+        let cut = v.slice.context("The sliced file is gone. Slice it again.")?.options;
+        // The person may have changed what kind of printer this is after it was queued.
+        if cut.machine != p.machine {
+            bail!("This was sliced for {}, not {}. Slice it again for this printer.", cut.machine, p.machine);
+        }
+        let material = cut.material;
         let tools = printers::toolheads(p, live, &v.options, &v.paint)?;
         let p = &Printer { tool: tools[0], ..p.clone() };
         if let Some(why) = printers::wrong_filament(p, live, &material) {
@@ -214,17 +232,23 @@ async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
         let file = plate_dir(app.folder(&job.design, job.version), job.plate).join("print.gcode");
         let (a, id) = (app.clone(), job.id.clone());
         let last = std::sync::atomic::AtomicU32::new(0);
-        let name = printers::upload(app, &p.link, &file, &job.file, move |x| {
+        let up = printers::upload(app, &p.link, &file, &job.file, move |x| {
             let pct = (x * 50.0) as u32;
             if last.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
                 a.emit("sending", serde_json::json!({ "id": id, "sent": x }));
             }
-        })
-        .await?;
+        });
+        let name = tokio::select! {
+            r = up => r?,
+            _ = stop.cancelled() => bail!("Cancelled"),
+        };
         // The upload takes a while, in which someone may have used the printer.
         let now = printers::status(app, &p.link).await?;
         if !matches!(now.state.as_str(), "idle" | "done" | "cancelled") {
             bail!("The printer got busy with something else");
+        }
+        if let Some(why) = printers::wrong_filament(p, &now, &material) {
+            bail!("{why}");
         }
         if app.change(|s| claim(s, &p.id, &job.id, &name)) {
             printers::start(app, p, &name, &tools).await?;
@@ -232,7 +256,9 @@ async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
         anyhow::Ok(())
     }
     .await;
+    app.sending.lock().remove(&job.id);
     if let Err(e) = r {
+        tracing::warn!("a print did not start: {e:#}");
         app.change(|s| failed(s, &p.id, &job.id, format!("{e:#}")));
     }
 }
@@ -262,7 +288,28 @@ fn failed(s: &mut Saved, printer: &str, job: &str, why: String) {
 }
 
 pub async fn cancel(app: &App, id: &str) -> Result<()> {
-    let job = app.saved.lock().queue.iter().find(|j| j.id == id).cloned().context("That job is gone")?;
+    let find = || app.saved.lock().queue.iter().find(|j| j.id == id).cloned().context("That job is gone");
+    let mut job = find()?;
+    if job.state == JobState::Sending {
+        let stopped = app.change(|s| {
+            let still = s.queue.iter().any(|j| j.id == id && j.state == JobState::Sending);
+            if still {
+                failed(s, &job.printer, id, String::new());
+                if let Some(j) = s.queue.iter_mut().find(|j| j.id == id) {
+                    (j.state, j.error) = (JobState::Cancelled, None);
+                }
+            }
+            still
+        });
+        if stopped {
+            if let Some(t) = app.sending.lock().get(id) {
+                t.cancel();
+            }
+            return Ok(());
+        }
+        // It started in this very moment, so it has to be stopped as a print.
+        job = find()?;
+    }
     let mut note = None;
     if let (JobState::Printing, Some(p)) = (job.state, app.printer(&job.printer)) {
         let live = app.live.lock().get(&p.id).cloned().unwrap_or(Live { state: "offline".into(), ..Default::default() });
@@ -276,11 +323,8 @@ pub async fn cancel(app: &App, id: &str) -> Result<()> {
             note = Some("The printer did not answer, so it may still be printing. Check it yourself.".to_string());
         }
     }
-    if matches!(job.state, JobState::Printing | JobState::Sending | JobState::Waiting) {
+    if matches!(job.state, JobState::Printing | JobState::Waiting) {
         app.change(|s| {
-            if job.state == JobState::Sending {
-                failed(s, &job.printer, id, String::new());
-            }
             if let Some(j) = s.queue.iter_mut().find(|j| j.id == id) {
                 (j.state, j.error, j.ended_at) = (JobState::Cancelled, note, Some(chrono::Utc::now()));
             }
@@ -295,7 +339,7 @@ mod tests {
 
     fn saved(clear: bool, state: JobState) -> Saved {
         let mut s = Saved::default();
-        s.printers.push(Printer { id: "p".into(), name: "p".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: clear, spools: vec![] });
+        s.printers.push(Printer { id: "p".into(), name: "p".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: clear, clear_for: None, spools: vec![] });
         for id in ["a", "b"] {
             s.queue.push(Job { id: id.into(), design: "d".into(), version: 1, plate: None, title: "Cube".into(), printer: "p".into(), file: "x".into(), state: if id == "a" { state } else { JobState::Waiting }, added_at: chrono::Utc::now(), started_at: None, ended_at: None, minutes: 1, grams: 1.0, sent: 0.5, error: None });
         }
@@ -312,6 +356,28 @@ mod tests {
         let mut s = saved(true, JobState::Sending);
         failed(&mut s, "p", "a", "no network".into());
         assert!(s.queue[0].state == JobState::Failed && !s.printers[0].plate_clear && s.queue[1].state == JobState::Waiting);
+    }
+
+    #[test]
+    fn a_yes_does_not_move_to_another_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::open(dir.path().into()).unwrap();
+        let live = Live { state: "idle".into(), ..Default::default() };
+        let fresh = || app.change(|a| {
+            let mut s = saved(true, JobState::Waiting);
+            s.printers[0].clear_for = Some("a".into());
+            (a.printers, a.queue) = (s.printers, s.queue);
+        });
+        let starts = || next(&app, &app.printer("p").unwrap(), &live).map(|j| j.id);
+        fresh();
+        assert_eq!(starts().as_deref(), Some("a"));
+        // The job is taken away: the one behind it has to ask by itself.
+        app.change(|a| a.queue.retain(|j| j.id != "a"));
+        assert!(starts().is_none() && !app.printer("p").unwrap().plate_clear);
+        // Another one is put in front.
+        fresh();
+        reorder(&app, "b", Some("a"));
+        assert!(starts().is_none() && !app.printer("p").unwrap().plate_clear);
     }
 
     #[test]

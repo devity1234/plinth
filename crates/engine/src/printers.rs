@@ -37,7 +37,7 @@ async fn base(app: &App, link: &Link) -> Result<(String, String)> {
 /// Accepts what people type: an address, a name, with or without http:// and a port.
 pub fn lan_url(typed: &str) -> Result<String> {
     let t = typed.trim().trim_end_matches('/');
-    let t = t.strip_prefix("http://").unwrap_or(t);
+    let t = t.strip_prefix("http://").or(t.strip_prefix("https://")).unwrap_or(t);
     let host = host_of(t)?;
     Ok(if host.contains(':') { format!("http://{host}") } else { format!("http://{host}:7125") })
 }
@@ -70,8 +70,17 @@ pub async fn probe(app: &App, link: &mut Link) -> Result<String> {
 
 pub async fn status(app: &App, link: &Link) -> Result<Live> {
     if let Link::Sm2 { host, token } = link {
-        let v: Value = app.http.get(format!("http://{host}:8080/api/v1/status")).query(&[("token", token)]).timeout(Duration::from_secs(5)).send().await?.error_for_status()?.json().await?;
-        return Ok(sm2_live(&v));
+        let ask = || app.http.get(format!("http://{host}:8080/api/v1/status")).query(&[("token", token)]).timeout(Duration::from_secs(5)).send();
+        let mut r = ask().await?;
+        if matches!(r.status().as_u16(), 401 | 403) {
+            // It was off or lost the network, and forgot who it talks to. It still knows the key from the first time.
+            app.http.post(format!("http://{host}:8080/api/v1/connect")).form(&[("token", token)]).timeout(Duration::from_secs(8)).send().await?;
+            r = ask().await?;
+        }
+        if matches!(r.status().as_u16(), 401 | 403) {
+            bail!("The printer no longer knows Plinth. Remove it here, add it again and tap Yes on its screen.");
+        }
+        return Ok(sm2_live(&r.error_for_status()?.json().await?));
     }
     let want = json!({ "objects": { "print_stats": null, "virtual_sdcard": ["progress"], "display_status": ["progress"], "heater_bed": ["temperature", "target"],
         "extruder": ["temperature", "target"], "extruder1": ["temperature", "target"], "extruder2": ["temperature", "target"], "extruder3": ["temperature", "target"], "webhooks": ["state", "state_message"],
@@ -225,14 +234,19 @@ pub async fn download(app: &App, link: &Link, name: &str) -> Result<Vec<u8>> {
     if !key.is_empty() {
         r = r.header("X-Api-Key", key);
     }
-    let r = r.send().await.context("The printer did not answer")?;
+    let mut r = r.send().await.context("The printer did not answer")?;
     if !r.status().is_success() {
         bail!("The printer did not hand over the file ({})", r.status());
     }
-    if r.content_length().is_some_and(|n| n > 600 << 20) {
-        bail!("That print is too large to show");
+    // Counted as it arrives, because not every printer says beforehand how much it is.
+    let mut all = vec![];
+    while let Some(part) = r.chunk().await? {
+        all.extend_from_slice(&part);
+        if all.len() > 600 << 20 {
+            bail!("That print is too large to show");
+        }
     }
-    Ok(r.bytes().await?.to_vec())
+    Ok(all)
 }
 
 /// Puts the file on the printer. `sent` reports 0 to 1.
@@ -317,7 +331,12 @@ pub async fn camera(app: &App, link: &Link) -> Result<(String, Vec<u8>)> {
     }
     let (url, key) = base(app, link).await?;
     // The stock U1 only refreshes its picture for a while after being asked to.
-    let _ = rpc(app, link, "camera.start_monitor", json!({ "domain": "lan", "interval": 0 })).await;
+    if let Err(e) = rpc(app, link, "camera.start_monitor", json!({ "domain": "lan", "interval": 0 })).await {
+        // One without this call may still have a picture. One that is off has none, and asking on would take long.
+        if e.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect() || e.is_timeout()) {
+            bail!("The printer does not answer");
+        }
+    }
     for path in ["/webcam/snapshot.jpg", "/server/files/camera/monitor.jpg"] {
         let r = app.http.get(format!("{url}{path}")).header("X-Api-Key", &key).timeout(Duration::from_secs(5)).send().await;
         if let Ok(r) = r {
@@ -494,7 +513,7 @@ mod tests {
         // Values as a real U1 reports them.
         let l = klipper_live(&json!({ "print_task_config": { "filament_type": ["PETG", "PLA"], "filament_vendor": ["Generic", "Polymaker"], "filament_color_rgba": ["000000FF", "6F4C2FFF"], "filament_exist": [true, false] } }));
         assert_eq!(l.filaments[1].colour, "#6F4C2F");
-        let mut p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true, spools: vec![] };
+        let mut p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true, clear_for: None, spools: vec![] };
         assert!(wrong_filament(&p, &l, "Snapmaker PLA SnapSpeed @U1").unwrap().contains("holds PETG"));
         assert!(wrong_filament(&p, &l, "Generic PETG-CF @U1").is_none());
         assert!(wrong_filament(&p, &l, "Snapmaker PETG Support @U1").is_some());
@@ -507,7 +526,7 @@ mod tests {
     #[test]
     fn finds_the_toolhead_with_the_right_plastic_and_colour() {
         let l = klipper_live(&json!({ "print_task_config": { "filament_type": ["PLA", "TPU", "PLA", "PLA"], "filament_vendor": ["", "", "", ""], "filament_color_rgba": ["000000FF", "FF0000FF", "E03020FF", "FF0000FF"], "filament_exist": [true, true, true, false] } }));
-        let p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true, spools: vec![] };
+        let p = Printer { id: "a".into(), name: "a".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: true, clear_for: None, spools: vec![] };
         let o = |material: &str, colour: &str, auto_material| SliceOptions { material: material.into(), colour: colour.into(), auto_material, ..Settings::default().defaults };
         // Red PLA: not the red TPU, and not the empty toolhead.
         assert_eq!(toolhead(&p, &l, &o("Snapmaker PLA Basic @U1", "#FF0000", true)), 2);

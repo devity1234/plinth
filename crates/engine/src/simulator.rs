@@ -64,7 +64,8 @@ async fn upload(State(s): State<Shared>, mut form: Multipart) -> impl IntoRespon
             let layers = number("; total layer number:").unwrap_or(100.0) as u32;
             let mut s = s.lock();
             s.files.insert(name.clone(), (minutes.max(15.0), layers));
-            s.bodies.insert(name.clone(), body.clone());
+            // Only the newest: these can be hundreds of megabytes.
+            s.bodies = [(name.clone(), body.clone())].into();
             return (StatusCode::CREATED, Json(json!({ "item": { "path": name, "root": "gcodes" }, "action": "create_file" })));
         }
     }

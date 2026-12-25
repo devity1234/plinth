@@ -1,13 +1,18 @@
 //! Plinth's engine: everything except the window.
 
 pub mod agents;
+pub mod backup;
 pub mod checks;
 pub mod cloud;
 pub mod connect;
 pub mod devices;
+pub mod gallery;
+pub mod journal;
 pub mod links;
+pub mod lookout;
 pub mod mesh;
 pub mod model;
+pub mod notify;
 pub mod paint;
 pub mod path;
 pub mod pipeline;
@@ -20,6 +25,7 @@ pub mod slicer;
 pub mod split;
 pub mod store;
 pub mod tools;
+pub mod updates;
 
 use anyhow::{Context, Result};
 use std::{net::SocketAddr, path::PathBuf};
@@ -48,6 +54,7 @@ pub fn data_dir() -> PathBuf {
 
 /// Opens the data folder, starts the queue and serves the interface. Keeps running in the background.
 pub async fn start(dir: PathBuf, port: u16) -> Result<Running> {
+    journal::start(&dir);
     // First of all: two engines on one data folder would overwrite each other's queue.
     let door = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
     if door.is_err() && is_plinth(port).await {
@@ -69,6 +76,10 @@ pub async fn start(dir: PathBuf, port: u16) -> Result<Running> {
     tokio::spawn(async move { axum::serve(local, r).await });
     tokio::spawn(remote(app.clone(), router, port));
     tokio::spawn(queue::run(app.clone()));
+    tokio::spawn(updates::run(app.clone()));
+    tokio::spawn(notify::run(app.clone()));
+    tokio::spawn(lookout::run(app.clone()));
+    tracing::info!("Plinth {} started", env!("CARGO_PKG_VERSION"));
     Ok(Running { url, token, app })
 }
 
@@ -83,8 +94,11 @@ async fn is_plinth(port: u16) -> bool {
 
 /// Ends what is running, so no AI or slicer keeps working after Plinth is gone.
 pub async fn stop(app: &store::Shared) {
-    let running: Vec<_> = app.running.lock().values().cloned().collect();
-    if running.is_empty() {
+    let mut running: Vec<_> = app.running.lock().values().cloned().collect();
+    running.extend(app.sending.lock().values().cloned());
+    let connecting: Vec<String> = app.connecting.lock().keys().cloned().collect();
+    connecting.iter().for_each(|id| connect::cancel(app, id));
+    if running.is_empty() && connecting.is_empty() {
         return;
     }
     running.iter().for_each(|t| t.cancel());
@@ -109,6 +123,8 @@ pub fn addresses() -> Vec<String> {
 /// Opens the door to other devices only while the user has it switched on.
 async fn remote(app: store::Shared, router: Router, port: u16) {
     let mut doors: std::collections::HashMap<String, tokio::task::JoinHandle<()>> = Default::default();
+    // Addresses that did not work. Said once, because this looks again every second.
+    let mut shut: std::collections::HashSet<String> = Default::default();
     loop {
         // Looked up again and again: a laptop changes networks.
         let want = if app.settings().remote { addresses() } else { vec![] };
@@ -119,12 +135,13 @@ async fn remote(app: store::Shared, router: Router, port: u16) {
             }
             match tokio::net::TcpListener::bind((ip.as_str(), port)).await {
                 Ok(l) => {
+                    shut.remove(&ip);
                     let r = router.clone();
                     doors.insert(ip, tokio::spawn(async move {
                         let _ = axum::serve(l, r).await;
                     }));
                 }
-                Err(e) => tracing::warn!("could not open {ip}:{port}: {e}"),
+                Err(e) => if shut.insert(ip) { tracing::warn!("could not open a door for phones on port {port}: {e}") },
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;

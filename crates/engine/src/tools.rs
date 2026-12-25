@@ -76,14 +76,22 @@ pub fn slicer(app: &App) -> Option<PathBuf> {
         return Some(p);
     }
     let own = app.dir.join("tools/slicer");
-    first([
+    let half = own.join(UNFINISHED).is_file();
+    // Without its printer profiles it can't slice anything.
+    let whole = |p: &PathBuf| p.is_file() && profiles(p).is_some() && !(half && p.starts_with(&own));
+    [
         own.join("Snapmaker_Orca/snapmaker-orca.exe"),
         own.join("squashfs-root/bin/snapmaker-orca"),
         own.join("Snapmaker Orca.app/Contents/MacOS/Snapmaker_Orca"),
         r"C:\Program Files\Snapmaker_Orca\snapmaker-orca.exe".into(),
         "/Applications/Snapmaker Orca.app/Contents/MacOS/Snapmaker_Orca".into(),
-    ])
+    ]
+    .into_iter()
+    .find(whole)
 }
+
+/// Lies in the slicer's folder while it is unpacked, so one that was cut short is not mistaken for a working one.
+const UNFINISHED: &str = "unfinished";
 
 /// Folder that holds Snapmaker's machine, material and quality profiles.
 pub fn profiles(slicer: &Path) -> Option<PathBuf> {
@@ -117,7 +125,8 @@ fn say(app: &App, id: &str, text: String) {
 }
 
 async fn run(mut c: Command, what: &str) -> Result<()> {
-    let out = c.output().await.with_context(|| format!("{what} could not start"))?;
+    // Long enough for a slow line or a password that has to be found first, but not for ever.
+    let out = tokio::time::timeout(std::time::Duration::from_secs(30 * 60), c.output()).await.with_context(|| format!("{what} took too long"))?.with_context(|| format!("{what} could not start"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         bail!("{what} failed: {}", err.trim().lines().last().unwrap_or("no reason given"));
@@ -276,6 +285,7 @@ async fn install_slicer(app: &App) -> Result<()> {
     let dir = app.dir.join("tools/slicer");
     let file = download(app, "slicer", "Snapmaker/OrcaSlicer", wanted, &dir).await?;
     say(app, "slicer", "Unpacking".into());
+    std::fs::write(dir.join(UNFINISHED), "")?;
     if cfg!(windows) {
         let (file, dir) = (file.clone(), dir.clone());
         tokio::task::spawn_blocking(move || -> Result<()> { Ok(zip::ZipArchive::new(std::fs::File::open(file)?)?.extract(dir)?) }).await??;
@@ -306,6 +316,7 @@ async fn install_slicer(app: &App) -> Result<()> {
         run(c, "Unpacking the slicer").await?;
     }
     std::fs::remove_file(&file)?;
+    std::fs::remove_file(dir.join(UNFINISHED))?;
     let exe = slicer(app).context("The slicer unpacked, but its program is missing")?;
     profiles(&exe).context("The slicer unpacked, but its printer profiles are missing")?;
     if cfg!(target_os = "linux") {

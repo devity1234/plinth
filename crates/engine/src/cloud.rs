@@ -41,7 +41,12 @@ type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 struct Broker {
     client: AsyncClient,
     waiting: Waiting,
-    serial: String,
+    /// The printers it listens to. One connection serves them all: Snapmaker gives an account a single login,
+    /// and a second connection with it would throw out the first.
+    serials: Vec<String>,
+    heard: Arc<tokio::sync::Notify>,
+    /// Calls in a row that nobody answered.
+    silent: u32,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Broker {
@@ -153,15 +158,25 @@ impl Account {
     /// One call to the printer. Reconnects once if the broker had dropped the line.
     pub async fn rpc(&self, app: &App, serial: &str, method: &str, params: Value) -> Result<Value> {
         let id = self.ids.fetch_add(1, Ordering::Relaxed) & 0x7fff_ffff;
-        let answer = {
+        let (answer, waiting) = {
             let mut slot = self.broker.lock().await;
-            if slot.as_ref().is_none_or(|b| b.serial != serial || b.task.is_finished()) {
+            // After sleep or a change of network a dead line still looks open, so silence counts too.
+            if slot.as_ref().is_none_or(|b| b.task.is_finished() || b.silent >= 3) {
                 *slot = None;
                 *slot = Some(self.connect(app, serial).await?);
             }
-            ask(slot.as_ref().expect("just connected"), id, method, params).await?
+            let b = slot.as_mut().expect("just connected");
+            listen(b, serial).await?;
+            (ask(b, serial, id, method, params).await?, b.waiting.clone())
         };
-        let v = tokio::time::timeout(Duration::from_secs(15), answer).await.context("The printer did not answer through the cloud. Check that it is on and online")?.context("The cloud connection dropped")?;
+        let r = tokio::time::timeout(Duration::from_secs(15), answer).await;
+        if let Some(b) = self.broker.lock().await.as_mut() {
+            b.silent = if r.is_ok() { 0 } else { b.silent + 1 };
+        }
+        if r.is_err() {
+            waiting.lock().remove(&id);
+        }
+        let v = r.context("The printer did not answer through the cloud. Check that it is on and online")?.context("The cloud connection dropped")?;
         if let Some(e) = v.get("error") {
             bail!("The printer said: {}", e["message"].as_str().unwrap_or("no"));
         }
@@ -225,16 +240,31 @@ impl Account {
     }
 }
 
-async fn ask(b: &Broker, id: u64, method: &str, params: Value) -> Result<oneshot::Receiver<Value>> {
+/// Adds a printer to the ones this connection hears.
+async fn listen(b: &mut Broker, serial: &str) -> Result<()> {
+    if b.serials.iter().any(|s| s == serial) {
+        return Ok(());
+    }
+    if serial.is_empty() || serial.contains(['+', '#', '/']) {
+        bail!("That printer has an odd serial number");
+    }
+    let confirmed = b.heard.notified();
+    b.client.subscribe(format!("{serial}/response"), QoS::AtMostOnce).await?;
+    tokio::time::timeout(Duration::from_secs(15), confirmed).await.context("Snapmaker's cloud did not answer")?;
+    b.serials.push(serial.into());
+    Ok(())
+}
+
+async fn ask(b: &Broker, serial: &str, id: u64, method: &str, params: Value) -> Result<oneshot::Receiver<Value>> {
     let (tx, rx) = oneshot::channel();
     b.waiting.lock().insert(id, tx);
     let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": id }).to_string();
-    b.client.publish(format!("{}/request", b.serial), QoS::AtMostOnce, false, msg).await?;
+    b.client.publish(format!("{serial}/request"), QoS::AtMostOnce, false, msg).await?;
     Ok(rx)
 }
 
 async fn open(mut o: MqttOptions, serial: &str) -> Result<Broker> {
-    o.set_keep_alive(Duration::from_secs(60));
+    o.set_keep_alive(Duration::from_secs(30));
     o.set_max_packet_size(4 << 20, 4 << 20);
     let (client, mut events) = AsyncClient::new(o, 32);
     let topic = format!("{serial}/response");
@@ -255,11 +285,14 @@ async fn open(mut o: MqttOptions, serial: &str) -> Result<Broker> {
     })
     .await
     .context("Snapmaker's cloud did not answer")??;
-    let w = waiting.clone();
+    let heard = Arc::new(tokio::sync::Notify::new());
+    let (w, h) = (waiting.clone(), heard.clone());
     let task = tokio::spawn(async move {
         // Ends on the first error; the next call opens a fresh connection.
         while let Ok(e) = events.poll().await {
-            if let Event::Incoming(Packet::Publish(p)) = e {
+            if let Event::Incoming(Packet::SubAck(_)) = e {
+                h.notify_waiters();
+            } else if let Event::Incoming(Packet::Publish(p)) = e {
                 if let Ok(v) = serde_json::from_slice::<Value>(&p.payload) {
                     if let Some(tx) = v["id"].as_u64().and_then(|id| w.lock().remove(&id)) {
                         let _ = tx.send(v);
@@ -269,7 +302,7 @@ async fn open(mut o: MqttOptions, serial: &str) -> Result<Broker> {
         }
         w.lock().clear();
     });
-    Ok(Broker { client, waiting, serial: serial.into(), task })
+    Ok(Broker { client, waiting, serials: vec![serial.into()], heard, silent: 0, task })
 }
 
 /// The file name at the end of a storage address, if it is a plain one.

@@ -9,4 +9,3 @@ license.workspace = true
 anyhow = "1"
 plinth-engine = { path = "../engine" }
 tokio = { version = "1", features = ["full"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }

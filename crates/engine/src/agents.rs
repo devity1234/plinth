@@ -36,6 +36,70 @@ pub fn cli(provider: &str) -> Option<PathBuf> {
     }
 }
 
+/// A running program with everything it started. Some are only a small starter for the one that does the work,
+/// so ending just the first would leave the AI busy in the background.
+struct Running {
+    child: Child,
+    said: tokio::task::JoinHandle<String>,
+}
+impl Running {
+    fn new(mut c: Command) -> std::io::Result<Running> {
+        #[cfg(unix)]
+        c.process_group(0);
+        let mut child = c.spawn()?;
+        let err = child.stderr.take();
+        // Read all along: a program that has a lot to say stops when nobody listens.
+        let said = tokio::spawn(async move {
+            let (mut tail, mut part) = (vec![], [0u8; 4096]);
+            if let Some(mut e) = err {
+                while let Ok(n @ 1..) = e.read(&mut part).await {
+                    tail.extend(&part[..n]);
+                    let extra = tail.len().saturating_sub(16 << 10);
+                    tail.drain(..extra);
+                }
+            }
+            String::from_utf8_lossy(&tail).into_owned()
+        });
+        Ok(Running { child, said })
+    }
+    /// Hands over the question. One that ends at once says why in its other output, so a closed door here is no error yet.
+    async fn tell(&mut self, text: &[u8]) -> Result<()> {
+        let mut stdin = self.child.stdin.take().context("no input")?;
+        match stdin.write_all(text).await {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+    /// The last thing it complained about.
+    async fn reason(&mut self) -> String {
+        let s = tokio::time::timeout(Duration::from_secs(2), &mut self.said).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+        s.trim().lines().last().unwrap_or("no reason given").chars().take(300).collect()
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
+        let Some(id) = self.child.id() else { return };
+        #[cfg(windows)]
+        let c = {
+            use std::os::windows::process::CommandExt;
+            let mut c = std::process::Command::new("taskkill");
+            c.args(["/T", "/F", "/PID", &id.to_string()]).creation_flags(0x0800_0000);
+            c
+        };
+        #[cfg(unix)]
+        let c = {
+            let mut c = std::process::Command::new("kill");
+            c.args(["-9", "--", &format!("-{id}")]);
+            c
+        };
+        let mut c = c;
+        let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
 pub fn start(exe: &Path) -> Command {
     let mut c = tools::command(exe);
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -84,10 +148,10 @@ async fn claude_models() -> Result<(Vec<Value>, String)> {
     let exe = cli("claude").context("Not connected yet")?;
     let mut c = start(&exe);
     c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--no-chrome", "--strict-mcp-config", "--no-session-persistence", "--tools", ""]);
-    let mut child = c.spawn()?;
-    let mut stdin = child.stdin.take().context("no input")?;
+    let mut run = Running::new(c)?;
+    let mut stdin = run.child.stdin.take().context("no input")?;
     stdin.write_all(b"{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}\n").await?;
-    let mut lines = BufReader::new(child.stdout.take().context("no output")?).lines();
+    let mut lines = BufReader::new(run.child.stdout.take().context("no output")?).lines();
     let answer = tokio::time::timeout(Duration::from_secs(25), async {
         while let Some(l) = lines.next_line().await? {
             let v: Value = serde_json::from_str(&l).unwrap_or(Value::Null);
@@ -177,6 +241,7 @@ pub async fn ask(app: &App, pick: &Pick, system: &str, prompt: &str, images: &[P
     // An empty folder of its own: nothing nearby for the AI to read or pick up instructions from.
     let room = app.dir.join("ai").join(uuid::Uuid::new_v4().simple().to_string());
     std::fs::create_dir_all(&room)?;
+    let _gone = Room(&room);
     let r = tokio::time::timeout(LIMIT, async {
         match pick.provider.as_str() {
             "claude" => ask_claude(&exe, &room, pick, system, prompt, images, on_text).await,
@@ -185,7 +250,6 @@ pub async fn ask(app: &App, pick: &Pick, system: &str, prompt: &str, images: &[P
         }
     })
     .await;
-    let _ = std::fs::remove_dir_all(&room);
     let text = r.context("The AI took longer than 20 minutes")??;
     if text.trim().is_empty() {
         bail!("The AI sent back an empty answer");
@@ -193,12 +257,12 @@ pub async fn ask(app: &App, pick: &Pick, system: &str, prompt: &str, images: &[P
     Ok(text)
 }
 
-async fn stderr_tail(child: &mut Child) -> String {
-    let mut s = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        let _ = tokio::time::timeout(Duration::from_secs(2), e.read_to_string(&mut s)).await;
+/// Clears the folder of a question away, also when it is cancelled halfway.
+struct Room<'a>(&'a Path);
+impl Drop for Room<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0);
     }
-    s.trim().lines().last().unwrap_or("no reason given").chars().take(300).collect()
 }
 
 async fn ask_claude(exe: &Path, room: &Path, pick: &Pick, system: &str, prompt: &str, images: &[PathBuf], on_text: impl Fn(&str)) -> Result<String> {
@@ -218,11 +282,9 @@ async fn ask_claude(exe: &Path, room: &Path, pick: &Pick, system: &str, prompt: 
     if let Some(e) = &pick.effort {
         c.args(["--effort", e]);
     }
-    let mut child = c.spawn().context("Claude Code could not start")?;
-    let mut stdin = child.stdin.take().context("no input")?;
-    stdin.write_all(format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": content } })).as_bytes()).await?;
-    drop(stdin);
-    let mut lines = BufReader::new(child.stdout.take().context("no output")?).lines();
+    let mut run = Running::new(c).context("Claude Code could not start")?;
+    run.tell(format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": content } })).as_bytes()).await?;
+    let mut lines = BufReader::new(run.child.stdout.take().context("no output")?).lines();
     while let Some(l) = lines.next_line().await? {
         let v: Value = serde_json::from_str(&l).unwrap_or(Value::Null);
         if let Some(t) = v["event"]["delta"]["text"].as_str() {
@@ -236,7 +298,7 @@ async fn ask_claude(exe: &Path, room: &Path, pick: &Pick, system: &str, prompt: 
             return Ok(text);
         }
     }
-    bail!("Claude stopped early: {}", stderr_tail(&mut child).await)
+    bail!("Claude stopped early: {}", run.reason().await)
 }
 
 async fn ask_codex(exe: &Path, room: &Path, pick: &Pick, system: &str, prompt: &str, images: &[PathBuf], on_text: impl Fn(&str)) -> Result<String> {
@@ -252,11 +314,9 @@ async fn ask_codex(exe: &Path, room: &Path, pick: &Pick, system: &str, prompt: &
         c.args(["-i", &name]);
     }
     c.arg("-");
-    let mut child = c.spawn().context("Codex could not start")?;
-    let mut stdin = child.stdin.take().context("no input")?;
-    stdin.write_all(format!("{system}\n\nAnswer directly in your reply. Do not run commands or look at files.\n\n---\n\n{prompt}").as_bytes()).await?;
-    drop(stdin);
-    let mut lines = BufReader::new(child.stdout.take().context("no output")?).lines();
+    let mut run = Running::new(c).context("Codex could not start")?;
+    run.tell(format!("{system}\n\nAnswer directly in your reply. Do not run commands or look at files.\n\n---\n\n{prompt}").as_bytes()).await?;
+    let mut lines = BufReader::new(run.child.stdout.take().context("no output")?).lines();
     let (mut answer, mut problem) = (String::new(), String::new());
     while let Some(l) = lines.next_line().await? {
         let v: Value = serde_json::from_str(&l).unwrap_or(Value::Null);
@@ -272,7 +332,7 @@ async fn ask_codex(exe: &Path, room: &Path, pick: &Pick, system: &str, prompt: &
     }
     if answer.is_empty() {
         if problem.is_empty() {
-            problem = stderr_tail(&mut child).await;
+            problem = run.reason().await;
         }
         bail!("Codex: {problem}");
     }
@@ -310,6 +370,19 @@ async fn ask_antigravity(exe: &Path, room: &Path, pick: &Pick, system: &str, pro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One that talks more than a pipe holds used to stop for ever, because nobody read it.
+    #[tokio::test]
+    async fn a_talkative_program_is_heard_out() {
+        let mut c = if cfg!(windows) { let mut c = start("powershell".as_ref()); c.args(["-NoProfile", "-Command", "1..4000 | % { [Console]::Error.WriteLine('a line of trouble') }; [Console]::Error.WriteLine('the end'); 'done'"]); c } else { let mut c = start("sh".as_ref()); c.args(["-c", "for i in $(seq 9000); do echo a line of trouble >&2; done; echo the end >&2; echo done"]); c };
+        c.kill_on_drop(true);
+        let mut run = Running::new(c).unwrap();
+        run.tell(b"hello").await.unwrap();
+        let mut lines = BufReader::new(run.child.stdout.take().unwrap()).lines();
+        let first = tokio::time::timeout(Duration::from_secs(30), lines.next_line()).await.expect("it must not hang").unwrap();
+        assert_eq!(first.unwrap().trim(), "done");
+        assert_eq!(run.reason().await, "the end");
+    }
 
     #[test]
     fn an_account_from_nowhere_is_not_signed_in() {

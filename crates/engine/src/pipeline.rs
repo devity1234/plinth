@@ -149,6 +149,9 @@ impl Job {
         });
     }
     fn end(&self, status: Status, error: Option<String>) {
+        if let (Status::Failed, Some(e)) = (status, &error) {
+            tracing::warn!("a design did not work: {e}");
+        }
         self.edit(|v| {
             v.status = status;
             v.error = error.clone();
@@ -370,30 +373,8 @@ impl Job {
         (!bad.is_empty()).then(|| bad.iter().map(|c| format!("- {}: {}", c.name, c.detail)).collect::<Vec<_>>().join("\n"))
     }
 
-    /// Everything asked for so far, oldest first, following edits back through remixes.
     fn story(&self, v: &Version) -> Vec<String> {
-        let mut out = vec![v.prompt.clone()];
-        let (mut design, mut at) = (self.app.design(&self.id), v.parent);
-        for _ in 0..40 {
-            let Some(d) = &design else { break };
-            match at.and_then(|n| d.versions.iter().find(|v| v.n == n)) {
-                Some(p) => {
-                    if !p.prompt.is_empty() {
-                        out.push(p.prompt.clone());
-                    }
-                    at = p.parent;
-                }
-                None => match d.remixed_from.clone() {
-                    Some(o) => {
-                        design = self.app.design(&o.design);
-                        at = Some(o.version);
-                    }
-                    None => break,
-                },
-            }
-        }
-        out.reverse();
-        out
+        history(&self.app, &self.id, v).0
     }
 
     async fn design(&self, v: &Version, feedback: &str) -> Result<Reply> {
@@ -540,6 +521,8 @@ impl Job {
         } else {
             tools::command(tools::cad_python(&self.app).context("The CAD kernel is not installed. Install it in Settings.")?)
         };
+        // One at a time from here on: they share the runner.
+        let _turn = self.app.kernel.acquire().await?;
         let runner = self.app.dir.join("run_model.py");
         write_atomic(&runner, RUNNER.as_bytes())?;
         let overrides: serde_json::Map<String, serde_json::Value> =
@@ -558,7 +541,6 @@ impl Job {
                 c.env_remove(k);
             }
         }
-        let _turn = self.app.kernel.acquire().await?;
         let out = tokio::time::timeout(Duration::from_secs(300), c.output()).await.context("Building the shape took longer than 5 minutes")??;
         if !dir.join("model.stl").is_file() || !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).to_string();
@@ -731,6 +713,34 @@ impl Job {
         checks.insert(0, checks::Check { name: "Parts".into(), level: checks::Level::Ok, detail: how });
         Ok((total, checks, parts))
     }
+}
+
+/// Everything asked for so far, oldest first, following edits back through remixes. And whether it began as a file.
+pub fn history(app: &App, id: &str, v: &Version) -> (Vec<String>, bool) {
+    let mut out = vec![v.prompt.clone()];
+    let mut file = v.kind == Kind::Import;
+    let (mut design, mut at) = (app.design(id), v.parent);
+    for _ in 0..40 {
+        let Some(d) = &design else { break };
+        match at.and_then(|n| d.versions.iter().find(|v| v.n == n)) {
+            Some(p) => {
+                if !p.prompt.is_empty() {
+                    out.push(p.prompt.clone());
+                }
+                file |= p.kind == Kind::Import;
+                at = p.parent;
+            }
+            None => match d.remixed_from.clone() {
+                Some(o) => {
+                    design = app.design(&o.design);
+                    at = Some(o.version);
+                }
+                None => break,
+            },
+        }
+    }
+    out.reverse();
+    (out, file)
 }
 
 /// “1 part”, “3 parts”.

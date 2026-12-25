@@ -185,20 +185,23 @@ pub fn write_views(m: &Mesh, dir: &Path, paint: Option<&crate::paint::Paint>) ->
     Ok(sheets)
 }
 
-/// The small picture of a version, in its colour and with its paint. `m` saves reading the model again.
+/// The small picture of a version. `m` saves reading the model again.
 pub fn write_thumb(dir: &Path, m: Option<&Mesh>, colour: &str) -> Result<()> {
+    Ok(picture(dir, m, colour, 480)?.save(dir.join("thumb.png"))?)
+}
+
+/// A version in its colour and with its paint, on nothing.
+pub fn picture(dir: &Path, m: Option<&Mesh>, colour: &str, px: u32) -> Result<RgbaImage> {
     let file = dir.join("model.stl");
-    let img = match (crate::paint::load(dir), m) {
+    Ok(match (crate::paint::load(dir), m) {
         (Some(p), _) => {
             let (cut, of) = p.cut(&stl_soup(&std::fs::read(file)?)?)?;
             let colours: Vec<_> = std::iter::once(colour).chain(p.colours.iter().map(String::as_str)).map(parse_hex).collect();
-            render_painted(&cut, &of, 32.0, 24.0, 480, &colours, None)
+            render_painted(&cut, &of, 32.0, 24.0, px, &colours, None)
         }
-        (None, Some(m)) => render(m, 32.0, 24.0, 480, parse_hex(colour), None),
-        (None, None) => render(&Mesh::load(&file)?, 32.0, 24.0, 480, parse_hex(colour), None),
-    };
-    img.save(dir.join("thumb.png"))?;
-    Ok(())
+        (None, Some(m)) => render(m, 32.0, 24.0, px, parse_hex(colour), None),
+        (None, None) => render(&Mesh::load(&file)?, 32.0, 24.0, px, parse_hex(colour), None),
+    })
 }
 
 pub fn parse_hex(s: &str) -> [u8; 3] {

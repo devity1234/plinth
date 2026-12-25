@@ -1,7 +1,7 @@
 //! Models from the web: a pasted link, or a file caught when the person presses a site's own
 //! "open in slicer" or download button in Plinth's browser window.
 
-use crate::{mesh, model::*, pipeline, slicer, store::*};
+use crate::{gallery, mesh, model::*, pipeline, slicer, store::*};
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use reqwest::Url;
@@ -180,6 +180,9 @@ fn site_of(url: &str) -> String {
 pub async fn follow(app: &Shared, link: &str, page: Option<&str>, pick: Option<Pick>) -> Result<Found> {
     let link = slicer_link(link).unwrap_or_else(|| link.trim().to_string());
     let link = if link.contains("://") { link } else { format!("https://{link}") };
+    if let Some(n) = gallery::number(&link) {
+        return Ok(Found::Designs(vec![gallery::get(app, n, pick).await?]));
+    }
     if page.is_none() {
         if let Some(p) = about(app, &link).await {
             return Ok(Found::Page(p));
@@ -221,12 +224,19 @@ struct Piece {
 
 /// One file can hold several plates or, zipped, several models. Each becomes its own design.
 fn unpack(body: Vec<u8>, name: &str) -> Result<Vec<Piece>> {
+    open_file(body, name, true)
+}
+fn open_file(body: Vec<u8>, name: &str, outer: bool) -> Result<Vec<Piece>> {
     let ext = name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
     let stem = |n: &str| n.rsplit(['/', '\\']).next().unwrap_or(n).rsplit_once('.').map_or(n, |x| x.0).replace(['_', '-', '+'], " ").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(70).collect::<String>();
     if body.starts_with(b"PK") {
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&body)).context("that file is damaged")?;
         let names: Vec<String> = zip.file_names().map(String::from).collect();
         if !names.iter().any(|n| n.to_lowercase().ends_with(".model")) {
+            // A zip in a zip in a zip would come back here for ever.
+            if !outer {
+                return Ok(vec![]);
+            }
             let models: Vec<String> = names.into_iter().filter(|n| !n.contains("__MACOSX") && [".stl", ".obj", ".3mf"].iter().any(|e| n.to_lowercase().ends_with(e))).collect();
             if models.is_empty() {
                 bail!("There is no STL, OBJ or 3MF model in that file");
@@ -234,15 +244,18 @@ fn unpack(body: Vec<u8>, name: &str) -> Result<Vec<Piece>> {
             if models.len() > 24 {
                 bail!("That file holds {} models. Unpack it and drop the ones you want.", models.len());
             }
-            let mut out = vec![];
+            let (mut out, mut total) = (vec![], 0);
             for n in models {
                 let mut inner = vec![];
                 zip.by_name(&n)?.take(LARGEST as u64).read_to_end(&mut inner)?;
-                // A zip in a zip would come back here for ever.
+                total += inner.len();
+                if total > 2 * LARGEST as usize {
+                    bail!("The models in that file are too large. Unpack it and drop the ones you want.");
+                }
                 if inner.starts_with(b"PK") && !n.to_lowercase().ends_with(".3mf") {
                     continue;
                 }
-                out.extend(unpack(inner, &n)?);
+                out.extend(open_file(inner, &n, false)?);
             }
             return Ok(out);
         }
@@ -254,7 +267,36 @@ fn unpack(body: Vec<u8>, name: &str) -> Result<Vec<Piece>> {
     Ok(vec![Piece { name: stem(name), mesh: mesh::Mesh::read(&body, &kind)? }])
 }
 
+/// Settings that this printer has, in a plastic and colour that are loaded.
+pub fn suit(app: &App, print_on: Option<&str>, options: &mut SliceOptions) {
+    if let Some(q) = print_on.and_then(|id| app.printer(id)) {
+        options.machine = q.machine;
+    }
+    if let Ok(profiles) = slicer::load(app) {
+        slicer::fit_options(&profiles, options);
+        let spools = crate::printers::spools(app, print_on, &options.machine);
+        crate::printers::use_loaded(&profiles, options, &spools);
+    }
+}
+
+/// A file from the open internet.
+pub async fn fetch(address: &str) -> Result<Vec<u8>> {
+    let got = get(address).await?;
+    if got.html {
+        bail!("There is no file behind that link");
+    }
+    Ok(got.body)
+}
+
 pub async fn import(app: &Shared, body: Vec<u8>, name: &str, source: Option<Source>, pick: Option<Pick>, print_on: Option<String>) -> Result<Vec<String>> {
+    if body.starts_with(b"PK") && body.len() < 64 << 20 {
+        // A package that was made for the gallery, handed over as a file.
+        let (to, b, who) = (app.clone(), body.clone(), pick.clone());
+        if let Some(id) = tokio::task::spawn_blocking(move || gallery::open(&to, &b, None, who)).await?? {
+            pipeline::spawn(app, &id, 1, pipeline::From::Start);
+            return Ok(vec![id]);
+        }
+    }
     let n = name.to_string();
     let pieces = tokio::task::spawn_blocking(move || unpack(body, &n)).await??;
     let title = source.as_ref().map(|s| s.title.clone()).unwrap_or_default();
@@ -268,14 +310,7 @@ pub async fn import(app: &Shared, body: Vec<u8>, name: &str, source: Option<Sour
         let mesh = p.mesh;
         tokio::task::spawn_blocking(move || mesh.save_stl(&out)).await??;
         let mut options = app.settings().defaults;
-        if let Some(q) = print_on.as_deref().and_then(|id| app.printer(id)) {
-            options.machine = q.machine;
-        }
-        if let Ok(profiles) = slicer::load(app) {
-            slicer::fit_options(&profiles, &mut options);
-            let spools = crate::printers::spools(app, print_on.as_deref(), &options.machine);
-            crate::printers::use_loaded(&profiles, &mut options, &spools);
-        }
+        suit(app, print_on.as_deref(), &mut options);
         let mut v = pipeline::blank_version(1, String::new(), Kind::Import, Engine::Import, pick.clone(), options);
         v.auto_print = print_on.clone();
         let name = match (title.is_empty(), many) {
