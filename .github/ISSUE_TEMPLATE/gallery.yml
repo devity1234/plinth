@@ -1,0 +1,28 @@
+name: Publish to the gallery
+description: Hand in something you made in Plinth. It shows in the gallery after a check.
+title: "My design"
+labels: [gallery]
+body:
+  - type: markdown
+    attributes:
+      value: In Plinth, open your design and choose **Publish to the gallery**. That saves a package, a file that ends in `.plinth.zip`.
+  - type: textarea
+    id: package
+    attributes:
+      label: Your package
+      description: Drop the file in here and wait until its name shows up.
+    validations:
+      required: true
+  - type: input
+    id: request
+    attributes:
+      label: Was it a request?
+      description: The number of the request in the gallery, if you made this for one.
+      placeholder: "12"
+  - type: checkboxes
+    id: ok
+    attributes:
+      label: Sharing
+      options:
+        - label: I made this myself. Everyone may print, change and share it if they name me (CC BY 4.0).
+          required: true

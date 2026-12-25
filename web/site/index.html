@@ -29,10 +29,10 @@
           <p class="small soft">Free and open source.</p>
         </div>
         <div class="stage" id="stage" role="img" aria-label="A 3D print being laid down line by line"></div>
-        <div class="maker">
+        <div class="maker" id="maker">
           <div class="composer">
-            <p class="prompt" id="prompt" aria-live="polite">A round drink coaster with a bee on it</p>
-            <div class="run">
+            <p class="prompt" id="prompt" aria-live="polite">A desk organiser made of honeycomb cells in different heights for pens, clips and sticky notes</p>
+            <div class="run" id="run">
               <fieldset class="spools" id="spools" style="border:0;margin:0;padding:0" aria-label="Filament colour"></fieldset>
               <input type="range" id="at" min="0" max="1000" value="0" aria-label="How far the print is">
               <output id="layer">Layer 1</output>
@@ -48,22 +48,22 @@
       <ol class="steps">
         <li><div><h3>It makes the model and checks it three times</h3><p>The AI builds it in CAD or Blender. Then Plinth looks if it is solid, if it can be printed, and if it looks right from every angle. What fails is repaired and checked again.</p></div><img src="./pictures/preview.webp" alt="A finished coaster in Plinth with every check passed" width="1440" height="900" loading="lazy"></li>
         <li><div><h3>It fits your printer</h3><p>Plinth knows how large your printer is and which spools are loaded. Something too big is cut into parts with matching pins, on as few plates as possible.</p></div><img src="./pictures/parts.webp" alt="A 70 cm toy sword cut into three parts on one plate" width="1440" height="900" loading="lazy"></li>
-        <li><div><h3>You look at it and say yes</h3><p>Watch the whole print before it starts, with its time, weight and cost. Then Plinth shows you the plate through the printer's camera and asks if it is empty.</p></div><img src="./pictures/plate.webp" alt="The question if the plate is empty, with the camera picture" width="1440" height="900" loading="lazy"></li>
+        <li><div><h3>You look at it and say yes</h3><p>Watch the whole print before it starts, with its time, weight and cost. Then Plinth asks if the plate is empty. On your own network, the camera of a U1 shows it to you.</p></div><img src="./pictures/plate.webp" alt="The question if the plate is empty, with the camera picture" width="1440" height="900" loading="lazy"></li>
         <li><div><h3>It prints, and you follow along anywhere</h3><p>See every line as it is laid, from the computer or the phone app. The phone uses your computer and its AI, so there is nothing else to pay for.</p></div><div class="phones"><img src="./pictures/phone-new.webp" alt="Plinth on a phone" loading="lazy"><img src="./pictures/phone-queue.webp" alt="The queue on a phone" loading="lazy"></div></li>
       </ol>
       <dl class="more">
         <div><dt>Change it by asking</dt><dd>"Make the slot 2 mm wider." Or turn any design into something new.</dd></div>
-        <div><dt>Knows your phone's size</dt><dd>Cases and stands get the right measurements for current iPhones, Galaxys and Pixels.</dd></div>
+        <div><dt>Knows your phone's size</dt><dd>Plinth has the measurements of current iPhones, Galaxys and Pixels, so you don't have to look them up.</dd></div>
         <div><dt>Save plastic, time, or neither</dt><dd>Pick what matters and the AI designs and slices for it.</dd></div>
         <div><dt>Paint it</dt><dd>Fill areas or brush spots, with the colours that are loaded.</dd></div>
         <div><dt>Bring your own models</dt><dd>Drop a file, paste a link, or browse MakerWorld and Printables inside Plinth.</dd></div>
-        <div><dt>Watches your print</dt><dd>If you turn it on, the AI looks through the printer's camera and pauses a print that has clearly failed.</dd></div>
-        <div><dt>Tells you when it's done</dt><dd>A message on your computer or your phone, also when something needs you.</dd></div>
-        <div><dt>Keeps itself up to date</dt><dd>New versions install from inside the app.</dd></div>
+        <div><dt>Tells you when it's done</dt><dd>A message on your computer, also when a design waits for your yes.</dd></div>
+        <div data-from="0.5.0" hidden><dt>Watches your print</dt><dd>If you turn it on, the AI looks through the printer's camera and pauses a print that has clearly failed.</dd></div>
+        <div data-from="0.5.0" hidden><dt>Keeps itself up to date</dt><dd>New versions install from inside the app.</dd></div>
       </dl>
     </section>
 
-    <section class="part" id="made">
+    <section class="part" id="made" hidden>
       <header><h2>Made with one prompt each</h2><p class="soft">Take the model, or take the prompt and make your own.</p></header>
       <ul class="shelf" id="newest"></ul>
       <p class="actions" style="margin-top:2.5rem"><a class="button plain" href="./gallery/">Open the gallery</a></p>
