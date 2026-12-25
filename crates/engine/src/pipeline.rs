@@ -313,10 +313,15 @@ impl Job {
         self.stage("print", StageState::Running, "", vec![]);
         // Without the slicer's profiles, assume the U1 so the checks still mean something.
         let bed = slicer::load(&self.app).and_then(|p| p.bed(&first.options.machine)).unwrap_or(checks::Bed { size: [264.0, 264.0, 270.0], nozzle: 0.4 });
-        let (m, sound) = (mesh.clone(), mesh_problem.is_none());
+        let (m, sound, rim) = (mesh.clone(), mesh_problem.is_none(), first.rim);
         let (list, stats, plan) = tokio::task::spawn_blocking(move || {
             if plan.is_empty() {
-                let (list, stats) = checks::print_checks(&m, bed, strict);
+                let (mut list, mut stats) = checks::print_checks(&m, bed, strict);
+                if rim {
+                    // Bridges over the openings may sag a little in a test. Picking supports out of it would spoil the fit.
+                    stats.needs_supports = false;
+                    list.retain(|c| c.name != "Supports");
+                }
                 (list, stats, plan)
             } else {
                 check_build(&m, plan, bed, strict, !sculpted, sound)

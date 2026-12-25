@@ -248,7 +248,9 @@ async fn listen(b: &mut Broker, serial: &str) -> Result<()> {
     if serial.is_empty() || serial.contains(['+', '#', '/']) {
         bail!("That printer has an odd serial number");
     }
-    let confirmed = b.heard.notified();
+    // Listening before asking: the answer can be here before the next line is.
+    let mut confirmed = std::pin::pin!(b.heard.notified());
+    confirmed.as_mut().enable();
     b.client.subscribe(format!("{serial}/response"), QoS::AtMostOnce).await?;
     tokio::time::timeout(Duration::from_secs(15), confirmed).await.context("Snapmaker's cloud did not answer")?;
     b.serials.push(serial.into());

@@ -894,6 +894,7 @@
 [PUBLIC API]    easy_supports(plastic, layer, hang) -> settings : the gap, the pattern, the speed and the kind of support
                 plastic(material) -> text : "Snapmaker PLA SnapSpeed @U1" gives "PLA"
 [NOTES]         The gap above the support decides how it comes off. PLA gets 0.24 mm with 0.2 mm layers, PETG 0.28 and TPU 0.30. It is never less than one layer.
+                Bridges up to 6 mm and ledges up to 1.2 mm (engraved lines, the rim of a phone case) never ask for supports.
                 A wide flat underside gets straight supports that peel off in one sheet. Figures get trees, which touch at few points.
                 The AI is told to shape a model so that it needs no supports, and to split it where that saves them.
                 How easily they really come off has only been worked out and sliced, not tried on a real print.

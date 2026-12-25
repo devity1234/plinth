@@ -288,11 +288,17 @@ async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
     }
 }
 
-/// The last look before a print starts: is it still wanted, and does the yes for the plate still stand? Takes the yes,
-/// so from here on the plate counts as used, even if the start fails halfway.
+/// The last look before a print starts: is it still wanted, and does the yes for the plate still stand, and was it about
+/// this print? Takes the yes, so from here on the plate counts as used, even if the start fails halfway.
 fn claim(s: &mut Saved, printer: &str, job: &str, file: &str) -> bool {
     let Some(j) = s.queue.iter_mut().find(|j| j.id == job && j.state == JobState::Sending) else { return false };
-    let clear = s.printers.iter_mut().find(|p| p.id == printer).is_some_and(|p| std::mem::take(&mut p.plate_clear));
+    let clear = s.printers.iter_mut().find(|p| p.id == printer).is_some_and(|p| {
+        let yes = p.plate_clear && p.clear_for.as_deref() == Some(job);
+        if yes {
+            (p.plate_clear, p.clear_for) = (false, None);
+        }
+        yes
+    });
     if clear {
         (j.state, j.file, j.started_at, j.sent) = (JobState::Printing, file.into(), Some(chrono::Utc::now()), 1.0);
     } else {
@@ -364,7 +370,7 @@ mod tests {
 
     fn saved(clear: bool, state: JobState) -> Saved {
         let mut s = Saved::default();
-        s.printers.push(Printer { id: "p".into(), name: "p".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: clear, clear_for: None, spools: vec![] });
+        s.printers.push(Printer { id: "p".into(), name: "p".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: clear, clear_for: clear.then(|| "a".into()), spools: vec![] });
         for id in ["a", "b"] {
             s.queue.push(Job { id: id.into(), design: "d".into(), version: 1, plate: None, parts: vec![], title: "Cube".into(), printer: "p".into(), file: "x".into(), state: if id == "a" { state } else { JobState::Waiting }, added_at: chrono::Utc::now(), started_at: None, ended_at: None, minutes: 1, grams: 1.0, sent: 0.5, error: None });
         }
@@ -389,8 +395,7 @@ mod tests {
         let app = App::open(dir.path().into()).unwrap();
         let live = Live { state: "idle".into(), ..Default::default() };
         let fresh = || app.change(|a| {
-            let mut s = saved(true, JobState::Waiting);
-            s.printers[0].clear_for = Some("a".into());
+            let s = saved(true, JobState::Waiting);
             (a.printers, a.queue) = (s.printers, s.queue);
         });
         let starts = || next(&app, &app.printer("p").unwrap(), &live).map(|j| j.id);
@@ -403,6 +408,14 @@ mod tests {
         fresh();
         reorder(&app, "b", Some("a"));
         assert!(starts().is_none() && !app.printer("p").unwrap().plate_clear);
+    }
+
+    #[test]
+    fn a_yes_for_the_next_print_does_not_start_the_one_on_its_way() {
+        let mut s = saved(true, JobState::Sending);
+        s.printers[0].clear_for = Some("b".into());
+        assert!(!claim(&mut s, "p", "a", "f"));
+        assert!(s.queue[0].state == JobState::Waiting && s.printers[0].plate_clear);
     }
 
     #[test]

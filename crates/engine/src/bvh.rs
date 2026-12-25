@@ -55,6 +55,9 @@ impl Bvh {
     }
     /// Calls `f` with the distance to every surface on the way and whether the ray goes in there. `f` says how far to look on.
     fn walk(&self, m: &Mesh, o: V3, d: V3, mut max: f32, mut f: impl FnMut(f32, bool) -> f32) {
+        if self.order.is_empty() {
+            return;
+        }
         let inv = d.map(|x| 1.0 / if x.abs() < 1e-12 { 1e-12 } else { x });
         let mut stack = Vec::with_capacity(64);
         stack.push(0u32);
@@ -118,6 +121,8 @@ impl Bvh {
                     out.push((f, t));
                     from = None;
                 }
+                // The first thing it meets is a way out: it started inside.
+                (false, None) if out.is_empty() => out.push((0.0, t)),
                 _ => {}
             }
         }
@@ -150,6 +155,9 @@ impl Bvh {
     }
     /// Distance to the nearest surface, if that is less than `max`.
     pub fn nearest(&self, m: &Mesh, p: V3, max: f32) -> Option<f32> {
+        if self.order.is_empty() {
+            return None;
+        }
         let (mut best, mut found) = (max * max, false);
         let mut stack = Vec::with_capacity(64);
         stack.push(0u32);

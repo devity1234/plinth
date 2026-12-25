@@ -418,7 +418,7 @@ function Snug({ v, base, design, f }: { v: Version; base: string; design: Design
         {rows.map(([k, x]) => <div key={k} className="flex justify-between gap-3"><dt className="text-muted-foreground">{k}</dt><dd>{x === null ? "open" : say(x)}</dd></div>)}
       </dl>
       <p className="mt-2 text-[13px] text-muted-foreground">Measured on this model, per side.{!v.rim && v.stages[4].state === "passed" && " Every printer and spool is a little different, so try the rim before you print the whole case."}</p>
-      {!v.rim && v.params.length > 0 && v.stages[4].state === "passed" && <Button small className="mt-3" onClick={start}>Make a fit test</Button>}
+      {!v.rim && v.stages[4].state === "passed" && <Button small className="mt-3" onClick={start}>Make a fit test</Button>}
     </Section>
   );
 }

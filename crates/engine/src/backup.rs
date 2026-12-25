@@ -66,6 +66,8 @@ pub fn restore(app: &App, from: &Path) -> Result<(usize, usize)> {
         bail!("There are no designs in that file. Use a copy that was made in Plinth's settings.");
     }
     let (mut came, mut here) = (0, 0);
+    // Models and layers shrink to a tenth at best. A file that unpacks to far more is made to fill the disk.
+    let mut room = std::fs::metadata(from)?.len().saturating_mul(100).max(1 << 30);
     for id in ids {
         if app.design(id).is_some() {
             here += 1;
@@ -89,7 +91,12 @@ pub fn restore(app: &App, from: &Path) -> Result<(usize, usize)> {
         for n in names.iter().filter(|n| place(n).is_some_and(|(i, f)| i == id && f != "design.json")) {
             let to = half.join(place(n).expect("checked").1);
             std::fs::create_dir_all(to.parent().context("no folder")?)?;
-            std::io::copy(&mut z.by_name(n)?, &mut File::create(&to)?)?;
+            let took = std::io::copy(&mut z.by_name(n)?.take(room), &mut File::create(&to)?)?;
+            room -= took;
+            if room == 0 {
+                let _ = std::fs::remove_dir_all(&half);
+                bail!("That file unpacks to far more than a copy of designs ever would, so Plinth stopped");
+            }
         }
         std::fs::rename(&half, app.dir.join("designs").join(id))?;
         app.put_design(d)?;
@@ -102,9 +109,9 @@ pub fn restore(app: &App, from: &Path) -> Result<(usize, usize)> {
 fn settle(d: &mut Design) {
     for v in &mut d.versions {
         interrupt(v, "This was still being made when the copy was saved.");
-        v.auto_print = None;
+        (v.auto_print, v.approved) = (None, false);
         if v.status == Status::Ready {
-            (v.status, v.approved) = (Status::Approve, false);
+            v.status = Status::Approve;
         }
     }
 }

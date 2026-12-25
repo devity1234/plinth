@@ -157,7 +157,7 @@ def case(name, wall=1.6, back=1.6, lip=None, above=1.1, fit=0.0, buttons="covere
     if guests:
         raise SystemExit("Make one case per script")
     plastic = str(overrides.get("_plastic", "TPU")).upper()
-    shell, clear, facts = fitting.make_case(k, d, plastic, min(max(float(wall), 1.2), 4.0), min(max(float(back), 1.0), 4.0), lip, min(max(float(above), 0.3), 4.0), float(fit), buttons)
+    shell, clear, facts = fitting.make_case(k, d, plastic, min(max(float(wall), 1.2), 4.0), min(max(float(back), 1.0), 4.0), lip, min(max(float(above), 0.3), 4.0), float(fit), buttons, bool(overrides.get("_rim")))
     guests.append({"name": d["name"], "shape": quiet(fitting.body(k, d, base=facts["back"])), "case": True, "clear": [quiet(c) for c in clear], "shell": shell, "facts": facts})
     return shell
 

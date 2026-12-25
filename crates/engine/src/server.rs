@@ -556,9 +556,7 @@ async fn remove(State(app): S, Path(id): Path<String>) -> Answer {
             t.cancel();
         }
     }
-    app.designs.lock().remove(&d.id);
-    std::fs::remove_dir_all(app.dir.join("designs").join(&d.id))?;
-    app.emit("removed", &d.id);
+    app.remove_design(&d.id)?;
     done()
 }
 
@@ -947,6 +945,9 @@ async fn plate_clear(State(app): S, Path(id): Path<String>, Json(b): Json<Value>
         "printing" | "paused" => bail_with("The printer is still printing")?,
         "error" => bail_with("The printer reports a problem. Solve that first.")?,
         _ => bail_with("The printer does not answer")?,
+    }
+    if clear && app.saved.lock().queue.iter().any(|j| j.printer == id && j.state == JobState::Sending) {
+        bail_with("A print is on its way to this printer")?;
     }
     let given = app.change(|a| {
         let job = a.queue.iter().find(|j| j.printer == id && j.state == JobState::Waiting).map(|j| j.id.clone());

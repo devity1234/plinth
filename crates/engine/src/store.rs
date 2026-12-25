@@ -24,6 +24,8 @@ pub struct App {
     pub events: broadcast::Sender<String>,
     /// Running pipelines by "design/version".
     pub running: Mutex<HashMap<String, CancellationToken>>,
+    /// Stops answering, so the next Plinth can have the port.
+    pub leaving: CancellationToken,
     pub cloud: Account,
     pub virtual_url: tokio::sync::OnceCell<String>,
     pub http: reqwest::Client,
@@ -97,7 +99,8 @@ fn read_saved(file: &Path) -> Result<Saved> {
     let spare = file.with_extension("json.bak");
     let body = match std::fs::read(file) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Saved::default()),
+        // The first start, or something took the file away. Then the copy still knows the printers and the phones.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(std::fs::read(&spare).ok().and_then(|b| parse(&b).ok()).unwrap_or_default()),
         // It is there but can't be read right now. Starting empty would write over it.
         Err(e) => return Err(e).with_context(|| format!("{} can't be read", file.display())),
     };
@@ -207,6 +210,7 @@ impl App {
             // Large enough for a phone on slow Wi-Fi to keep up while an AI writes. Falling behind means loading everything again.
             events: broadcast::channel(4096).0,
             running: Default::default(),
+            leaving: Default::default(),
             virtual_url: Default::default(),
             http: reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(4)).build()?,
             port: Default::default(),
@@ -327,6 +331,15 @@ impl App {
         }
         self.emit("design", &d);
         Some(r)
+    }
+
+    /// Waits for an edit to end first. Otherwise that one would save into a folder that is gone.
+    pub fn remove_design(&self, id: &str) -> Result<()> {
+        let _turn = self.writing.lock();
+        self.designs.lock().remove(id);
+        std::fs::remove_dir_all(self.dir.join("designs").join(id))?;
+        self.emit("removed", id);
+        Ok(())
     }
 
     pub fn edit_version<R>(&self, id: &str, n: u32, f: impl FnOnce(&mut Version) -> R) -> Option<R> {

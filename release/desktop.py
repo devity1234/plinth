@@ -41,13 +41,14 @@ def look():
     s = program().stat(); return s.st_ino, s.st_size, s.st_ctime if os.name != "nt" else 0
 
 def serve(folder):
-    """The same builds again, as if they were a newer version."""
+    """The same builds again, as if they were a newer version. Their real number, because the signature covers it."""
     from latest import latest
     quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory=folder))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     address = f"http://127.0.0.1:{server.server_port}"
-    said, missing = latest(folder, "99.0.0", address, False); print("signed updates for", list(said["platforms"]))
+    number = json.loads(pathlib.Path("src-tauri/tauri.conf.json").read_text(encoding="utf8"))["version"]
+    said, missing = latest(folder, number, address, False); print("signed updates for", list(said["platforms"]))
     (pathlib.Path(folder) / "latest.json").write_text(json.dumps(said), encoding="utf8")
     return f"{address}/latest.json"
 

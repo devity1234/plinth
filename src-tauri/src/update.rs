@@ -43,5 +43,7 @@ async fn run(app: &AppHandle, engine: &Shared) -> Result<(), Box<dyn std::error:
     plinth_engine::stop(engine).await;
     // On Windows this ends Plinth and the installer opens it again. Linux may ask for the password first.
     tauri::async_runtime::spawn_blocking(move || found.install(file)).await??;
+    // The new one asks for the same port while this one is still closing.
+    plinth_engine::leave(engine).await;
     app.restart()
 }

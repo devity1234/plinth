@@ -191,7 +191,7 @@ def pill(k, at, normal, w, h, r, lofts):
     return k.loft([lift(outline(w + 2 * g, h + 2 * g, max(min(r + g, (w + 2 * g) / 2, (h + 2 * g) / 2), 0.2), 2.0), to(s)) for s, g in lofts])
 
 
-def make_case(k, d, plastic, wall, back, lip, above, fit, buttons):
+def make_case(k, d, plastic, wall, back, lip, above, fit, buttons, rim=False):
     """Returns the case, everything that has to stay empty, and what was decided."""
     w, h, t = d["size"]
     stiff = plastic in STIFF
@@ -208,6 +208,9 @@ def make_case(k, d, plastic, wall, back, lip, above, fit, buttons):
     # The larger body also grew down and up. The phone lies on the back of the case itself, so only `deep` is left above it.
     inside = body(k, d, gx, gy - gx, deep - 2 * gx, back + gx)
     clear = [inside, k.loft([ring(-lip, back + t / 2), ring(-lip, top - 0.4), ring(-lip + 0.6, top + 0.2)])]
+    if rim:
+        # Cut off above the back, the round edge of the phone would leave a sliver there that no printer can make.
+        clear.append(k.loft([ring(-0.5, back - 0.5), ring(-0.5, back + t / 2 + 0.5)]))
     side = lambda s: 1 if s == "right" else -1
     mid = back + t / 2 + deep / 2
 

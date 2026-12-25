@@ -87,8 +87,9 @@ pub async fn run(app: Shared) {
     let mut due: HashMap<String, Instant> = Default::default();
     loop {
         tokio::time::sleep(Duration::from_secs(10)).await;
-        let on = app.settings().watch_prints;
-        let all: Vec<(Printer, Job)> = app.saved.lock().printers.clone().into_iter().filter(|_| on).filter_map(|p| printing(&app, &p).map(|j| (p, j))).collect();
+        // On its own line, so the lock is open again before `printing` asks for it.
+        let printers = if app.settings().watch_prints { app.saved.lock().printers.clone() } else { vec![] };
+        let all: Vec<(Printer, Job)> = printers.into_iter().filter_map(|p| printing(&app, &p).map(|j| (p, j))).collect();
         due.retain(|id, _| all.iter().any(|(_, j)| j.id == *id));
         for (p, j) in all {
             let at = due.entry(j.id.clone()).or_insert_with(|| Instant::now() + soon());

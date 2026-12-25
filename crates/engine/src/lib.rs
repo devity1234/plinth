@@ -76,8 +76,10 @@ pub async fn start(dir: PathBuf, port: u16) -> Result<Running> {
     let url = format!("http://127.0.0.1:{port}");
     let token = app.saved.lock().token.clone();
     let r = router.clone();
-    tokio::spawn(async move { axum::serve(local, r).await });
-    tokio::spawn(remote(app.clone(), router, port));
+    let leaving = app.leaving.clone();
+    tokio::spawn(async move { leaving.run_until_cancelled(async { axum::serve(local, r).await }).await });
+    let (leaving, doors) = (app.leaving.clone(), remote(app.clone(), router, port));
+    tokio::spawn(async move { leaving.run_until_cancelled(doors).await });
     tokio::spawn(queue::run(app.clone()));
     tokio::spawn(updates::run(app.clone()));
     tokio::spawn(notify::run(app.clone()));
@@ -106,6 +108,12 @@ pub async fn stop(app: &store::Shared) {
     }
     running.iter().for_each(|t| t.cancel());
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+}
+
+/// Frees the port for the Plinth that opens next. This one answers nobody after that.
+pub async fn leave(app: &store::Shared) {
+    app.leaving.cancel();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 }
 
 /// This computer's own addresses at home and on a private network such as Tailscale. Never public ones.
@@ -139,9 +147,9 @@ async fn remote(app: store::Shared, router: Router, port: u16) {
             match tokio::net::TcpListener::bind((ip.as_str(), port)).await {
                 Ok(l) => {
                     shut.remove(&ip);
-                    let r = router.clone();
+                    let (r, leaving) = (router.clone(), app.leaving.clone());
                     doors.insert(ip, tokio::spawn(async move {
-                        let _ = axum::serve(l, r).await;
+                        leaving.run_until_cancelled(async { axum::serve(l, r).await }).await;
                     }));
                 }
                 Err(e) => if shut.insert(ip) { tracing::warn!("could not open a door for phones on port {port}: {e}") },
