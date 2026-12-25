@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plinth: describe it, and your Snapmaker prints it</title>
+  <meta name="description" content="A free app for Snapmaker 3D printers. Describe what you need, and it makes the model, checks it, slices it and prints it after you say yes.">
+  <meta property="og:title" content="Plinth">
+  <meta property="og:description" content="Describe what you need, and your Snapmaker prints it.">
+  <meta property="og:image" content="https://devity1234.github.io/plinth/pictures/preview.webp">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://devity1234.github.io/plinth/">
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <a class="skip" href="#how">Skip to the content</a>
+  <header class="top">
+    <a class="home" href="./"><img src="/icon.svg" alt="">Plinth</a>
+    <nav aria-label="Pages"><a href="./gallery/">Gallery</a><a href="#download">Download</a><a href="https://github.com/devity1234/plinth">GitHub</a></nav>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="inside">
+        <div class="words">
+          <h1><span>You describe it.</span> <span>Your printer makes it.</span></h1>
+          <p>Plinth turns a sentence into a 3D model, checks it from every side and prints it on your Snapmaker. It works with the Claude, ChatGPT or Google AI subscription you already have, and nothing prints until you say yes.</p>
+          <div class="actions"><a class="button" id="get" href="#download">Download Plinth</a><a class="soft" href="#download" id="others">All downloads</a></div>
+          <p class="small soft">Free and open source.</p>
+        </div>
+        <div class="stage" id="stage" role="img" aria-label="A 3D print being laid down line by line"></div>
+        <div class="maker">
+          <div class="composer">
+            <p class="prompt" id="prompt" aria-live="polite">A round drink coaster with a bee on it</p>
+            <div class="run">
+              <fieldset class="spools" id="spools" style="border:0;margin:0;padding:0" aria-label="Filament colour"></fieldset>
+              <input type="range" id="at" min="0" max="1000" value="0" aria-label="How far the print is">
+              <output id="layer">Layer 1</output>
+            </div>
+          </div>
+          <div class="picks" id="picks" role="group" aria-label="Real prompts to try"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="part" id="how">
+      <header><h2>What happens after you press the button</h2><p class="soft">What you see above are real prompts and the real lines from the slicer. This is what Plinth does with yours.</p></header>
+      <ol class="steps">
+        <li><div><h3>It makes the model and checks it three times</h3><p>The AI builds it in CAD or Blender. Then Plinth looks if it is solid, if it can be printed, and if it looks right from every angle. What fails is repaired and checked again.</p></div><img src="./pictures/preview.webp" alt="A finished coaster in Plinth with every check passed" width="1440" height="900" loading="lazy"></li>
+        <li><div><h3>It fits your printer</h3><p>Plinth knows how large your printer is and which spools are loaded. Something too big is cut into parts with matching pins, on as few plates as possible.</p></div><img src="./pictures/parts.webp" alt="A 70 cm toy sword cut into three parts on one plate" width="1440" height="900" loading="lazy"></li>
+        <li><div><h3>You look at it and say yes</h3><p>Watch the whole print before it starts, with its time, weight and cost. Then Plinth shows you the plate through the printer's camera and asks if it is empty.</p></div><img src="./pictures/plate.webp" alt="The question if the plate is empty, with the camera picture" width="1440" height="900" loading="lazy"></li>
+        <li><div><h3>It prints, and you follow along anywhere</h3><p>See every line as it is laid, from the computer or the phone app. The phone uses your computer and its AI, so there is nothing else to pay for.</p></div><div class="phones"><img src="./pictures/phone-new.webp" alt="Plinth on a phone" loading="lazy"><img src="./pictures/phone-queue.webp" alt="The queue on a phone" loading="lazy"></div></li>
+      </ol>
+      <dl class="more">
+        <div><dt>Change it by asking</dt><dd>"Make the slot 2 mm wider." Or turn any design into something new.</dd></div>
+        <div><dt>Knows your phone's size</dt><dd>Cases and stands get the right measurements for current iPhones, Galaxys and Pixels.</dd></div>
+        <div><dt>Save plastic, time, or neither</dt><dd>Pick what matters and the AI designs and slices for it.</dd></div>
+        <div><dt>Paint it</dt><dd>Fill areas or brush spots, with the colours that are loaded.</dd></div>
+        <div><dt>Bring your own models</dt><dd>Drop a file, paste a link, or browse MakerWorld and Printables inside Plinth.</dd></div>
+        <div><dt>Watches your print</dt><dd>If you turn it on, the AI looks through the printer's camera and pauses a print that has clearly failed.</dd></div>
+        <div><dt>Tells you when it's done</dt><dd>A message on your computer or your phone, also when something needs you.</dd></div>
+        <div><dt>Keeps itself up to date</dt><dd>New versions install from inside the app.</dd></div>
+      </dl>
+    </section>
+
+    <section class="part" id="made">
+      <header><h2>Made with one prompt each</h2><p class="soft">Take the model, or take the prompt and make your own.</p></header>
+      <ul class="shelf" id="newest"></ul>
+      <p class="actions" style="margin-top:2.5rem"><a class="button plain" href="./gallery/">Open the gallery</a></p>
+    </section>
+
+    <section class="part" id="download">
+      <header><h2>Download</h2><p class="soft" id="version">The newest version for every device.</p></header>
+      <ul class="files" id="files">
+        <li data-os="windows"><h3>Windows</h3><p class="small soft">Windows 10 or 11. If it says "Windows protected your PC", press More info, then Run anyway.</p><a class="button" data-file="Plinth-Windows-Setup.exe">Download</a></li>
+        <li data-os="mac"><h3>Mac</h3><p class="small soft">Apple and Intel chips. The first time, open System Settings, Privacy &amp; Security, and press Open Anyway.</p><a class="button" data-file="Plinth-Mac.dmg">Download</a></li>
+        <li data-os="linux"><h3>Ubuntu, Debian, Mint</h3><p class="small soft">Ubuntu 24.04, Debian 13, Mint 22 or newer.</p><a class="button" data-file="Plinth-Linux-Ubuntu-Debian.deb">Download</a></li>
+        <li data-os="fedora"><h3>Fedora</h3><div class="small soft">Fedora 43 or newer. Paste this into the Terminal. It installs Plinth and updates it.<div class="code"><code id="line">curl -fsSL https://github.com/devity1234/plinth/releases/latest/download/install-fedora.sh | bash</code><button type="button" id="copy">Copy</button></div></div><a class="button plain" data-file="Plinth-Linux-Fedora.rpm">Or get the rpm</a></li>
+        <li data-os="otherlinux"><h3>Any other Linux</h3><p class="small soft">One file that runs by itself. Make it executable, then open it.</p><a class="button" data-file="Plinth-Linux.AppImage">Download</a></li>
+        <li data-os="android"><h3>Android</h3><p class="small soft">Android 8 or newer. Your browser asks if it may install apps. Allow it for this file.</p><a class="button" data-file="Plinth-Android.apk">Download</a></li>
+        <li data-os="ios"><h3>iPhone and iPad</h3><p class="small soft">Not in the App Store. Install it with <a href="https://altstore.io">AltStore</a> or <a href="https://sideloadly.io">Sideloadly</a> and your own Apple ID, or build it with Xcode.</p><a class="button" data-file="Plinth-iPhone-unsigned.ipa">Download</a></li>
+        <li data-os="browser"><h3>Browser extension</h3><p class="small soft">For Chrome and Edge. The buttons on MakerWorld and Printables then send models straight to Plinth.</p><a class="button plain" data-file="Plinth-Browser-Extension.zip">Download</a></li>
+      </ul>
+      <div class="need">
+        <div><h3>What you need</h3><p>A Snapmaker U1 or 2.0 (A150, A250, A350). To try it first, add the virtual printer. The phone apps need Plinth on a computer.</p></div>
+        <div><h3>An AI subscription</h3><p>Claude, ChatGPT (Codex) or Google (Antigravity). Press Connect and sign in. One is enough, and Plinth itself costs nothing.</p></div>
+        <div><h3>First start</h3><p>Press Install both, and Plinth gets the slicer and the CAD tools for you. For figures and sculptures, install <a href="https://www.blender.org">Blender</a> too.</p></div>
+      </div>
+    </section>
+  </main>
+  <footer><p>Plinth is free under the MIT license. It is not made by or connected to Snapmaker.</p><nav aria-label="More"><a href="https://github.com/devity1234/plinth/releases">All versions</a><a href="https://github.com/devity1234/plinth/issues/new?template=problem.yml">Report a problem</a><a href="https://github.com/devity1234/plinth">Source code</a></nav></footer>
+  <script type="module" src="./home.ts"></script>
+</body>
+</html>

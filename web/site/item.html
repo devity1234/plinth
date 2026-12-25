@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>@TITLE@ by @AUTHOR@, Plinth gallery</title>
+  <meta name="description" content="@PROMPT1@">
+  <meta property="og:title" content="@TITLE@">
+  <meta property="og:description" content="@PROMPT1@">
+  <meta property="og:image" content="https://devity1234.github.io/plinth/gallery/@N@/picture.webp">
+  <link rel="canonical" href="https://devity1234.github.io/plinth/gallery/@N@/">
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="home" href="/plinth/"><img src="/icon.svg" alt="">Plinth</a>
+    <nav aria-label="Pages"><a href="/plinth/gallery/">Gallery</a><a href="/plinth/#download">Download</a><a href="https://github.com/devity1234/plinth">GitHub</a></nav>
+  </header>
+  <main class="item" id="item" data-colour="@COLOUR@" data-painted="@PAINTED@" style="--filament:@COLOUR@">
+    <div class="view" id="view"><img src="/plinth/gallery/@N@/picture.webp" alt="@TITLE@" width="1000" height="1000"><button type="button" class="button" id="turn">Look at it in 3D</button></div>
+    <div class="side">
+      <div><h1>@TITLE@</h1><p class="soft" style="margin-top:.6rem">by <a href="https://github.com/@AUTHOR@">@AUTHOR@</a>@REMIX@</p></div>
+      <blockquote id="words">@PROMPT@</blockquote>
+      @ABOUT@
+      <div class="actions"><a class="button" id="open" href="plinth://open?file=@ENCODED@">Open in Plinth</a><a class="button plain" href="plinth://make?prompt=@ENCODEDPROMPT@">Use this prompt</a></div>
+      <p class="small soft">These two need <a href="/plinth/#download">Plinth</a> on this computer. Without it, <a href="/plinth/gallery/@N@/model.zip" download="@FILE@">download the model</a> or <button type="button" id="copy" style="padding:0;border:0;background:none;text-decoration:underline;text-underline-offset:.2em">copy the prompt</button>.</p>
+      <dl class="facts">@FACTS@</dl>
+      <p class="small soft"><a href="https://github.com/devity1234/plinth/issues/@N@">Like, comment or report it</a>. Everyone may print, change and share it if they name @AUTHOR@ (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).</p>
+    </div>
+  </main>
+  <footer><p>Plinth is free under the MIT license. It is not made by or connected to Snapmaker.</p><nav aria-label="More"><a href="/plinth/gallery/">All designs</a><a href="https://github.com/devity1234/plinth">Source code</a></nav></footer>
+  <script type="module" src="./item.ts"></script>
+</body>
+</html>
