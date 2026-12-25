@@ -76,13 +76,13 @@ h1 span { display: block; }
 .spools input:checked + i { outline: 2px solid var(--ink); outline-offset: 2px; }
 .spools input:focus-visible + i { outline: 2px solid var(--ring); outline-offset: 4px; }
 input[type="range"] { appearance: none; flex: 1; min-width: 0; height: 32px; background: none; cursor: pointer; }
-input[type="range"]::-webkit-slider-runnable-track { height: 5px; border-radius: 5px; background: linear-gradient(to right, var(--filament) var(--fill, 0%), var(--line) var(--fill, 0%)); }
-input[type="range"]::-moz-range-track { height: 5px; border-radius: 5px; background: linear-gradient(to right, var(--filament) var(--fill, 0%), var(--line) var(--fill, 0%)); }
+input[type="range"]::-webkit-slider-runnable-track { height: 5px; border-radius: 5px; background: linear-gradient(to right, color-mix(in srgb, var(--filament) 86%, var(--ink)) var(--fill, 0%), var(--line) var(--fill, 0%)); }
+input[type="range"]::-moz-range-track { height: 5px; border-radius: 5px; background: linear-gradient(to right, color-mix(in srgb, var(--filament) 86%, var(--ink)) var(--fill, 0%), var(--line) var(--fill, 0%)); }
 input[type="range"]::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; margin-top: -6.5px; border-radius: 50%; background: var(--card); border: 2px solid var(--ink); }
 input[type="range"]::-moz-range-thumb { width: 15px; height: 15px; border-radius: 50%; background: var(--card); border: 2px solid var(--ink); }
 .picks { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem; }
 .picks button { min-height: 2.5rem; padding: 0.35rem 0.95rem; border: 1px solid var(--line); border-radius: 99px; background: color-mix(in srgb, var(--card) 70%, transparent); font-size: 0.9375rem; }
-.picks button:hover { background: var(--card); }
+.picks button:not([aria-pressed="true"]):hover { background: var(--card); }
 .picks [aria-pressed="true"] { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
 
 /* ------------------------------------------------ the rest of the page */

@@ -9,7 +9,7 @@ const PRINTS: { file: string; name: string; prompt: string; colour: string; two?
   { file: "organiser", name: "Desk organiser", prompt: "A desk organiser made of honeycomb cells in different heights for pens, clips and sticky notes", colour: "#E39A1F" },
   { file: "coaster", name: "Coaster", prompt: "A round drink coaster with a bee on it", colour: "#2F6FDE", two: true },
   { file: "stand", name: "Phone stand", prompt: "A phone stand for my iPhone 16 Pro Max with a slot for the charging cable", colour: "#1F9D6B" },
-  { file: "pot", name: "Plant pot", prompt: "A pot for a small succulent that looks like a low-poly mountain, with a drip tray", colour: "#F2F3F3" },
+  { file: "pot", name: "Plant pot", prompt: "A pot for a small succulent that looks like a low-poly mountain, with a drip tray", colour: "#D8412F" },
 ];
 const SPOOLS = [["#E39A1F", "Yellow"], ["#D8412F", "Red"], ["#2F6FDE", "Blue"], ["#1F9D6B", "Green"], ["#F2F3F3", "White"]];
 const stage = by("stage"), at = by<HTMLInputElement>("at"), prompt = by("prompt"), layer = by("layer");
@@ -84,7 +84,7 @@ async function start() {
 }
 paint(PRINTS[0].colour);
 // Without 3D the page still says everything; only the picture is missing.
-start().catch(() => { stage.append(el("img", { className: "still", src: `${BASE}pictures/still.webp`, alt: "" })); at.disabled = true; });
+start().catch(() => { by("run").hidden = by("picks").hidden = true; stage.append(el("img", { className: "still", src: `${BASE}pictures/still.webp`, alt: "" })); });
 
 // ------------------------------------------------ gallery and downloads
 
