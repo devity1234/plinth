@@ -1,9 +1,9 @@
-import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, CopyPlusIcon, DownloadIcon, EllipsisIcon, GlobeIcon, PaintbrushIcon, PrinterIcon, RotateCcwIcon, StarIcon, Trash2Icon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CopyPlusIcon, DownloadIcon, EllipsisIcon, GlobeIcon, PaintbrushIcon, PrinterIcon, PuzzleIcon, RotateCcwIcon, StarIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { Composer } from "./Composer";
 import { ConnectButton, ConnectStatus } from "./Connect";
-import { api, attempt, busy, fileUrl, focusComposer, go, install, loadChoices, modelUrl, newest, paintUrl, pathUrl, startRemix, use } from "./lib/store";
-import type { Check, Design, Job, Options, Parts, Stage, StageState, Version } from "./lib/types";
+import { api, attempt, busy, fileUrl, focusComposer, go, inkOf, install, loadChoices, modelUrl, newest, paintUrl, pathUrl, startRemix, togetherUrl, use } from "./lib/store";
+import type { Check, Design, Fitted, Job, Options, Parts, Stage, StageState, Version } from "./lib/types";
 import { ago, cn, duration, num, plain, plateOf } from "./lib/utils";
 import { effortName, ProviderIcon } from "./ModelPicker";
 import { PaintBar, Spools } from "./PaintBar";
@@ -11,7 +11,7 @@ import { PrintDialog } from "./PrintDialog";
 import { Publish } from "./Publish";
 import { Colour, GOALS, Slicing, useLoaded } from "./Slicing";
 import { Button, IconButton, Menu, MenuItem, Modal, Select, Slider } from "./ui/kit";
-import type { Brush, Moment, Scene } from "./studio-scene";
+import type { Brush, Guide, Moment, Scene } from "./studio-scene";
 import type { Angle, Play } from "./Viewer";
 import { Countdown, Player, Viewer } from "./Watch";
 
@@ -49,6 +49,8 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   const [changing, setChanging] = useState(false);
   // Of a model in parts: the plate to look at, or null for the whole thing.
   const [chosen, setChosen] = useState<number | null | undefined>();
+  // Putting the parts together: the step on screen, or null.
+  const [step, setStep] = useState<number | null>(null);
   const [painting, setPainting] = useState(false);
   const [brush, setBrush] = useState<Brush | null>(null);
   const scene = useRef<Scene | null>(null);
@@ -61,17 +63,17 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
     if (foot.current) o.observe(foot.current);
     return () => o.disconnect();
   }, [!design]);
-  useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); setChosen(undefined); stopPainting(); }, [id, n]);
+  useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); setChosen(undefined); setStep(null); stopPainting(); }, [id, n]);
   // Someone else, on a phone perhaps, may start work on this version meanwhile.
   useEffect(() => { if (version?.status === "working") stopPainting(); }, [version?.status]);
 
   // The Back button of a phone leaves painting or the preview before it leaves the design.
   useEffect(() => {
-    if (!painting && !preview) return;
-    const f = (e: Event) => { e.preventDefault(); if (painting) stopPainting(); else setPreview(null); };
+    if (!painting && !preview && step === null) return;
+    const f = (e: Event) => { e.preventDefault(); if (painting) stopPainting(); else { setPreview(null); setStep(null); } };
     addEventListener("plinth-back", f);
     return () => removeEventListener("plinth-back", f);
-  }, [painting, !preview]);
+  }, [painting, !preview, step === null]);
 
   // A print on several plates has several jobs: the one that runs counts, then the next one.
   const jobs = version ? queue.filter((j) => j.design === id && j.version === version.n) : [];
@@ -85,7 +87,10 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   const pick = plates && (wish && wish <= plates.length ? wish : null);
   const plate = plates && preview && !pick ? 1 : pick;
   const onIt = !!now && (printing!.plate ?? null) === (plate ?? null);
-  const lines = version?.slice && (onIt || preview) ? pathUrl(design!, version, plate) : null;
+  const steps = version?.status !== "working" && version?.slice ? (version.parts?.steps ?? []) : [];
+  const at = step === null || !steps.length ? null : Math.min(step, steps.length - 1);
+  const guide = useMemo(() => (at === null ? null : guideTo(version!, at)), [version, at]);
+  const lines = !guide && version?.slice && (onIt || preview) ? pathUrl(design!, version, plate) : null;
   const moment: Moment | null = onIt ? { live: true, progress: now.progress, layer: now.layer } : version?.slice ? preview : null;
   // While it prints, the picture shows how far the real thing is.
   const built = onIt ? Math.max(0.01, now!.progress) : 1;
@@ -94,25 +99,27 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   // An edit shows what it started from, faintly, until its own model is there.
   const before = !hasModel && version?.status === "working" ? design!.versions.find((v) => v.n === version.parent && v.stages[0].state === "passed") : undefined;
   const source = hasModel ? version : before;
-  const url = source ? modelUrl(design!, source, plate) : null;
+  const url = guide ? togetherUrl(design!, version!) : source ? modelUrl(design!, source, plate) : null;
   const options = version?.options ?? defaults;
-  const paint = useMemo(() => (hasModel && version.paint.length ? { url: paintUrl(design!, version, plate), colours: version.paint } : null), [hasModel, design?.id, version, plate]);
-  const shown = colour ?? options?.colour ?? "#2F6FDE";
+  // A plate that is all one colour prints from one spool, whatever the rest of the model has.
+  const ink = !guide && version ? inkOf(version, plate) : null;
+  const paint = useMemo(() => (hasModel && !guide && ink === null && version.paint.length ? { url: paintUrl(design!, version, plate), colours: version.paint } : null), [hasModel, design?.id, version, plate, ink, !guide]);
+  const shown = (ink && ink !== version?.options.colour ? ink : colour) ?? options?.colour ?? "#2F6FDE";
 
   return (
     <div className="flex h-full min-h-0 max-lg:flex-col" style={{ "--filament": shown } as CSSProperties}>
       <section className="relative min-w-0 flex-1 bg-bench max-lg:h-[42dvh] max-lg:flex-none data-painting:max-lg:h-auto data-painting:max-lg:flex-1" data-painting={painting || undefined} style={design ? undefined : { height: "100%" }}>
         <Suspense>
-          <Viewer url={url} colour={shown} plate={plateOf(options?.machine ?? "")} built={before ? 0 : built} print={lines} tools={paint && [shown, ...paint.colours]} moment={moment} onPlay={onPlay} angle={angle} lift={design ? lift : 0} paint={paint} brush={brush} scene={scene} />
+          <Viewer url={url} colour={shown} plate={plateOf(options?.machine ?? "")} built={before ? 0 : built} print={lines} tools={paint && [shown, ...paint.colours]} moment={moment} onPlay={onPlay} angle={angle} lift={design ? lift : 0} paint={paint} brush={brush} scene={scene} guide={guide} />
         </Suspense>
         {design && version && !painting && <Versions design={design} version={version} />}
         {!design && <Welcome />}
         {design && (
           <div ref={foot} className="pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-3 pb-4 max-lg:px-3 max-lg:pb-3">
             {painting && version ? <PaintBar v={version} base={`/designs/${design.id}/${version.n}`} scene={scene} onBrush={setBrush} onClose={stopPainting} /> : <>
-            {plates && <Plates plates={plates} value={plate ?? null} onChange={(p) => { setPreview(null); setChosen(p); }} />}
+            {plates && <Plates plates={plates} value={guide ? "guide" : (plate ?? null)} guide={steps.length > 1} onChange={(p) => { setPreview(null); if (p === "guide") return setStep(0); setStep(null); setChosen(p); }} />}
             <div className="flex justify-center lg:mb-3">
-              {printing && now ? (
+              {guide ? <Together v={version!} at={at!} onChange={setStep} /> : printing && now ? (
                 <p className="flex items-baseline gap-3 rounded-full border bg-card px-4 py-1.5 shadow-sm">
                   <span className="text-lg font-semibold"><Countdown big minutes={printing.minutes} live={now} /></span>
                   <span className="text-[13px] text-muted-foreground">{now.state === "paused" ? "paused" : "left"}{now.layer && now.layers ? `, layer ${num(now.layer)} of ${num(now.layers)}` : ""}</span>
@@ -126,7 +133,7 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
       </section>
       {design && version && (
         <>
-          <Panel key={`${design.id}/${version.n}`} wide={wide} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} painting={painting} onPaint={() => { setPreview(null); setChosen(null); setPainting(true); }} />
+          <Panel key={`${design.id}/${version.n}`} wide={wide} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} painting={painting} onPaint={() => { setPreview(null); setChosen(null); setStep(null); setPainting(true); }} onTogether={() => { setPreview(null); setStep(0); }} />
           {!wide && <div className={cn("shrink-0 border-t bg-background", painting && "hidden")}>
             {version.status === "approve" && version.slice && !changing ? <Approve key={version.slice.options.machine} v={version} base={`/designs/${design.id}/${version.n}`} onChange={() => { setChanging(true); focusComposer(); }} /> : <div className="p-2.5"><Composer design={design} version={version} /></div>}
           </div>}
@@ -136,13 +143,54 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   );
 }
 
-/** The whole model, or one plate of its parts the way they will print. */
-function Plates({ plates, value, onChange }: { plates: Parts["plates"]; value: number | null; onChange: (plate: number | null) => void }) {
+/** What one step of the guide shows. Parts that are being put together on their own are shown alone until they join the rest. */
+function guideTo(v: Version, at: number): Guide {
+  const { list, steps } = v.parts!;
+  const heaps: number[][] = [];
+  let there: number[] = [];
+  for (const s of steps.slice(0, at + 1)) {
+    if (s.into.every((x) => !x)) {
+      there = [];
+      heaps.push([...s.moves]);
+      continue;
+    }
+    // A finished group goes onto what came before it. New parts go onto what is on screen.
+    if (heaps.length > 1 && heaps.at(-1)!.includes(s.moves[0])) heaps.pop();
+    there = [...(heaps.at(-1) ?? [])];
+    heaps.at(-1)?.push(...s.moves);
+  }
+  // The last step also brings back what is not joined to anything, like a lid.
+  if (at === steps.length - 1) there = list.map((_, i) => i).filter((i) => !steps[at].moves.includes(i));
+  const colour = (ink: number | null) => (ink ? (v.paint[ink - 1] ?? v.options.colour) : v.options.colour);
+  return { items: list.map((x) => ({ from: x.from, count: x.count, colour: colour(x.ink) })), there, moves: steps[at].moves, into: steps[at].into };
+}
+
+/** Walks through putting the parts together. */
+function Together({ v, at, onChange }: { v: Version; at: number; onChange: (step: number | null) => void }) {
+  const { list, steps } = v.parts!;
+  const s = steps[at], names = s.moves.map((i) => list[i]?.name);
+  const what = names.length > 2 ? `${names.length} parts` : names.join(" and ");
+  const begins = s.into.every((x) => !x);
+  return (
+    <div className="pointer-events-auto flex w-full max-w-(--chat-content-max-width) items-center gap-1.5 rounded-2xl border bg-card p-1.5 shadow-sm" role="group" aria-label="Put it together">
+      <IconButton label="Step back" disabled={at === 0} onClick={() => onChange(at - 1)}><ChevronLeftIcon /></IconButton>
+      <div className="min-w-0 flex-1 py-0.5 text-center" aria-live="polite">
+        <p className="font-medium text-balance">{begins ? (at ? `Now take ${what}` : `Start with ${what}`) : what}</p>
+        <p className="text-[13px] text-balance text-muted-foreground">{s.how || (begins ? `Step ${at + 1} of ${steps.length}` : "Put it on")}{(s.how || !begins) && `. Step ${at + 1} of ${steps.length}`}</p>
+      </div>
+      {at < steps.length - 1 ? <IconButton label="Next step" onClick={() => onChange(at + 1)}><ChevronRightIcon /></IconButton> : <IconButton label="Done" onClick={() => onChange(null)}><CheckIcon /></IconButton>}
+    </div>
+  );
+}
+
+/** The whole model, one plate of its parts the way they will print, or how they go together. */
+function Plates({ plates, value, guide, onChange }: { plates: Parts["plates"]; value: number | null | "guide"; guide: boolean; onChange: (plate: number | null | "guide") => void }) {
+  const show: [number | null | "guide", string][] = [[null, "Whole"], ...(guide ? [["guide", "Put it together"] as ["guide", string]] : []), ...plates.map((_, i): [number, string] => [i + 1, `Plate ${i + 1}`])];
   return (
     <div className="mb-2 flex justify-center">
       <div role="radiogroup" aria-label="What to show" className="pointer-events-auto flex max-w-full gap-0.5 overflow-x-auto rounded-full border bg-card p-1 shadow-sm [scrollbar-width:none]">
-        {[null, ...plates.map((_, i) => i + 1)].map((p) => (
-          <button key={p ?? 0} type="button" role="radio" aria-checked={p === value} onClick={() => onChange(p)} className="h-7 shrink-0 rounded-full px-3 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground aria-checked:bg-accent aria-checked:text-foreground pointer-coarse:h-9">{p ? `Plate ${p}` : "Whole"}</button>
+        {show.map(([p, name]) => (
+          <button key={name} type="button" role="radio" aria-checked={p === value} title={typeof p === "number" ? plates[p - 1].names.join(", ") : undefined} onClick={() => onChange(p)} className="h-7 shrink-0 rounded-full px-3 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground aria-checked:bg-accent aria-checked:text-foreground pointer-coarse:h-9">{name}</button>
         ))}
       </div>
     </div>
@@ -245,7 +293,7 @@ function Bead({ state, thin, fill }: { state: StageState; thin?: boolean; fill?:
   );
 }
 
-function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onPaint }: { wide: boolean; design: Design; version: Version; job?: Job; onAngle: (i: number) => void; onColour: (c: string | null) => void; painting: boolean; onPaint: () => void }) {
+function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onPaint, onTogether }: { wide: boolean; design: Design; version: Version; job?: Job; onAngle: (i: number) => void; onColour: (c: string | null) => void; painting: boolean; onPaint: () => void; onTogether: () => void }) {
   const [print, setPrint] = useState(false);
   const [remove, setRemove] = useState(false);
   const [publish, setPublish] = useState(false);
@@ -328,7 +376,8 @@ function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onP
           </Notice>
         )}
 
-        {v.parts && !working && <InParts p={v.parts} />}
+        {v.parts && !working && <InParts design={design} v={v} p={v.parts} onTogether={onTogether} />}
+        {!working && v.fits.some((f) => f.case) && <Snug v={v} base={base} design={design} f={v.fits.find((f) => f.case)!} />}
         {v.notes && <Section title="Notes from the AI"><p className="whitespace-pre-line text-muted-foreground">{v.notes}</p></Section>}
         {v.params.length > 0 && !working && <Sizes v={v} base={base} design={design} />}
         {v.stages[2].state !== "idle" && !working && <Paint v={v} base={base} onColour={onColour} onPaint={painting ? undefined : onPaint} />}
@@ -355,19 +404,58 @@ function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onP
   );
 }
 
-/** Bigger than the printer: what comes out of it and how it goes together. */
-function InParts({ p }: { p: Parts }) {
-  if (p.parts < 2) return <Section title="Turned to fit"><p className="text-muted-foreground">It is longer than the plate, so it lies at an angle to fit in one piece.</p></Section>;
+/** How tight a case sits, as measured on the finished model, and a small print to try it. */
+function Snug({ v, base, design, f }: { v: Version; base: string; design: Design; f: Fitted }) {
+  const rows: [string, number | null][] = [["Sides", f.sides], ["Top and bottom", f.ends], ["Corners", f.corners]];
+  const say = (x: number) => (Math.abs(x) < 0.005 ? "touching" : `${num(Math.abs(x), 2)} mm ${x > 0 ? "of room" : "pressed"}`);
+  const start = async () => {
+    const r = await attempt(() => api<{ version: number }>(`${base}/rim`, "POST"), "Making the fit test");
+    if (r) go({ name: "studio", design: design.id, version: r.version });
+  };
   return (
-    <Section title="Made in parts">
+    <Section title={`Fit on the ${f.name}`}>
+      <dl className="grid gap-1">
+        {rows.map(([k, x]) => <div key={k} className="flex justify-between gap-3"><dt className="text-muted-foreground">{k}</dt><dd>{x === null ? "open" : say(x)}</dd></div>)}
+      </dl>
+      <p className="mt-2 text-[13px] text-muted-foreground">Measured on this model, per side.{!v.rim && v.stages[4].state === "passed" && " Every printer and spool is a little different, so try the rim before you print the whole case."}</p>
+      {!v.rim && v.params.length > 0 && v.stages[4].state === "passed" && <Button small className="mt-3" onClick={start}>Make a fit test</Button>}
+    </Section>
+  );
+}
+
+/** What comes off the printer, plate by plate, and how it goes together. */
+function InParts({ design, v, p, onTogether }: { design: Design; v: Version; p: Parts; onTogether: () => void }) {
+  const printer = use((s) => s.printers.find((x) => x.id === v.autoPrint && x.machine === v.slice?.options.machine) ?? s.printers.find((x) => x.machine === v.slice?.options.machine));
+  const queue = use((s) => s.queue);
+  if (p.parts < 2) return <Section title="Turned to fit"><p className="text-muted-foreground">It is longer than the plate, so it lies at an angle to fit in one piece.</p></Section>;
+  const jobs = (plate: number) => queue.filter((j) => j.design === design.id && j.version === v.n && (j.plate ?? 1) === plate);
+  const done = (plate: number) => jobs(plate).some((j) => j.state === "done");
+  const printed = p.plates.filter((_, i) => done(i + 1)).length;
+  const state = (plate: number) => (jobs(plate).some(busy) ? "printing now" : jobs(plate).some((j) => j.state === "waiting") ? "in the queue" : done(plate) ? "printed" : "");
+  const add = (plate: number) => attempt(() => api("/queue", "POST", { design: design.id, version: v.n, printer: printer!.id, copies: 1, plate }), "Added to the queue");
+  return (
+    <Section title={printed ? `Parts: ${printed} of ${p.plates.length} ${p.plates.length === 1 ? "plate" : "plates"} printed` : "Made in parts"} extra={p.steps.length > 1 && <Button small look="ghost" onClick={onTogether}><PuzzleIcon />Put it together</Button>}>
       <p className="text-muted-foreground">
-        It is bigger than your printer, so it prints as {p.parts} parts on {p.plates.length} {p.plates.length === 1 ? "plate" : "plates"}.{" "}
-        {p.pins ? `${p.pins} ${p.pins === 1 ? "pin prints" : "pins print"} with them. Push the pins into the holes to line the parts up, with a drop of glue to keep them together.` : "Glue them together where they meet."}
-        {p.pins > 0 && p.plain > 0 && ` ${p.plain} ${p.plain === 1 ? "joint is" : "joints are"} too thin for a pin and only ${p.plain === 1 ? "needs" : "need"} glue.`}
+        {v.build.length > 0 ? `The AI planned it as ${p.parts} parts, so each one prints flat and clean and they fit together.` : `It is bigger than your printer, so it prints as ${p.parts} parts on ${p.plates.length} ${p.plates.length === 1 ? "plate" : "plates"}.`}{" "}
+        {p.pins > 0 ? `${p.pins} ${p.pins === 1 ? "pin prints" : "pins print"} with them. Push the pins into the holes to line the parts up, with a drop of glue to keep them together.` : v.build.length ? "" : "Glue them together where they meet."}
+        {p.plain > 0 && (p.pins > 0 || v.build.length > 0) && ` ${p.plain} ${p.plain === 1 ? "joint is" : "joints are"} too thin for a pin and only ${p.plain === 1 ? "needs" : "need"} glue.`}
       </p>
-      <ul className="mt-2.5 grid gap-1 text-[13px]">
-        {p.plates.length > 1 && p.plates.map((x, i) => <li key={i} className="flex justify-between gap-3"><span>Plate {i + 1}, {x.parts ? `${x.parts} ${x.parts === 1 ? "piece" : "pieces"}` : "only pins"}</span><span className="text-muted-foreground">{duration(x.minutes)}, {num(x.grams, 1)} g</span></li>)}
+      <ul className="mt-2 divide-y">
+        {p.plates.map((x, i) => {
+          const now = state(i + 1), ink = inkOf(v, i + 1);
+          return (
+            <li key={i} className="flex items-center gap-3 py-2.5">
+              {v.paint.length > 0 && <span aria-hidden className="size-3.5 shrink-0 rounded-full border border-black/15 dark:border-white/25" style={{ background: ink ?? `linear-gradient(135deg, ${v.options.colour} 50%, ${v.paint[0]} 50%)` }} />}
+              <div className="min-w-0 flex-1">
+                <p>{x.names.length ? x.names.join(", ") : x.parts ? `${x.parts} ${x.parts === 1 ? "part" : "parts"}` : "Pins"}</p>
+                <p className="text-[13px] text-muted-foreground">{p.plates.length > 1 && `Plate ${i + 1}, `}{duration(x.minutes)}, {num(x.grams, 1)} g{now && <span className={cn(now === "printed" && "text-good")}>, {now}</span>}</p>
+              </div>
+              {v.status === "ready" && p.plates.length > 1 && printer && (!now || now === "printed") && <Button small onClick={() => add(i + 1)} aria-label={`Print plate ${i + 1}${now ? " again" : ""}`}>{now ? "Again" : "Print"}</Button>}
+            </li>
+          );
+        })}
       </ul>
+      {v.params.some((x) => x.key === "fit") && <p className="mt-2 text-[13px] text-muted-foreground">Try two parts before you print the rest. If they are too tight or too loose, change the room between parts under Sizes.</p>}
     </Section>
   );
 }
@@ -604,7 +692,7 @@ function Reslice({ v, base }: { v: Version; base: string }) {
         </div>
       ) : (
         <>
-          <Slicing value={o} onChange={setO} colour={false} />
+          <Slicing value={o} onChange={setO} colour={false} parts={(v.parts?.parts ?? 0) > 1} />
           {changed && (
             <div className="mt-4 flex gap-2">
               <Button small look="solid" onClick={() => attempt(() => api(`${base}/slice`, "POST", o), "Slicing again")}>Slice with these</Button>

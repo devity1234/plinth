@@ -224,6 +224,14 @@ pub fn choose(p: &Profiles, o: &mut SliceOptions, c: &Choice) {
     }
 }
 
+/// The kind of plastic, from the name of a filament: “Snapmaker PLA SnapSpeed @U1” is PLA.
+pub fn plastic(material: &str) -> String {
+    let name = material.split('@').next().unwrap_or("").to_uppercase();
+    let kinds = ["TPU", "TPE", "PETG", "PCTG", "PET", "PLA", "ABS", "ASA", "PC", "PA", "PEBA"];
+    let mut words = name.split(|c: char| !c.is_alphanumeric());
+    words.find_map(|w| kinds.iter().find(|k| w.starts_with(**k))).copied().unwrap_or("PLA").into()
+}
+
 /// Swaps in a material or quality that exists for the machine when the chosen one does not.
 pub fn fit_options(p: &Profiles, o: &mut SliceOptions) {
     let nearest = |list: Vec<String>, want: &str, fallback: &str| {

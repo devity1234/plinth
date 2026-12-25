@@ -206,6 +206,22 @@ pub struct Step {
     pub how: String,
 }
 
+/// Room between a device and the model around it, in mm per side. Negative is pressed together, None is open.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Fitted {
+    pub name: String,
+    pub case: bool,
+    pub sides: Option<f32>,
+    pub ends: Option<f32>,
+    /// The corner that is furthest off.
+    pub corners: Option<f32>,
+    /// Between the back and the rim over the screen, together.
+    pub thick: Option<f32>,
+    /// How far the rim reaches over the edge.
+    pub rim: f32,
+}
+
 /// A part the AI planned, with its triangles in model.stl. They are in the order in which they go together.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Component {
@@ -258,6 +274,12 @@ pub struct Version {
     /// The parts of a build, as designed. Empty for something in one piece.
     #[serde(default)]
     pub build: Vec<Component>,
+    /// The devices it has to fit, and how much room was measured around them.
+    #[serde(default)]
+    pub fits: Vec<Fitted>,
+    /// Only the rim of a case, to try the fit before printing all of it.
+    #[serde(default)]
+    pub rim: bool,
     /// Set when it is printed in parts, because it was designed that way or does not fit the printer in one go.
     #[serde(default)]
     pub parts: Option<Parts>,

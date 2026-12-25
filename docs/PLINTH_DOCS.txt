@@ -863,3 +863,229 @@
                 Other websites can't ask Plinth anything any more. Only its own page and the phone apps can.
                 Printers report every second. Windows only hear about it when something changed.
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Questions about solids (added in 0.5.0)
+[FILE]          crates/engine/src/bvh.rs
+[TYPE]          Shared Module
+[PURPOSE]       Answers quickly where a line meets a model, whether a point is inside it and how far away it is.
+[DEPENDENCIES]  mesh.rs
+[BRIDGES]       N/A
+[DATA KEYS]     N/A
+[PUBLIC API]    Bvh::new(mesh) -> Bvh : sorts the triangles so that questions about them are fast
+                hit(mesh, from, way, most) -> distance or nothing : the first surface in that direction
+                spans(mesh, from, way, most) -> list of (in, out) : all the plastic along a line
+                inside(mesh, point) -> yes or no
+                nearest(mesh, point, most) -> distance or nothing
+                scatter(mesh, count, wanted) -> list of (point, facing) : even points over the surface
+[NOTES]         The checks for parts (fit.rs) and for devices (snug.rs) both build on it.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Supports that come off by hand (added in 0.5.0)
+[FILE]          crates/engine/src/slicer.rs (easy_supports, plate_kind, plastic)
+                crates/engine/src/checks.rs (Hang)
+                crates/engine/runtime/designer.md, reviewer.md
+[TYPE]          Server System
+[PURPOSE]       Makes supports easy to remove, and models that need few of them.
+[DEPENDENCIES]  Snapmaker Orca
+[BRIDGES]       N/A
+[DATA KEYS]     Stats.hang : area, flat, shelf, top, on_model : zeros : what hangs in the air and how, in mm² and mm
+[PUBLIC API]    easy_supports(plastic, layer, hang) -> settings : the gap, the pattern, the speed and the kind of support
+                plastic(material) -> text : "Snapmaker PLA SnapSpeed @U1" gives "PLA"
+[NOTES]         The gap above the support decides how it comes off. PLA gets 0.24 mm with 0.2 mm layers, PETG 0.28 and TPU 0.30. It is never less than one layer.
+                A wide flat underside gets straight supports that peel off in one sheet. Figures get trees, which touch at few points.
+                The AI is told to shape a model so that it needs no supports, and to split it where that saves them.
+                How easily they really come off has only been worked out and sliced, not tried on a real print.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Builds in parts (added in 0.5.0)
+[FILE]          crates/engine/src/fit.rs, split.rs, paint.rs, pipeline.rs
+                crates/engine/runtime/run_model.py (piece)
+[TYPE]          Server System
+[PURPOSE]       Lets the AI plan something large or complicated as named parts, prints them plate by plate and shows how they go together.
+[DEPENDENCIES]  bvh.rs, mesh.rs, spade
+[BRIDGES]       POST /designs/{id}/{n}/slice | client->server | options with apart: true gives every part a plate of its own
+[DATA KEYS]     Version.build : list of Component : empty : name, triangles, side on the plate, way it is put on, how, colour
+                Version.parts.list : list of Item : empty : every printed part, its plate and its triangles in together.stl
+                Version.parts.steps : list of Step : empty : what to put on, from which side, with a sentence of help
+                Plate.names, Plate.ink : names and colour of what lies on a plate : empty
+                Job.parts : names of the parts on the plate of a print : empty
+[PUBLIC API]    In a model script: parts = [piece(name, shape, down=, into=, how=, colour=), ...] in the order they go together
+                assemble(bodies, fine) -> checks : do parts overlap, is there room to slide, is there a straight way in
+                split(wholes, bed, apart) -> plates : lays every part on its best side and cuts what is still too large
+[NOTES]         At most 24 pieces, each one connected solid with its own name.
+                A whole part may have the same colour as the model. Only painted areas are moved to another colour.
+                together.stl shows everything in its place. The guide in the app is drawn from it.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Exact shapes of phones (added in 0.5.0)
+[FILE]          crates/engine/runtime/devices.json
+                crates/engine/src/devices.rs (Shape, shape, wants_case)
+[TYPE]          Shared Module
+[PURPOSE]       Knows the outline, edges, camera, buttons and holes of 20 iPhones, so a case is made around the real thing.
+[DEPENDENCIES]  serde_json
+[BRIDGES]       N/A
+[DATA KEYS]     name, size [width, height, thickness], weight
+                corner [a, p] : where the straight side ends, and how square the curve is. 2 would be a circle
+                side : list of [height, how far in] from the back to the front
+                glass, screen : from the edge to the glass and to the first pixel
+                camera { x, y, w, h, r, rise, lens }
+                buttons { name, side, y, length, h, rise, z, open } : open means it feels a finger and may not be covered
+                holes { name, x, w, h, z, end, plug } : plug is the charging port
+[PUBLIC API]    shape(name) -> Shape or nothing
+                wants_case(text) -> yes or no : whether a prompt asks for a phone case
+                facts(text) -> list of sentences for the AI
+[NOTES]         All values in mm. The phone lies on its back with its top at +y, seen from the front.
+                iPhone 14 to 18 Pro Max, 16e, 17e and Air, read from the drawings Apple publishes for makers of accessories. The curves of the corners are within 0.03 mm of them.
+                The corners are not circles. That mistake makes most home-made cases fit badly.
+                Samsung and Google do not publish such drawings, so their phones only have an outer size and no exact case.
+                A new phone is a new entry here. A test compares its size with the list in devices.rs.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Cases that fit (added in 0.5.0)
+[FILE]          crates/engine/runtime/fitting.py
+                crates/engine/runtime/run_model.py (case, back_area, device, fits)
+[TYPE]          Shared Module
+[PURPOSE]       Builds a finished, correct phone case, so the AI only decides how it looks.
+[DEPENDENCIES]  build123d or Blender, devices.json
+[BRIDGES]       POST /designs/{id}/{n}/rim | client->server | makes a new version with only the rim of the case, to try the fit with little plastic
+[DATA KEYS]     info.json fits : list of { name, case } : empty : what the model has to fit
+[PUBLIC API]    case(name, wall=1.6, back=1.6, lip=None, above=1.1, fit=0.0, buttons="covered") -> shape
+                back_area(name, border=4.0, back=1.6) -> shape : where the back may be cut open for a pattern
+                device(name, grow=0.0) -> shape : the phone itself, to make a stand or a holder around
+                fits = {"iPhone 16 Pro": shape} in a script : the place that has to stay free for a phone
+[NOTES]         TPU gets only the room it shrinks by, about 0.06 mm per side: no air. Hard plastic gets 0.2 mm per side, or the phone would not go in.
+                Soft cases have thin walls over the buttons with a bump outside. Camera Control and the mute switch stay open.
+                Whatever the script adds is cut away again where the phone, a button or a plug has to be.
+                No cutting shape may end exactly on a surface of the case. The CAD tool sometimes leaves a skin there.
+                Shapes that were used up in Blender are hidden, or they would count as part of the model.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Checking the fit (added in 0.5.0)
+[FILE]          crates/engine/src/snug.rs
+                web/src/Studio.tsx (Snug)
+[TYPE]          Server System and UI Component
+[PURPOSE]       Puts the real shape of the phone into the finished model and measures the room around it on every side.
+[DEPENDENCIES]  bvh.rs, devices.rs, checks.rs
+[BRIDGES]       N/A
+[DATA KEYS]     Version.fits : list of Fitted : empty : name, case, sides, ends, corners, thick, rim, in mm
+                Version.rim : yes or no : no : it is only the rim, to try the fit
+[PUBLIC API]    measure(model, guest, shape, case, plastic) -> (checks, Fitted)
+                is_soft(plastic) -> yes or no
+[NOTES]         Soft cases are right between -0.30 and 0.27 mm of room per side and fail above 0.45. Hard ones are right between 0.10 and 0.38 and fail below 0.02 or above 0.60.
+                It also looks if the screen, camera, plug and speakers are free, if every button can be pressed, and if the rim holds the phone.
+                A case made without case(...) for a phone with a known shape fails the check, and the AI gets another try.
+                The room is measured on the model. A printer that is not calibrated can still be off by more than that, which is what the fit test is for.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Updates (added in 0.5.0)
+[FILE]          crates/engine/src/updates.rs
+                src-tauri/src/update.rs
+                web/src/Update.tsx
+[TYPE]          Server System and Desktop app
+[PURPOSE]       Tells people about a newer Plinth and installs it with one press.
+[DEPENDENCIES]  tauri-plugin-updater, reqwest
+[BRIDGES]       POST /update | client->server | none | installs the newer version
+                POST /update/look | client->server | none | looks for one now
+                release | server->client | { version, notes } or null
+                install-update | server->desktop | none
+                updating | server->client | { text } or { error }
+[DATA KEYS]     Settings.updates : yes or no : yes : look for newer versions twice a day
+[PUBLIC API]    look(app) -> version or nothing
+                free(app) -> ok or the reason why not now
+[NOTES]         Only files signed with Plinth's own key are installed. Without that key no update can be made, so keep a copy of it.
+                It waits while a model is made or a print is sent. A running print goes on by itself.
+                The address PLINTH_UPDATES replaces the real one, for tests.
+                Versions up to 0.4.0 can't update themselves and need the new installer once.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Copies of all designs (added in 0.5.0)
+[FILE]          crates/engine/src/backup.rs
+[TYPE]          Server System
+[PURPOSE]       Saves every design in one zip file and brings one back.
+[DEPENDENCIES]  zip
+[BRIDGES]       GET /backup | server->client | the zip file
+                POST /backup | client->server | a zip file | gives how many came back and how many were already here
+[DATA KEYS]     N/A
+[PUBLIC API]    save(app, to)
+                restore(app, from) -> (came, here)
+[NOTES]         Sign-ins and pairing keys are never in it.
+                Nothing that is already here is changed.
+                An approval from before does not count any more. Everything that comes back has to be approved again.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Messages (added in 0.5.0)
+[FILE]          crates/engine/src/notify.rs
+[TYPE]          Server System
+[PURPOSE]       Tells someone who is not looking that a print is done, stopped or waiting for them.
+[DEPENDENCIES]  ntfy.sh, reqwest
+[BRIDGES]       POST /messages | client->server | { on } | turns messages to the phone on or off
+                POST /messages/test | client->server | none | sends one to try it
+[DATA KEYS]     Settings.phoneMessages : text or none : none : the ntfy channel
+[PUBLIC API]    words(event) -> (title, text) or nothing
+                channel() -> text : a name nobody can guess
+                send(app, title, text)
+[NOTES]         Off until the person turns it on, because the titles of designs then go through ntfy.sh.
+                Whoever knows the name of the channel can read it, so it is long and random.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Watching prints (added in 0.5.0)
+[FILE]          crates/engine/src/lookout.rs
+                crates/engine/runtime/watcher.md
+[TYPE]          Server System
+[PURPOSE]       Looks at a running print through the printer's camera and pauses it when it has clearly gone wrong.
+[DEPENDENCIES]  agents.rs, printers.rs
+[BRIDGES]       lookout | server->client | { title, printer, problem, paused }
+[DATA KEYS]     Settings.watchPrints : yes or no : no
+[PUBLIC API]    run(app) : looks after 5 minutes and then every 12
+[NOTES]         Off until the person turns it on: every look is a question to their AI.
+                It only pauses when two looks, 30 seconds apart, both say so with at least 80% certainty.
+                Works with printers on the same network, for prints that Plinth started.
+                PLINTH_LOOK_AFTER in seconds makes the first look come sooner, for tests.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Gallery in the app (added in 0.5.0)
+[FILE]          crates/engine/src/gallery.rs
+                web/src/Gallery.tsx, Publish.tsx, lib/gallery.ts
+[TYPE]          Server System and UI Component
+[PURPOSE]       Shows designs other people made with their prompts, brings them in and packs one's own to be sent in.
+[DEPENDENCIES]  zip, GitHub issues and pages
+[BRIDGES]       GET /designs/{id}/{n}/card | server->client | the card with everything that would be public
+                GET /designs/{id}/{n}/package | server->client | the zip file
+[DATA KEYS]     plinth.json in a package : title, prompt, about, ai, engine, size, colours, material, minutes, grams, remixOf, parts
+[PUBLIC API]    card(app, id, n) -> Card or the reason why not
+                pack(app, id, n, words) -> (name, zip)
+                get(app, number) -> design
+                open(app, zip) -> design or nothing
+[NOTES]         Only things made from a prompt that passed every check. Files from other sites can't be published.
+                The script is never in a package: nobody should run code of a stranger.
+                Nothing is sent by itself. The person looks at the card, saves the file and puts it into a GitHub issue.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Saving and access, changes in 0.5.0
+[FILE]          crates/engine/src/store.rs, model.rs, server.rs, queue.rs
+[TYPE]          Server System
+[PURPOSE]       Keeps designs through crashes and power cuts, and keys apart.
+[DEPENDENCIES]  N/A
+[BRIDGES]       POST /pairing | client->server | none | makes a new pairing code and locks out every phone with the old one
+                GET /report | server->client | a text to send with a problem, without keys or names
+                trouble | server->client | a sentence | when something could not be saved
+[DATA KEYS]     app.json.bak : the last good state, used when app.json is damaged
+                Saved.phoneToken : text : random : the key of phones, apart from the one of the window
+                Saved.totals : prints, minutes, grams : counted from the queue : stays when finished prints are cleared
+                Printer.clearFor : the print that "the plate is empty" was said for : none
+[PUBLIC API]    interrupt(version, why) : ends work that was cut short
+[NOTES]         "The plate is empty" counts for one print. When another one moves in front, Plinth asks again.
+                The last 200 finished prints stay in the list.
+──────────────────────────────────────────

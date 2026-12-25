@@ -10,6 +10,7 @@ That stops accidents and the obvious tricks. It is not a sandbox.
 
 import ast
 import builtins
+import functools
 import json
 import os
 import struct
@@ -124,6 +125,64 @@ def pieces(scope):
     return list(found)
 
 
+# What the model has to fit: its name, its shape, whether it is a case for it, and what has to stay empty in that case.
+guests = []
+
+
+def exact():
+    """The shapes of real devices. Only read when a script asks for one."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.dont_write_bytecode = True
+    import fitting
+    return fitting, fitting.Kernel(IN_BLENDER)
+
+
+def quiet(shape):
+    """A helper shape that is not part of the model."""
+    if IN_BLENDER:
+        shape.hide_render = True
+    return shape
+
+
+def device(name, grow=0.0):
+    """The exact shape of a phone, on its back with the top at +Y, larger by `grow` on every side."""
+    fitting, k = exact()
+    return quiet(fitting.body(k, fitting.find(name), float(grow)))
+
+
+def case(name, wall=1.6, back=1.6, lip=None, above=1.1, fit=0.0, buttons="covered"):
+    """A finished case that fits the phone exactly, on its back with its outside on z = 0."""
+    fitting, k = exact()
+    d = fitting.find(name)
+    if guests:
+        raise SystemExit("Make one case per script")
+    plastic = str(overrides.get("_plastic", "TPU")).upper()
+    shell, clear, facts = fitting.make_case(k, d, plastic, min(max(float(wall), 1.2), 4.0), min(max(float(back), 1.0), 4.0), lip, min(max(float(above), 0.3), 4.0), float(fit), buttons)
+    guests.append({"name": d["name"], "shape": quiet(fitting.body(k, d, base=facts["back"])), "case": True, "clear": [quiet(c) for c in clear], "shell": shell, "facts": facts})
+    return shell
+
+
+def back_area(name, border=4.0, back=1.6):
+    """The part of the back of a case that may be cut open: away from the edge and the camera."""
+    fitting, k = exact()
+    return quiet(fitting.back_area(k, fitting.find(name), float(border), float(back)))
+
+
+def placed(scope):
+    """Everything the model has to fit: from case(...), and from fits = {"iPhone 16 Pro": shape} at its place."""
+    wish = scope.get("fits") or {}
+    if not isinstance(wish, dict):
+        raise SystemExit('fits must look like {"iPhone 16 Pro": shape}')
+    fitting = exact()[0] if wish else None
+    for name, shape in list(wish.items())[:4]:
+        guests.append({"name": fitting.find(name)["name"], "shape": shape, "case": False, "clear": [], "shell": None, "facts": {}})
+    return guests
+
+
+def told():
+    return [{"name": g["name"], "case": g["case"]} for g in guests]
+
+
 def is_colour(c):
     return isinstance(c, str) and len(c) == 7 and c[0] == "#" and all(x in "0123456789abcdefABCDEF" for x in c[1:])
 
@@ -178,13 +237,26 @@ def join_stl(shapes, to, diagonal):
     return [len(b) // 50 for b in bodies]
 
 
+def emptied(shape):
+    """Decoration may not reach into the place of the phone or its openings, and a fit test is only the rim."""
+    from build123d import Align, Box, Pos
+    for g in guests:
+        for c in g["clear"] if shape is not g["shell"] else []:
+            shape = shape - c
+        if g["case"] and overrides.get("_rim"):
+            z = g["facts"]["back"] + 0.3
+            shape = shape - Pos(0, 0, z) * Box(900, 900, 90, align=(Align.CENTER, Align.CENTER, Align.MAX))
+    return shape
+
+
 def finish_cad(scope):
     from build123d import export_stl
     build = pieces(scope)
+    placed(scope)
     if build:
         solids = []
         for p in build:
-            found = [s for s in solid_of(p.shape).solids() if s.volume > 0.01]
+            found = [s for s in emptied(solid_of(p.shape)).solids() if s.volume > 0.01]
             if len(found) != 1:
                 raise SystemExit("The piece %s is %s; each piece must be one connected solid" % (p.name, "%d separate solids" % len(found) if found else "empty"))
             solids.append(found[0])
@@ -196,7 +268,7 @@ def finish_cad(scope):
         shape = scope.get("result")
         if shape is None:
             raise SystemExit("The script must put the finished shape in a variable called result")
-        shape = solid_of(shape)
+        shape = emptied(solid_of(shape))
         if not shape.solids():
             raise SystemExit("result has no solid in it (volume is zero)")
         diagonal = shape.bounding_box().diagonal
@@ -210,6 +282,8 @@ def finish_cad(scope):
             raise SystemExit("The shape for paint %s is not a solid" % colour)
         done.append(colour)
         join_stl(solids, "paint%d.stl" % len(done), diagonal)
+    for i, g in enumerate(guests):
+        join_stl(solid_of(g["shape"]).solids(), "guest%d.stl" % (i + 1), 200)
     return done, built
 
 
@@ -225,6 +299,7 @@ def finish_blender(scope):
     import bmesh
     scene = bpy.context.scene
     build = pieces(scope)
+    placed(scope)
     if bpy.context.object and bpy.context.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     bpy.context.view_layer.update()
@@ -265,6 +340,12 @@ def finish_blender(scope):
         done.append(colour)
         write_stl([tuple(v.co) for v in area.verts], [[v.index for v in f.verts] for f in area.faces], "paint%d.stl" % len(done))
         area.free()
+    for i, g in enumerate(guests):
+        body = gather(list(g["shape"]) if isinstance(g["shape"], (list, tuple)) else [g["shape"]])
+        bmesh.ops.triangulate(body, faces=body.faces)
+        body.verts.index_update()
+        write_stl([tuple(v.co) for v in body.verts], [[v.index for v in f.verts] for f in body.faces], "guest%d.stl" % (i + 1))
+        body.free()
     # Gathered before anything is added to the scene for fusing.
     each = [(p, gather(list(p.shape) if isinstance(p.shape, (list, tuple)) else [p.shape])) for p in build] or [(None, gather(wanted))]
     vertices, triangles, built = [], [], []
@@ -321,6 +402,20 @@ def fuse(joined, most):
         d.ratio = most / count
         bpy.context.view_layer.update()
         e = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    # Fusing rounds a little, so what has to fit exactly is cut out afterwards.
+    tools = [c for g in guests for c in g["clear"]]
+    low = [g["facts"]["back"] + 0.3 for g in guests if g["case"] and overrides.get("_rim")]
+    if tools or low:
+        obj = bpy.data.objects.new("exact", bpy.data.meshes.new_from_object(e))
+        scene.collection.objects.link(obj)
+        if low:
+            bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, low[0] - 50))
+            bpy.context.object.scale = (900, 900, 100)
+            bpy.context.view_layer.update()
+            tools.append(bpy.context.object)
+        # Together first: every cut through the fine skin takes seconds, and between small shapes none.
+        k = exact()[1]
+        e = k.cut(obj, functools.reduce(k.join, tools))
     final = bmesh.new()
     final.from_mesh(e.data)
     bmesh.ops.triangulate(final, faces=final.faces)
@@ -336,7 +431,7 @@ def main():
     source = open(SCRIPT, encoding="utf8").read()
     tree = ast.parse(source, "model.py")
     guard(tree)
-    scope = {"__name__": "model", "params": params, "piece": piece}
+    scope = {"__name__": "model", "params": params, "piece": piece, "device": device, "case": case, "back_area": back_area}
     if IN_BLENDER:
         clear_blender()
         if BASE:
@@ -355,7 +450,7 @@ def main():
     exec(compile(tree, "model.py", "exec"), scope)
     done, built = (finish_blender if IN_BLENDER else finish_cad)(scope)
     with open(INFO, "w", encoding="utf8") as f:
-        json.dump({"params": specs, "paint": done, "parts": built}, f)
+        json.dump({"params": specs, "paint": done, "parts": built, "fits": told()}, f)
 
 
 try:

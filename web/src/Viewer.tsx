@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { use } from "./lib/store";
 import type { PaintFile } from "./paint";
-import { Scene, type Brush, type Moment } from "./studio-scene";
+import { Scene, type Brush, type Guide, type Moment } from "./studio-scene";
 
 export type Angle = { turn: number; tilt: number };
 export type Play = (f: number, layer: number, layers: number) => void;
@@ -23,9 +23,10 @@ type Props = {
   paint?: { url: string; colours: string[] } | null;
   brush?: Brush | null;
   scene?: RefObject<Scene | null>;
+  guide?: Guide | null;
 };
 
-export default function Viewer({ url, colour, plate, built = 1, print = null, tools = null, moment = null, onPlay, angle = null, lift = 0, paint = null, brush = null, scene: given }: Props) {
+export default function Viewer({ url, colour, plate, built = 1, print = null, tools = null, moment = null, onPlay, angle = null, lift = 0, paint = null, brush = null, scene: given, guide = null }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const own = useRef<Scene | null>(null);
   /** The model whose paint is on screen. */
@@ -68,6 +69,7 @@ export default function Viewer({ url, colour, plate, built = 1, print = null, to
   useLayoutEffect(() => scene.current?.setBrush(brush), [brush]);
   // Without the lines the model alone is still worth showing, so this fails quietly.
   useEffect(() => void scene.current?.loadPrint(print, spools ? spools.split(",") : null).catch(() => {}), [print, spools]);
+  useEffect(() => scene.current?.setGuide(guide), [guide]);
   useEffect(() => scene.current?.setMoment(moment), [JSON.stringify(moment)]);
   useEffect(() => void (scene.current && (scene.current.onPlay = onPlay)), [onPlay]);
   useEffect(() => {

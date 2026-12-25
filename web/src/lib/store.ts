@@ -70,6 +70,13 @@ export const modelUrl = (d: Design, v: Version, plate?: number | null) => (plate
 /** The painted areas. Slicing follows every change to them, so its result tells old paint from new. */
 export const paintUrl = (d: Design, v: Version, plate?: number | null) => fileUrl(d.id, v.n, plate ? `plates/${plate}/paint.json` : "paint.json", cut(v));
 /** The lines of a sliced version, or of whatever a printer is printing right now. */
+/** Every part in its place, for the guide that puts them together. */
+export const togetherUrl = (d: Design, v: Version) => fileUrl(d.id, v.n, "together.stl", cut(v));
+/** The one colour of a plate, when everything on it has the same. */
+export const inkOf = (v: Version, plate?: number | null) => {
+  const ink = plate ? v.parts?.plates[plate - 1]?.ink : null;
+  return ink == null ? null : ink ? (v.paint[ink - 1] ?? v.options.colour) : v.options.colour;
+};
 export const pathUrl = (d: Design, v: Version, plate?: number | null) => `${home?.base}/api/designs/${d.id}/${v.n}/path?token=${home?.token}${cut(v)}${plate ? `&plate=${plate}` : ""}`;
 export const printerPathUrl = (printer: string, file: string) => `${home?.base}/api/printers/${printer}/path?token=${home?.token}&f=${encodeURIComponent(file)}`;
 /** The file to hand in to the gallery, with the words the person chose. */

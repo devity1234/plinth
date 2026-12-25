@@ -2,7 +2,7 @@ import { CameraIcon, CheckIcon, GripVerticalIcon, PauseIcon, PlayIcon, RotateCwI
 import { Reorder, useDragControls } from "motion/react";
 import { useEffect, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { Camera, plateIsEmpty, sees } from "./Camera";
-import { api, attempt, go, modelUrl, pathUrl, printerPathUrl, use } from "./lib/store";
+import { api, attempt, go, inkOf, modelUrl, pathUrl, printerPathUrl, use } from "./lib/store";
 import type { Job, Live, Printer } from "./lib/types";
 import { ago, clock, cn, duration, num, plateOf } from "./lib/utils";
 import { Thumb } from "./Studio";
@@ -114,7 +114,7 @@ export function describe(l?: Live): string {
 function useJob(j: Job) {
   const design = use((s) => s.designs[j.design]);
   const version = design?.versions.find((v) => v.n === j.version);
-  return { design, version, open: () => design && go({ name: "studio", design: design.id, version: j.version }), tint: { "--filament": version?.options.colour } as CSSProperties };
+  return { design, version, open: () => design && go({ name: "studio", design: design.id, version: j.version }), tint: { "--filament": (version && inkOf(version, j.plate)) ?? version?.options.colour } as CSSProperties };
 }
 function Pic({ j, className }: { j: Job; className?: string }) {
   const { design, version, open } = useJob(j);
@@ -153,14 +153,15 @@ const doneAt = (minutes: number, live?: Live) => {
 function Now({ j, p, live }: { j: Job; p: Printer; live?: Live }) {
   const sent = use((s) => s.sending[j.id] ?? 0);
   const { design, version, tint, open } = useJob(j);
+  const ink = version ? inkOf(version, j.plate) : null;
   const [stop, setStop] = useState(false);
   const [eye, setEye] = useState(false);
   const paused = live?.state === "paused";
   const sending = j.state === "sending";
   return (
     <div style={tint}>
-      {design && version && <LiveView className="h-[min(46dvh,420px)] border-b max-sm:h-72" url={modelUrl(design, version, j.plate)} print={version.slice ? pathUrl(design, version, j.plate) : null} colour={version.options.colour} tools={version.paint.length ? [version.options.colour, ...version.paint] : null} plate={plateOf(p.machine)} live={sending ? undefined : live} />}
-      <Running title={<button type="button" onClick={open} className="hover:underline">{j.title}</button>} note={sending ? "Sending the file to the printer" : paused ? "Paused" : doneAt(j.minutes, live)} minutes={j.minutes} part={sending ? sent : (live?.progress ?? 0)} live={sending ? undefined : live}>
+      {design && version && <LiveView className="h-[min(46dvh,420px)] border-b max-sm:h-72" url={modelUrl(design, version, j.plate)} print={version.slice ? pathUrl(design, version, j.plate) : null} colour={ink ?? version.options.colour} tools={ink === null && version.paint.length ? [version.options.colour, ...version.paint] : null} plate={plateOf(p.machine)} live={sending ? undefined : live} />}
+      <Running title={<button type="button" onClick={open} className="hover:underline">{j.title}</button>} note={(sending ? "Sending the file to the printer" : paused ? "Paused" : doneAt(j.minutes, live)) + (j.parts.length > 1 ? `. On this plate: ${j.parts.join(", ")}` : "")} minutes={j.minutes} part={sending ? sent : (live?.progress ?? 0)} live={sending ? undefined : live}>
         {!sending && <Button small onClick={() => act(p, paused ? "resume" : "pause")}>{paused ? <PlayIcon /> : <PauseIcon />}{paused ? "Carry on" : "Pause"}</Button>}
         {sees(p) && <Button small aria-pressed={eye} onClick={() => setEye(!eye)}><CameraIcon />{eye ? "Hide camera" : "Camera"}</Button>}
         <Button small look="danger" onClick={() => setStop(true)}><XIcon />Stop</Button>
@@ -213,7 +214,7 @@ function Waiting({ j, ends, onDrop, onKey }: { j: Job; ends: Date | null; onDrop
       <Pic j={j} className="size-11 rounded-lg" />
       <div className="min-w-0 flex-1">
         <p className="truncate font-medium">{j.title}</p>
-        <p className="truncate text-[13px] text-muted-foreground">{duration(j.minutes)}, {num(j.grams, 1)} g</p>
+        <p className="truncate text-[13px] text-muted-foreground">{duration(j.minutes)}, {num(j.grams, 1)} g{j.parts.length > 1 && `. ${j.parts.join(", ")}`}</p>
       </div>
       {ends && <span className="shrink-0 text-[13px] text-muted-foreground max-sm:hidden">done by {clock(ends)}</span>}
       <IconButton label={`Take ${j.title} out of the queue`} onClick={() => attempt(() => api(`/queue/${j.id}`, "DELETE"))}><Trash2Icon /></IconButton>

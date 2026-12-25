@@ -17,7 +17,7 @@ export const goals = Object.keys(GOALS) as Goal[];
 const AUTO = "auto";
 
 /** What the print is optimized for, then plastic, layers, infill, walls, supports and colour. */
-export function Slicing({ value: given, onChange, colour = true, fresh = false }: { value: Options; onChange: (o: Options) => void; colour?: boolean; /** Not used for a design yet, so the goal still decides what these are. */ fresh?: boolean }) {
+export function Slicing({ value: given, onChange, colour = true, parts = false, fresh = false }: { value: Options; onChange: (o: Options) => void; colour?: boolean; /** It prints in parts. */ parts?: boolean; /** Not used for a design yet, so the goal still decides what these are. */ fresh?: boolean }) {
   const [aimed, setAimed] = useState<Options | null>(null);
   const loose = fresh && given.goal !== "normal" && !given.byHand;
   useEffect(() => {
@@ -59,6 +59,11 @@ export function Slicing({ value: given, onChange, colour = true, fresh = false }
       <Field label="Supports">
         <Segments label="Supports" value={value.supports === null ? "auto" : value.supports ? "on" : "off"} options={[["auto", "If needed"], ["on", "Always"], ["off", "Never"]]} onChange={(v) => set({ supports: v === "auto" ? null : v === "on" })} />
       </Field>
+      {parts && (
+        <Field label="Parts" hint={value.apart ? "More plates to clear, but if one part fails you only lose that one." : undefined}>
+          <Segments label="Parts" value={value.apart ? "one" : "many"} options={[["many", "As many as fit"], ["one", "One per plate"]]} onChange={(v) => set({ apart: v === "one" })} />
+        </Field>
+      )}
       {colour && (
         <Field label="Colour" hint={value.autoColour ? "The AI picks one that suits the design, from what is loaded." : undefined}>
           <Colour value={value.autoColour ? "" : value.colour} machine={value.machine} material={value.autoMaterial ? undefined : value.material} onAuto={() => set({ autoColour: true })} onChange={(colour) => set({ colour, autoColour: false })} />

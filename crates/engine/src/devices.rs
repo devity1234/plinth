@@ -1,6 +1,85 @@
 //! Real sizes of things people print holders for, so the AI never has to guess them.
 //! From the makers' own pages (Apple, Samsung, Google), December 2026: height, width, thickness in mm, weight in grams.
 
+use serde::Deserialize;
+use std::sync::OnceLock;
+
+/// The exact shapes that cases are made from. The script runner reads the same file.
+pub const TABLE: &str = include_str!("../runtime/devices.json");
+
+/// A device lying on its back with its top at +y, in mm, measured from the middle of its back.
+#[derive(Deserialize)]
+pub struct Shape {
+    pub name: String,
+    pub size: [f32; 3],
+    /// How far from the corner the straight sides end, and how square the curve between them is. 2 is a circle.
+    pub corner: [f32; 2],
+    /// From the edge to the first pixel.
+    pub screen: f32,
+    pub camera: Option<Camera>,
+    #[serde(default)]
+    pub buttons: Vec<Button>,
+    #[serde(default)]
+    pub holes: Vec<Hole>,
+}
+#[derive(Deserialize)]
+pub struct Camera {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// How round its corners are.
+    #[serde(default)]
+    pub r: f32,
+}
+#[derive(Deserialize)]
+pub struct Button {
+    pub name: String,
+    pub side: String,
+    pub y: f32,
+    pub length: f32,
+    /// How far it stands out.
+    #[serde(default = "standing")]
+    pub rise: f32,
+    pub z: Option<f32>,
+    /// It feels a finger, so nothing may cover it.
+    #[serde(default)]
+    pub open: bool,
+}
+fn standing() -> f32 {
+    0.4
+}
+#[derive(Deserialize)]
+pub struct Hole {
+    pub name: String,
+    pub x: f32,
+    pub w: f32,
+    pub z: Option<f32>,
+    #[serde(default)]
+    pub end: String,
+    /// The charging port.
+    #[serde(default)]
+    pub plug: bool,
+}
+
+fn shapes() -> &'static [Shape] {
+    static ALL: OnceLock<Vec<Shape>> = OnceLock::new();
+    ALL.get_or_init(|| serde_json::from_str(TABLE).expect("devices.json is part of the program"))
+}
+pub fn shape(name: &str) -> Option<&'static Shape> {
+    shapes().iter().find(|s| s.name.eq_ignore_ascii_case(name))
+}
+
+/// The phone someone wants a case for, if its exact shape is known. Not when they only say that theirs has one.
+pub fn wants_case(text: &str) -> Option<&'static Shape> {
+    let t = simple(text);
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(&format!(" {w} ")));
+    if !has(&["case", "cover", "bumper", "skin"]) || has(&["stand", "holder", "dock", "mount", "with a case", "with case", "with the case", "with my case", "in a case", "in its case", "case on", "has a case", "charger", "display case"]) {
+        return None;
+    }
+    shape(&named(text).into_iter().next()?)
+}
+
 struct Phone(&'static str, [f32; 3], u16);
 #[rustfmt::skip]
 const PHONES: &[Phone] = &[
@@ -42,8 +121,13 @@ fn simple(s: &str) -> String {
     out + " "
 }
 
-/// One line of facts for every device the text names, and general phone sizes when it only says “phone”.
-pub fn facts(text: &str) -> Vec<String> {
+/// The devices a text names.
+fn named(text: &str) -> Vec<String> {
+    look(text).into_iter().map(|x| x.0).collect()
+}
+
+/// Every device the text names, with a line of facts about each.
+fn look(text: &str) -> Vec<(String, String)> {
     let mut t = simple(text);
     for (a, b) in ALSO {
         t = t.replace(a, b);
@@ -57,7 +141,7 @@ pub fn facts(text: &str) -> Vec<String> {
             if t.contains(&n) {
                 // Gone from the text, so “iPhone 16 Pro” is not found again inside “iPhone 16 Pro Max”.
                 t = t.replace(&n, " # ");
-                out.push(line);
+                out.push((name.to_string(), line));
                 return;
             }
         }
@@ -70,8 +154,20 @@ pub fn facts(text: &str) -> Vec<String> {
     for Phone(name, s, g) in PHONES {
         take(name, format!("{name}: {}; {g} g.", size(s)));
     }
+    out
+}
+
+/// One line of facts for every device the text names, and general phone sizes when it only says “phone”.
+pub fn facts(text: &str) -> Vec<String> {
+    let found = look(text);
+    let exact: Vec<_> = found.iter().filter(|(n, _)| shape(n).is_some()).map(|(n, _)| format!("\"{n}\"")).collect();
+    let mut out: Vec<String> = found.into_iter().map(|x| x.1).collect();
+    let t = simple(text);
     if out.is_empty() && ["phone", "iphone", "galaxy", "pixel", "smartphone"].iter().any(|w| t.contains(&format!(" {w} "))) {
         out.push("No listed phone model was named. Large phones today are up to 164 high × 78 wide × 9 thick and weigh up to 250 g; make it fit those, and make the width and thickness adjustable.".into());
+    }
+    if !exact.is_empty() {
+        out.push(format!("The exact shape is known of {}, so case(...) and device(...) work with that name.", exact.join(" and ")));
     }
     if !out.is_empty() {
         out.push("These are bare devices. Unless the person says there is no case, leave room for one: add 4 to the width and height and 3.5 to the thickness. The camera sticks out of the back by about 2 to 5, so nothing may press on it. A USB-C plug is up to 12.4 × 6.5 with a stiff cable end about 25 long behind it.".into());
@@ -81,15 +177,29 @@ pub fn facts(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::facts;
+    use super::*;
 
     #[test]
     fn finds_the_exact_model_and_no_other() {
         let f = facts("Make a phone stand for my iPhone 16 Pro Max, please");
-        assert!(f.len() == 2 && f[0].starts_with("iPhone 16 Pro Max: 163 high × 77.6 wide × 8.25 thick"), "{f:?}");
+        assert!(f.len() == 3 && f[0].starts_with("iPhone 16 Pro Max: 163 high × 77.6 wide × 8.25 thick"), "{f:?}");
         assert!(facts("iphone 16")[0].starts_with("iPhone 16: 147.6"));
         assert!(facts("dock for s26 ultra")[0].starts_with("Galaxy S26 Ultra"));
         assert!(facts("iPhone 16 promax")[0].starts_with("iPhone 16 Pro Max"));
+    }
+
+    #[test]
+    fn knows_when_a_case_is_wanted() {
+        let of = |t: &str| wants_case(t).map(|s| s.name.as_str());
+        assert_eq!(of("iphone 16 pro max case with a dragon on it"), Some("iPhone 16 Pro Max"));
+        assert_eq!(of("A cover for my iPhone 16 Pro Max"), Some("iPhone 16 Pro Max"));
+        for t in ["a stand for my iPhone 16 Pro Max with a case", "iPhone 16 Pro Max dock", "a pencil case", "a case for a Nokia 3310"] {
+            assert_eq!(of(t), None, "{t}");
+        }
+        for s in shapes() {
+            assert!(PHONES.iter().any(|p| p.0 == s.name && (0..3).all(|i| (p.1[i] - [s.size[1], s.size[0], s.size[2]][i]).abs() < 0.11)), "{}", s.name);
+            assert!(s.corner[0] < s.size[0] / 2.0 && s.corner[1] >= 2.0 && s.holes.iter().any(|h| h.plug), "{}", s.name);
+        }
     }
 
     #[test]
@@ -104,7 +214,8 @@ mod tests {
         assert!(facts("a dragon on a rock").is_empty());
         assert!(facts("a megaphone").is_empty());
         assert!(facts("a phone stand")[0].contains("adjustable"));
-        // Two devices, two lines, and the note about cases.
-        assert_eq!(facts("holds an iPhone 17 Pro and a Pixel 11 Pro").len(), 3);
+        // Two devices, two lines, the one with an exact shape, and the note about cases.
+        let f = facts("holds an iPhone 17 Pro and a Pixel 11 Pro");
+        assert!(f.len() == 4 && f[2].contains("\"iPhone 17 Pro\"") && !f[2].contains("Pixel"), "{f:?}");
     }
 }

@@ -10,6 +10,8 @@ const css = (name: string) => new THREE.Color(getComputedStyle(document.document
 export type Moment = { live: true; progress: number; layer: number | null } | { live: false; at: number; playing: boolean };
 /** What the pointer does to the model while the person paints. No colour takes paint off. */
 export type Brush = { kind: "fill" | "brush"; colour: string | null; size: number; room: number };
+/** One step of putting parts together: what is there already, and what moves in from where. */
+export type Guide = { items: { from: number; count: number; colour: string }[]; there: number[]; moves: number[]; into: [number, number, number] };
 /** Seconds the preview takes from the first line to the last. */
 const PLAY = 24;
 
@@ -78,6 +80,10 @@ export class Scene {
   private told = { f: 0, at: 0, rate: 0 };
   private before = 0;
   private colour = "#2F6FDE";
+  private guide: Guide | null = null;
+  /** The parts as their own objects, and when the last step began. */
+  private pieces: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>[] = [];
+  private stepAt = 0;
   onPlay?: (f: number, layer: number, layers: number) => void;
   private flight: { from: THREE.Spherical; to: THREE.Spherical; at: number } | null = null;
   private loading = 0;
@@ -268,6 +274,54 @@ export class Scene {
     this.look(turn, tilt);
   }
 
+  /** Shows how the parts go together, one step at a time. The model on screen has to be the one with every part in its place. */
+  setGuide(g: Guide | null) {
+    this.guide = g;
+    this.stepAt = performance.now();
+    this.arrange();
+    this.wake(1200);
+  }
+  private arrange() {
+    const g = this.guide;
+    if (g && this.bare && !this.pieces.length) {
+      for (const { from, count } of g.items) {
+        // They share the corners of the whole model and only draw their own.
+        const part = new THREE.BufferGeometry();
+        for (const name of ["position", "normal"]) part.setAttribute(name, this.bare.attributes[name]);
+        part.setDrawRange(from * 3, count * 3);
+        const m = new THREE.Mesh(part, new THREE.MeshStandardMaterial({ roughness: 0.62, side: THREE.DoubleSide }));
+        m.castShadow = m.receiveShadow = true;
+        this.pieces.push(m);
+        this.model.add(m);
+      }
+    }
+    if (!g) return this.dropPieces();
+    const quiet = css("--plate-line");
+    this.pieces.forEach((m, i) => {
+      const moves = g.moves.includes(i);
+      m.visible = moves || g.there.includes(i);
+      m.material.color.set(g.items[i]?.colour ?? this.colour);
+      // What is already in place steps back, so the eye goes to the new part.
+      if (!moves) m.material.color.lerp(quiet, 0.72);
+    });
+  }
+  private dropPieces() {
+    for (const m of this.pieces) {
+      this.model.remove(m);
+      m.geometry.dispose();
+      m.material.dispose();
+    }
+    this.pieces = [];
+  }
+  /** Moves the new parts to their place. Returns whether they are still on the way. */
+  private slide(now: number) {
+    const g = this.guide!, [x, y, z] = g.into, far = this.radius() * 0.75;
+    const t = this.calm || !(x || y || z) ? 1 : THREE.MathUtils.clamp((now - this.stepAt - 250) / 900, 0, 1);
+    const left = far * (1 - t * t * (3 - 2 * t));
+    this.pieces.forEach((m, i) => (g.moves.includes(i) ? m.position.set(-x * left, -y * left, -z * left) : m.position.set(0, 0, 0)));
+    return t < 1;
+  }
+
   private reading: AbortController | null = null;
   async load(url: string | null) {
     const turn = ++this.loading;
@@ -296,7 +350,11 @@ export class Scene {
     this.loaded++;
     this.light();
     // A new model grows from the plate, the way it will be printed.
-    this.built = this.calm ? this.goal : 0;
+    this.built = this.calm || this.guide ? this.goal : 0;
+    if (this.guide) {
+      this.stepAt = performance.now();
+      this.arrange();
+    }
     this.look(...(this.aim ?? ([38, 27] as [number, number])));
     this.wake(1600);
   }
@@ -446,6 +504,7 @@ export class Scene {
     this.sun.shadow.camera.updateProjectionMatrix();
   }
   private clear() {
+    this.dropPieces();
     for (const m of [...this.model.children] as THREE.Mesh[]) {
       m.geometry.dispose();
       this.model.remove(m);
@@ -507,12 +566,13 @@ export class Scene {
     this.above.constant = -z;
     // While it grows in for the first time there is nothing to compare with, so no ghost.
     this.ghost.visible = watching ? this.f < 1 : this.goal < 1;
-    this.solid.visible = this.coat.visible = !watching;
+    this.solid.visible = this.coat.visible = !watching && !this.guide;
+    const sliding = !!this.guide && this.slide(now);
     if (this.print) this.print.group.visible = watching;
-    const late = this.shade(now, watching);
+    const late = this.shade(now, watching, sliding);
     this.renderer.render(this.scene, this.camera);
     const moving = watching && (this.moment!.live ? this.told.rate > 0 && now - this.told.at < 6000 : this.moment!.playing && this.f < 1);
-    const more = now < this.until || !!this.flight || this.built !== this.goal || moving || late;
+    const more = now < this.until || !!this.flight || this.built !== this.goal || moving || sliding || late;
     if (this.frame === -1) return;
     this.frame = more ? requestAnimationFrame(this.draw) : 0;
     if (more) return;
@@ -546,8 +606,8 @@ export class Scene {
   }
 
   /** Draws the shadow again if what casts it changed, at most 12 times a second. Returns whether one is still due. */
-  private shade(now: number, watching: boolean) {
-    const of = `${this.loaded} ${watching ? `${this.loadingPrint} ${this.f}` : this.built}`;
+  private shade(now: number, watching: boolean, sliding: boolean) {
+    const of = `${this.loaded} ${watching ? `${this.loadingPrint} ${this.f}` : this.built}${this.guide ? ` ${this.stepAt} ${sliding && now}` : ""}`;
     if (of === this.shadow.of) return false;
     if (now - this.shadow.at < 80) return true;
     this.shadow = { of, at: now };

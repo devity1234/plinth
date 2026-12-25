@@ -1,6 +1,6 @@
 //! Prompt in, printable file out: design, three quality checks, repair, slice, queue.
 
-use crate::{agents, checks, devices, fit, mesh::Mesh, model::*, paint::Paint, printers, queue, render, slicer, split, store::*, tools};
+use crate::{agents, checks, devices, fit, mesh::Mesh, model::*, paint::Paint, printers, queue, render, slicer, snug, split, store::*, tools};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::{
@@ -10,6 +10,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const RUNNER: &str = include_str!("../runtime/run_model.py");
+/// Exact shapes of devices, and the cases made from them. They lie next to the runner.
+const FITTING: &str = include_str!("../runtime/fitting.py");
 const DESIGNER: &str = include_str!("../runtime/designer.md");
 const REVIEWER: &str = include_str!("../runtime/reviewer.md");
 
@@ -34,6 +36,8 @@ pub fn blank_version(n: u32, prompt: String, kind: Kind, engine: Engine, pick: O
         why: String::new(),
         slice: None,
         build: vec![],
+        fits: vec![],
+        rim: false,
         parts: None,
         approved: false,
         auto_print: None,
@@ -223,7 +227,11 @@ impl Job {
                 if let Some(p) = &profiles {
                     let before = v.options.clone();
                     slicer::choose(p, &mut v.options, &r.print);
-                    printers::use_loaded(p, &mut v.options, &spools);
+                    // A case that has to stretch is worth loading another spool for. For anything else it is what is there.
+                    let stretch = self.case_for(first).is_some() && snug::is_soft(&v.options.material);
+                    if !stretch || spools.iter().any(|s| snug::is_soft(&s.material)) {
+                        printers::use_loaded(p, &mut v.options, &spools);
+                    }
                     // A reason without a choice of its own would only confuse.
                     let chose = v.options != before || v.options.auto_material || v.options.auto_colour || (v.options.goal != Goal::Normal && !v.options.by_hand);
                     v.why = if chose { r.why.clone() } else { String::new() };
@@ -246,10 +254,10 @@ impl Job {
                 return Ok(Some(format!("The script did not run.\n{e}")));
             }
         }
-        let (d, wish, plan) = (dir.clone(), self.script_colours()?, self.get()?.build);
+        let (d, wish, plan, guests) = (dir.clone(), self.script_colours()?, self.get()?.build, self.get()?.fits.len());
         let sculpted = self.get()?.engine == Engine::Blender;
         let deep = if sculpted { 0.5 } else { 0.05 };
-        let (mesh, painted, plan) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (mesh, painted, plan, guests) = tokio::task::spawn_blocking(move || -> Result<_> {
             let path = d.join("model.stl");
             let (mut m, plan) = load_build(&path, plan)?;
             let (lo, hi) = m.bounds();
@@ -262,15 +270,21 @@ impl Job {
                 s.v.iter_mut().for_each(|p| *p = crate::mesh::sub(*p, off));
                 shapes.push((*colour, s));
             }
+            // They were made at the place where the script put them.
+            let guests = (1..=guests).map(|i| {
+                let mut g = Mesh::load(&d.join(format!("guest{i}.stl")))?;
+                g.v.iter_mut().for_each(|p| *p = crate::mesh::sub(*p, off));
+                Ok(g)
+            }).collect::<Result<Vec<_>>>()?;
             let part = |i: usize| plan.iter().position(|c| (c.from as usize..(c.from + c.count) as usize).contains(&i));
             let base = |i: usize| part(i).and_then(|k| wish.parts.get(k)).copied().unwrap_or(0);
             let faces = if wish.colours.is_empty() { Default::default() } else { crate::paint::from_shapes(&m, &shapes, deep, &base) };
             if faces.is_empty() {
-                return Ok((m, None, plan));
+                return Ok((m, None, plan, guests));
             }
             let p = Paint { colours: wish.colours, faces, model: crate::paint::fingerprint(&path)? };
             write_atomic(&d.join("paint.json"), &serde_json::to_vec(&p)?)?;
-            Ok((m, Some(p.colours), plan))
+            Ok((m, Some(p.colours), plan, guests))
         })
         .await??;
         self.edit(|v| v.build = plan.clone());
@@ -307,7 +321,22 @@ impl Job {
             }
         })
         .await?;
-        self.edit(|v| (v.stats, v.build) = (Some(stats.clone()), plan.clone()));
+        let now = self.get()?;
+        let plastic = slicer::plastic(&now.options.material);
+        let (m, asked) = (mesh.clone(), now.fits.clone());
+        let (mut list, mut fits) = (list, vec![]);
+        for (a, f) in tokio::task::spawn_blocking(move || {
+            let shapes = asked.iter().zip(&guests).filter_map(|(f, g)| Some((devices::shape(&f.name)?, f.case, g)));
+            shapes.map(|(s, case, g)| snug::measure(&m, g, s, case, &plastic)).collect::<Vec<_>>()
+        })
+        .await? {
+            list.extend(a);
+            fits.push(f);
+        }
+        if let Some(s) = self.case_for(first).filter(|_| scripted && !fits.iter().any(|f| f.case)) {
+            list.push(checks::check(&format!("Fits the {}", s.name), checks::Level::Fail, format!("Its exact shape is known. Start from case(\"{}\", ...) and decorate that, so that it really fits", s.name)));
+        }
+        self.edit(|v| (v.stats, v.build, v.fits) = (Some(stats.clone()), plan.clone(), fits));
         let print_problem = self.judge("print", &list);
         if let Some(p) = mesh_problem.into_iter().chain(print_problem).reduce(|a, b| format!("{a}\n{b}")) {
             return Ok(Some(p));
@@ -370,9 +399,10 @@ impl Job {
         // Parts in one colour get a plate for that colour, so there only the spools limit how many there can be.
         let heads = if info.paint.is_empty() { 8 } else { slicer::load(&self.app).map_or(1, |p| p.heads(&v.options.machine)) };
         let own = v.options.colour.to_uppercase();
-        let number = |c: &str, w: &mut Wish| {
+        let number = |c: &str, w: &mut Wish, area: bool| {
             // Another area should stand out, so it takes the closest colour that the model does not have itself.
-            let others: Vec<String> = loaded.iter().filter(|x| **x != own).cloned().collect();
+            // A whole part may well have the same one.
+            let others: Vec<String> = loaded.iter().filter(|x| !area || **x != own).cloned().collect();
             let c = if loaded.is_empty() { c.to_uppercase() } else { printers::closest(&others, c).unwrap_or(own.clone()) };
             let known = w.colours.iter().position(|x| *x == c);
             // With no toolhead left it stays in the model's own colour.
@@ -385,11 +415,11 @@ impl Job {
             }) + 1
         };
         for (i, c) in info.paint.iter().enumerate().filter(|(_, c)| crate::paint::is_colour(c)) {
-            let k = number(c, &mut w);
+            let k = number(c, &mut w, true);
             w.shapes.push((format!("paint{}.stl", i + 1), k));
         }
         for p in &info.parts {
-            let k = p.colour.as_deref().filter(|c| crate::paint::is_colour(c)).map_or(0, |c| number(c, &mut w));
+            let k = p.colour.as_deref().filter(|c| crate::paint::is_colour(c)).map_or(0, |c| number(c, &mut w, false));
             w.parts.push(k);
         }
         if w.colours.is_empty() {
@@ -409,6 +439,11 @@ impl Job {
         };
         self.stage(id, if bad.is_empty() { StageState::Passed } else { StageState::Failed }, detail, list.to_vec());
         (!bad.is_empty()).then(|| bad.iter().map(|c| format!("- {}: {}", c.name, c.detail)).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// The phone this design is a case for, whichever of the requests said so.
+    fn case_for(&self, v: &Version) -> Option<&'static devices::Shape> {
+        devices::wants_case(&self.story(v).join("\n"))
     }
 
     fn story(&self, v: &Version) -> Vec<String> {
@@ -523,6 +558,10 @@ impl Job {
             if kinds.is_empty() {
                 kinds = profiles.map(|p| slicer::plastics(&p, &o.machine)).filter(|k| !k.is_empty()).unwrap_or(vec!["PLA".into(), "PETG".into(), "TPU".into()]);
             }
+            if self.case_for(v).is_some() && !kinds.iter().any(|k| snug::is_soft(k)) {
+                q += "This is a phone case, which has to stretch over the phone. Choose TPU even though it is not loaded, and say in NOTES that a spool of TPU has to be put in.\n";
+                kinds.push("TPU".into());
+            }
             q += &format!("You choose the plastic. Possible: {}. If another one would really be better, still use the best of these and say in NOTES what to load instead.\n", kinds.join(", "));
         }
         if o.auto_colour {
@@ -567,8 +606,15 @@ impl Job {
         let _turn = self.app.kernel.acquire().await?;
         let runner = self.app.dir.join("run_model.py");
         write_atomic(&runner, RUNNER.as_bytes())?;
-        let overrides: serde_json::Map<String, serde_json::Value> =
+        write_atomic(&self.app.dir.join("fitting.py"), FITTING.as_bytes())?;
+        write_atomic(&self.app.dir.join("devices.json"), devices::TABLE.as_bytes())?;
+        let mut overrides: serde_json::Map<String, serde_json::Value> =
             if v.kind == Kind::Resize { v.params.iter().map(|p| (p.key.clone(), p.value.into())).collect() } else { Default::default() };
+        // Not sizes, but what a case has to know: how the plastic behaves, and whether only its rim is wanted.
+        overrides.insert("_plastic".into(), slicer::plastic(&v.options.material).into());
+        if v.rim {
+            overrides.insert("_rim".into(), true.into());
+        }
         std::fs::write(dir.join("sizes.json"), serde_json::to_vec(&overrides)?)?;
         let _ = std::fs::remove_file(dir.join("model.stl"));
         c.arg(&runner).args(["--", "model.py", "model.stl", "info.json", "sizes.json"]);
@@ -594,9 +640,11 @@ impl Job {
             params: Vec<Param>,
             #[serde(default)]
             parts: Vec<Component>,
+            #[serde(default)]
+            fits: Vec<Fitted>,
         }
         let info: Info = serde_json::from_slice(&std::fs::read(dir.join("info.json"))?)?;
-        self.edit(|v| (v.params, v.build) = (info.params, info.parts));
+        self.edit(|v| (v.params, v.build, v.fits) = (info.params, info.parts, info.fits));
         Ok(())
     }
 

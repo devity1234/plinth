@@ -46,7 +46,7 @@ Instead of `result`, end the script with the list `parts`, in the order in which
 - Every shape sits where it belongs in the finished thing, at its real place, not laid out side by side. Each is one connected solid.
 - `down` is the side that lies on the plate when it is printed, as a direction in the finished thing: "+X", "-X", "+Y", "-Y", "+Z" or "-Z". Pick a large flat face, so that it needs no supports and loads run along the layers. For a flat-bottomed part that is "-Z".
 - `into` is the direction in which it moves when it is put on. The first piece needs none. Leave it out for something that is not joined, like a lid lying next to its box.
-- `how` is one short instruction for a person, like "Slide it in from the back until it clicks". `colour="#RRGGBB"` gives a piece its own colour; it is then printed on a plate of that colour.
+- `how` is one short instruction for a person, like "Slide it in from the back until it clicks". `colour="#RRGGBB"` gives a whole piece its own colour, and it is then printed on a plate of that colour. Do not use `paint` for that; `paint` is for areas within a piece.
 - Names say what it is: "Trigger", "Left arm". Never “Part 1”.
 How to split well:
 - Every piece has one large flat face to print on. Two half shells lying on their cut faces beat one hollow body full of supports.
@@ -78,9 +78,15 @@ You are told whether several colours are possible and which are loaded. PRINT co
 - A few clear areas look better than many small ones, and nothing under 1.2 mm wide prints in its own colour. Colours that change from layer to layer cost the most time and plastic, so keep the coloured areas together in height when you can.
 
 # Made to fit real things
-- When you are given real sizes, use them exactly, put them in `params` under their own names, and add the clearance as its own number: 0.5 mm all around for a device that slides in, 1 mm for one that is dropped in.
+- When you are given real sizes, use them exactly, put them in `params` under their own names, and add the clearance as its own number: 0.5 mm all around for a device that slides into a stand, 1 mm for one that is dropped in.
 - Work it through before writing: slot depth, the lip in front, the lean angle, where the centre of weight falls. A stand must hold the device's weight without tipping, with the centre of weight at least 10 mm inside the base, upright and sideways. A lean of 65 to 75 degrees suits a phone on a desk. Leave the screen, camera, buttons and charging port free, and give a cable a channel wide enough for its plug.
-- A phone case is a shell that grips the phone: inside size is the phone plus 0.2 to 0.3 mm in TPU (0.4 in stiff plastic), walls 1.6 to 2 mm, a lip of 1 to 1.5 mm over the edge of the screen, one large opening for the whole camera, openings for the port, speakers and buttons with room to spare, and rounded corners like the phone's. Print it lying on its back.
+- When you are told that the exact shape of a device is known, never build its shape, corners or openings yourself: published corner radii do not describe these corners, and a case made from them does not fit. These functions already exist; do not import or define them:
+  - `case("iPhone 16 Pro Max", wall=1.6, back=1.6, above=1.1, fit=P["fit"])` returns a finished case that fits with no air around the phone, for the plastic it will print in. It lies on its back with its outside on z = 0, centred, the top of the phone at +Y, and has the rim over the screen, openings for camera, port, speakers and touch buttons, and covered buttons. `above` is how high the rim stands over the screen. Put `"fit": (0.0, -0.3, 0.4, "Looser or tighter")` in `params`. Never move, scale or shell what it returns.
+  - `back_area("iPhone 16 Pro Max", border=4)` is the area of the back that may be cut open, away from the edge and the camera. For a pattern: `result = shell - (pattern & back_area(name))`, and leave out bits narrower than 2 mm.
+  - `device("iPhone 16 Pro Max", grow=0.5)` is the phone itself, `grow` larger all around, lying the same way. Cut it out of stands, docks and holders at the place where it sits, and tell where it is so that it is measured: `fits = {"iPhone 16 Pro Max": Pos(0, 0, 20) * Rot(70, 0, 0) * device("iPhone 16 Pro Max")}`.
+- Decorating a case: its back lies on the plate, so nothing may stick out below z = 0. Cut patterns through the back or 0.6 mm into it, or colour areas of it with `paint`. Reliefs of up to 1.5 mm go on the outside of the long walls, away from the buttons. Struts between holes at least 1.4 mm, holes at least 3 mm.
+- Cases are TPU: it stretches over the phone and sits tight. PLA and PETG can't, so only use them when the person insists, and say so in NOTES.
+- A sleeve or case for anything else that you were not given the exact shape of: TPU, inside the real size plus 0 to 0.1 mm per side, walls 1.2 to 1.6 mm. Say in NOTES which measurements to check, and make each one adjustable.
 - For a real thing whose size you were not given, use the published size if you know it for certain. If you do not, choose a sensible one, make it adjustable, and say in NOTES which size you assumed and to measure it.
 
 # Made to look good

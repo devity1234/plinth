@@ -62,6 +62,7 @@ pub fn router(app: Shared) -> Router {
         .route("/import", post(import))
         .route("/designs/{id}", patch(rename).delete(remove))
         .route("/designs/{id}/{n}/resize", post(resize))
+        .route("/designs/{id}/{n}/rim", post(rim))
         .route("/designs/{id}/{n}/slice", post(reslice))
         .route("/designs/{id}/{n}/colour", post(recolour))
         .route("/designs/{id}/{n}/paint", post(paint))
@@ -580,6 +581,23 @@ async fn resize(State(app): S, Path((id, n)): Path<(String, u32)>, Json(values):
         p.value = values.get(&p.key).copied().unwrap_or(p.value).clamp(p.min, p.max);
         p
     }).collect();
+    pipeline::inherit(&app, (&id, n), (&id, next))?;
+    app.edit_design(&id, |d| d.versions.push(v));
+    pipeline::spawn(&app, &id, next, pipeline::From::Start);
+    Ok(Json(json!({ "id": id, "version": next })))
+}
+
+/// Only the rim of a case, as a version of its own: a few grams that show whether the phone fits before all of it is printed.
+async fn rim(State(app): S, Path((id, n)): Path<(String, u32)>) -> Answer {
+    let d = app.design(&id).context("That design is gone")?;
+    let old = d.versions.iter().find(|v| v.n == n).context("That version is gone")?.clone();
+    if old.rim || !old.fits.iter().any(|f| f.case) {
+        bail_with("Only a phone case has a rim to try")?;
+    }
+    let next = d.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1;
+    let mut v = pipeline::blank_version(next, "Fit test, only the rim".into(), Kind::Resize, old.engine, old.pick.clone(), old.options.clone());
+    (v.parent, v.params, v.rim) = (Some(n), old.params.clone(), true);
+    v.notes = "Print this first. If the phone sits tight without force, print the whole case. If not, change how tight it is on the whole case and try again.".into();
     pipeline::inherit(&app, (&id, n), (&id, next))?;
     app.edit_design(&id, |d| d.versions.push(v));
     pipeline::spawn(&app, &id, next, pipeline::From::Start);
