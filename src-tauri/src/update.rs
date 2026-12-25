@@ -2,6 +2,7 @@
 
 use plinth_engine::{store::Shared, updates};
 use serde_json::json;
+use std::time::Duration;
 use tauri::AppHandle;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -23,20 +24,18 @@ async fn run(app: &AppHandle, engine: &Shared) -> Result<(), Box<dyn std::error:
         b = b.version_comparator(|_, _| true);
     }
     let found = b.build()?.restore_update(about)?.ok_or("there is no newer version")?;
-    let (mut got, mut said) = (0, 0);
-    let file = found
-        .download(
-            |n, all| {
-                got += n as u64;
-                let part = got * 100 / all.unwrap_or(u64::MAX).max(1);
-                if part >= said + 2 {
-                    said = part;
-                    say(format!("Getting the new version, {part}%"));
-                }
-            },
-            || {},
-        )
-        .await?;
+    // With Plinth's own way to the internet: the updater's has no encryption unless the program sets one up for it.
+    // Nothing is trusted because of where it came from. `install` checks the signature and the version.
+    let mut answer = engine.http.get(found.download_url.clone()).timeout(Duration::from_secs(1800)).send().await?.error_for_status()?;
+    let (all, mut file, mut said) = (answer.content_length().unwrap_or(u64::MAX).max(1), Vec::new(), 0);
+    while let Some(part) = answer.chunk().await? {
+        file.extend_from_slice(&part);
+        let done = file.len() as u64 * 100 / all;
+        if done >= said + 2 {
+            said = done;
+            say(format!("Getting the new version, {done}%"));
+        }
+    }
     // Something may have started while it was downloading.
     updates::free(engine).map_err(|e| e.to_string())?;
     say("Installing. Plinth opens again by itself.".into());
