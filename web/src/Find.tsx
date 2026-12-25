@@ -1,9 +1,10 @@
 import { ArrowUpRightIcon, LinkIcon, XIcon } from "lucide-react";
 import { useState } from "react";
+import { Gallery, Requests } from "./Gallery";
 import { follow, linkIn, openSite, shell } from "./lib/links";
-import { toast, parts, use } from "./lib/store";
+import { go as open, toast, parts, use } from "./lib/store";
 import { duration, num } from "./lib/utils";
-import { Button, IconButton } from "./ui/kit";
+import { Button, IconButton, Segments } from "./ui/kit";
 import { Page } from "./ui/Page";
 
 const SITES = [
@@ -12,7 +13,18 @@ const SITES = [
   ["Thingiverse", "https://www.thingiverse.com/", "thingiverse.com"],
 ] as const;
 
-export function Find() {
+type Tab = "gallery" | "requests" | "web";
+export function Find({ tab = "gallery" }: { tab?: Tab }) {
+  return (
+    <Page title="Find models" wide={tab === "gallery"}>
+      <div className="mb-6 max-w-md"><Segments<Tab> label="Where to look" value={tab} onChange={(tab) => open({ name: "find", tab })} options={[["gallery", "Gallery"], ["requests", "Requests"], ["web", "Other sites"]]} /></div>
+      {tab === "gallery" ? <Gallery /> : tab === "requests" ? <Requests /> : <Web />}
+    </Page>
+  );
+}
+
+/** Models from other sites: by link, or by pressing the site's own button. */
+function Web() {
   const [text, setText] = useState("");
   const { page, fetching } = parts("page", "fetching");
   const go = () => {
@@ -21,7 +33,7 @@ export function Find() {
     void follow(link).then(() => setText(""));
   };
   return (
-    <Page title="Find models">
+    <>
       <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); go(); }}>
         <label className="flex h-12 min-w-0 flex-1 items-center gap-3 rounded-xl border bg-card px-4 focus-within:border-ring">
           <LinkIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -48,7 +60,7 @@ export function Find() {
           ? "The site opens inside Plinth. Sign in there once, find something, then press the site's own print or download button. The model lands here, gets the same checks as everything else and waits for your approval."
           : "The site opens in a new tab. Download the model there, then drop the file here. In the Plinth apps for computers and phones, the site's own print button does this for you."}
       </p>
-    </Page>
+    </>
   );
 }
 

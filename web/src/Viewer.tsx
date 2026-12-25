@@ -28,6 +28,8 @@ type Props = {
 export default function Viewer({ url, colour, plate, built = 1, print = null, tools = null, moment = null, onPlay, angle = null, lift = 0, paint = null, brush = null, scene: given }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const own = useRef<Scene | null>(null);
+  /** The model whose paint is on screen. */
+  const painted = useRef<string | null>(null);
   const scene = given ?? own;
   const [problem, setProblem] = useState("");
   const theme = use((s) => s.theme);
@@ -56,10 +58,12 @@ export default function Viewer({ url, colour, plate, built = 1, print = null, to
   }, [url]);
   useEffect(() => {
     let current = true;
-    if (!paint?.url) scene.current?.setPaint(null);
-    else void fetch(paint.url).then((r) => r.json()).then((p: PaintFile) => current && scene.current?.setPaint({ ...p, colours: paint.colours })).catch(() => {});
+    // Paint of another model never shows on this one. The same model sliced again keeps its paint until the new one is here.
+    if (!paint?.url || painted.current !== url) scene.current?.setPaint(null);
+    painted.current = url;
+    if (paint?.url) void fetch(paint.url).then((r) => r.json()).then((p: PaintFile) => current && scene.current?.setPaint({ ...p, colours: paint.colours })).catch(() => {});
     return () => void (current = false);
-  }, [paint?.url]);
+  }, [paint?.url, url]);
   useEffect(() => scene.current?.setPaintColours(paint?.colours ?? []), [paint?.colours.join()]);
   useLayoutEffect(() => scene.current?.setBrush(brush), [brush]);
   // Without the lines the model alone is still worth showing, so this fails quietly.

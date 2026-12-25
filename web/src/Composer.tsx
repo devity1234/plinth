@@ -1,6 +1,6 @@
 import { ArrowUpIcon, BoxIcon, PaperclipIcon, PrinterIcon, SlidersHorizontalIcon, SquareIcon, XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, attempt, focusComposer, go, setPick, takeFiles, parts, use } from "./lib/store";
+import { api, attempt, focusComposer, go, setPick, takeFiles, parts, toast, use } from "./lib/store";
 import { follow, linkIn, shell } from "./lib/links";
 import type { Design, Engine, Options, Version } from "./lib/types";
 import { cn } from "./lib/utils";
@@ -47,7 +47,8 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
   const send = async () => {
     const prompt = draft.trim();
     if (link) return follow(link);
-    if (!prompt || !pick || sending) return;
+    if (!prompt || sending) return;
+    if (!pick) return toast("Connect an AI subscription first. You find it on “New design” and in Settings.", true);
     setSending(true);
     const r = await attempt(() =>
       api<{ id: string; version: number }>("/designs", "POST", {
@@ -98,6 +99,7 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
             ref={area}
             rows={1}
             value={draft}
+            aria-label={editing ? "What to change" : "What to print"}
             onChange={(e) => use.setState({ draft: e.target.value })}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -116,7 +118,7 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
             className="scroll block min-h-[52px] w-full resize-none bg-transparent px-4 pt-3.5 max-sm:min-h-0 max-sm:pt-2 pb-1.5 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground max-sm:text-base"
           />
           <div className="flex items-center gap-0.5 px-2 pb-2">
-            <input ref={files} type="file" multiple hidden accept={shell === "ios" ? undefined : "image/*,.stl,.obj,.3mf"} onChange={(e) => { void takeFiles([...(e.target.files ?? [])]); e.target.value = ""; }} />
+            <input ref={files} type="file" multiple hidden accept={shell === "ios" ? undefined : "image/*,.stl,.obj,.3mf,.zip"} onChange={(e) => { void takeFiles([...(e.target.files ?? [])]); e.target.value = ""; }} />
             <ComposerControl className="size-8 shrink-0" aria-label="Add a picture or a model" title="Add a picture or a model" onClick={() => files.current?.click()}>
               <ComposerControlIcon icon={PaperclipIcon} />
             </ComposerControl>
@@ -185,7 +187,7 @@ export function Composer({ design, version }: { design?: Design; version?: Versi
                   <SquareIcon className="size-3 fill-current" />
                 </SendButton>
               ) : (
-                <SendButton label={link ? "Get this model" : editing ? (remix ? "Remix" : "Make the change") : "Make it"} disabled={!draft.trim() || (!pick && !link) || sending || fetching} onClick={send}>
+                <SendButton label={link ? "Get this model" : editing ? (remix ? "Remix" : "Make the change") : "Make it"} disabled={!draft.trim() || sending || fetching} onClick={send}>
                   <ArrowUpIcon className="size-4.5" strokeWidth={2.4} />
                 </SendButton>
               )}

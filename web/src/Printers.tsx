@@ -29,6 +29,8 @@ function Card({ p }: { p: Printer }) {
   const [edit, setEdit] = useState(false);
   const [remove, setRemove] = useState(false);
   const [name, setName] = useState(p.name);
+  const old = p.link.via === "lan" ? new URL(p.link.url).host : p.link.via === "sm2" ? p.link.host : null;
+  const [address, setAddress] = useState(old ?? "");
   const running = live?.state === "printing" || live?.state === "paused";
   const sending = use((s) => s.queue.some((j) => j.printer === p.id && j.state === "sending"));
   useEffect(() => void (edit && api<string[]>("/machines").then(setMachines).catch(() => {})), [edit]);
@@ -48,7 +50,7 @@ function Card({ p }: { p: Printer }) {
         <div className="flex">
           {sees(p) && <IconButton label={eye ? "Hide camera" : "Show camera"} aria-pressed={eye} onClick={() => setEye(!eye)}><CameraIcon /></IconButton>}
           <Menu trigger={<IconButton label="More"><EllipsisIcon /></IconButton>}>
-            <MenuItem onClick={() => { setName(p.name); setEdit(true); }}><PencilIcon />Change</MenuItem>
+            <MenuItem onClick={() => { setName(p.name); setAddress(old ?? ""); setEdit(true); }}><PencilIcon />Change</MenuItem>
             <MenuItem danger onClick={() => setRemove(true)}><Trash2Icon />Remove</MenuItem>
           </Menu>
         </div>
@@ -66,9 +68,10 @@ function Card({ p }: { p: Printer }) {
 
       <Modal open={edit} onClose={() => setEdit(false)} title="Change printer">
         <div className="grid gap-4">
-          <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+          <Field label="Name"><Input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} /></Field>
+          {old !== null && <Field label="Address" hint="Change it when the printer has moved to another one on your network."><Input aria-label="Address" autoCapitalize="off" autoCorrect="off" value={address} onChange={(e) => setAddress(e.target.value)} /></Field>}
           <Field label="Model and nozzle" hint="New designs for this printer are sliced for this."><Select label="Model and nozzle" value={p.machine} options={machines.length ? machines : [p.machine]} onChange={(machine) => attempt(() => api(`/printers/${p.id}`, "PATCH", { machine }))} /></Field>
-          <Button look="solid" onClick={async () => { if (await attempt(() => api(`/printers/${p.id}`, "PATCH", { name }))) setEdit(false); }}>Save</Button>
+          <Button look="solid" onClick={async () => { if (await attempt(() => api(`/printers/${p.id}`, "PATCH", { name, address: address !== old ? address : undefined }))) setEdit(false); }}>Save</Button>
         </div>
       </Modal>
       <Modal open={remove} onClose={() => setRemove(false)} title={`Remove ${p.name}?`}>
@@ -212,8 +215,8 @@ function Cloud({ add, busy }: { add: AddFn; busy: boolean }) {
     }}>
       <p className="text-muted-foreground">Print from anywhere through your Snapmaker account. Works with the U1. Snapmaker has no official way in for other apps, so this can stop working if they change something. Your own network is the safer choice at home.</p>
       <Segments label="Region" value={china ? "cn" : "world"} onChange={(v) => setChina(v === "cn")} options={[["world", "Everywhere else"], ["cn", "Mainland China"]]} />
-      <Field label="Email of your Snapmaker account"><Input type="email" autoComplete="email" required value={email} onChange={(e) => { setEmail(e.target.value); setSent(false); }} /></Field>
-      {sent && <Field label="Code from the email"><Input inputMode="numeric" autoComplete="one-time-code" autoFocus required value={code} onChange={(e) => setCode(e.target.value)} /></Field>}
+      <Field label="Email of your Snapmaker account"><Input aria-label="Email" type="email" autoComplete="email" required value={email} onChange={(e) => { setEmail(e.target.value); setSent(false); }} /></Field>
+      {sent && <Field label="Code from the email"><Input aria-label="Code" inputMode="numeric" autoComplete="one-time-code" autoFocus required value={code} onChange={(e) => setCode(e.target.value)} /></Field>}
       <Button type="submit" look="solid" disabled={wait || !email || (sent && !code)}>{sent ? "Sign in" : "Email me a code"}</Button>
     </form>
   );

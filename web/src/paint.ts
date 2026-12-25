@@ -182,7 +182,7 @@ export class Painter {
     return { colours: used.map((n) => this.now.colours[n - 1]), faces };
   }
   load(p: PaintFile | null) {
-    this.now = { faces: new Map(Object.entries(p?.faces ?? {}).map(([i, code]) => [+i, read(code)])), colours: [...(p?.colours ?? [])] };
+    this.now = { faces: new Map(Object.entries(p?.faces ?? {}).filter(([i]) => +i < this.count).map(([i, code]) => [+i, read(code)])), colours: [...(p?.colours ?? [])] };
     this.past = [];
     this.drawn.clear();
   }

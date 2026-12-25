@@ -43,7 +43,7 @@ export function ModelPicker({ value, onChange, trigger, none }: { value: Pick | 
       <Popover.Trigger
         render={
           trigger ?? (
-            <ComposerControl className="h-8 min-w-0 gap-2 px-2.5 text-sm text-foreground/80 hover:text-foreground" aria-label="Choose the model and how hard it thinks" />
+            <ComposerControl className="h-8 min-w-0 shrink gap-2 px-2.5 text-sm text-foreground/80 hover:text-foreground" aria-label="Choose the model and how hard it thinks" />
           )
         }
       >
@@ -73,7 +73,7 @@ export function ModelPicker({ value, onChange, trigger, none }: { value: Pick | 
             <div className="flex min-w-0 flex-1 flex-col">
               <label className="flex h-11 shrink-0 items-center gap-2.5 border-b px-3.5">
                 <SearchIcon className="size-4 text-muted-foreground" />
-                <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Search models" className="w-full bg-transparent outline-none placeholder:text-muted-foreground max-sm:text-base" />
+                <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Search models" aria-label="Search models" className="w-full bg-transparent outline-none placeholder:text-muted-foreground max-sm:text-base" />
               </label>
               <div className="scroll h-72 p-1.5 max-sm:h-60">
                 {none && !text && (

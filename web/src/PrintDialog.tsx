@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api, attempt, go, use } from "./lib/store";
 import type { Design, Version } from "./lib/types";
 import { cn, duration, num } from "./lib/utils";
+import { describe } from "./Queue";
 import { Button, IconButton, Modal } from "./ui/kit";
 
 export function PrintDialog({ design, version, open, onClose }: { design: Design; version: Version; open: boolean; onClose: () => void }) {
@@ -42,7 +43,7 @@ export function PrintDialog({ design, version, open, onClose }: { design: Design
             {printers.map((x) => (
               <button key={x.id} type="button" onClick={() => setChosen(x.id)} aria-pressed={x.id === p.id} className={cn("flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors hover:bg-accent", x.id === p.id && "border-ink bg-accent")}>
                 <span className="font-medium">{x.name}</span>
-                <span className="text-[13px] text-muted-foreground">{live[x.id]?.state === "offline" ? "Offline" : live[x.id]?.state === "printing" ? "Printing" : "Free"}</span>
+                <span className="text-[13px] text-muted-foreground">{describe(live[x.id])}</span>
               </button>
             ))}
           </div>

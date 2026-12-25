@@ -1,5 +1,5 @@
 import { CopyPlusIcon, SearchIcon, StarIcon } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { go, newest, pictured, startRemix, use, wants } from "./lib/store";
 import type { Design } from "./lib/types";
 import { ago, cn } from "./lib/utils";
@@ -8,6 +8,7 @@ import { Beads, Thumb } from "./Studio";
 import { IconButton, Segments } from "./ui/kit";
 import { Page } from "./ui/Page";
 
+const STEP = 48;
 type Show = "all" | "starred" | "printed";
 
 export function Library() {
@@ -15,13 +16,24 @@ export function Library() {
   const queue = use((s) => s.queue);
   const [text, setText] = useState("");
   const [show, setShow] = useState<Show>("all");
-  const all = Object.values(designs).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const printed = new Set(queue.filter((j) => j.state === "done").map((j) => j.design));
-  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-  const list = all.filter((d) => {
-    const hay = `${d.title} ${d.versions.map((v) => v.prompt).join(" ")}`.toLowerCase();
-    return words.every((w) => hay.includes(w)) && (show === "all" || (show === "starred" ? d.starred : printed.has(d.id)));
-  });
+  const all = useMemo(() => Object.values(designs).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((d) => ({ d, hay: `${d.title} ${d.versions.map((v) => v.prompt).join(" ")}`.toLowerCase() })), [designs]);
+  // Typing never waits for a long list.
+  const asked = useDeferredValue(text);
+  const list = useMemo(() => {
+    const printed = new Set(queue.filter((j) => j.state === "done").map((j) => j.design));
+    const words = asked.toLowerCase().split(/\s+/).filter(Boolean);
+    return all.filter(({ d, hay }) => words.every((w) => hay.includes(w)) && (show === "all" || (show === "starred" ? d.starred : printed.has(d.id))));
+  }, [all, queue, asked, show]);
+  // Hundreds of designs are added to the page a few rows at a time, as the end comes near.
+  const [shown, setShown] = useState(STEP);
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => setShown(STEP), [asked, show]);
+  useEffect(() => {
+    if (!end.current) return;
+    const o = new IntersectionObserver(([e]) => e.isIntersecting && setShown((n) => n + STEP), { rootMargin: "800px" });
+    o.observe(end.current);
+    return () => o.disconnect();
+  }, [shown, list.length > shown]);
 
   return (
     <Page wide title="Library" note={all.length ? `${all.length} ${all.length === 1 ? "design" : "designs"}` : undefined}>
@@ -32,21 +44,22 @@ export function Library() {
           <div className="mb-6 flex flex-wrap gap-3">
             <label className="flex h-9 min-w-56 flex-1 items-center gap-2.5 rounded-[10px] border bg-card px-3 focus-within:border-ring pointer-coarse:h-11">
               <SearchIcon className="size-4 text-muted-foreground" />
-              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Search names and prompts" className="w-full bg-transparent outline-none placeholder:text-muted-foreground max-sm:text-base" />
+              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Search names and prompts" aria-label="Search names and prompts" className="w-full bg-transparent outline-none placeholder:text-muted-foreground max-sm:text-base" />
             </label>
             <Segments label="Show" value={show} onChange={setShow} options={[["all", "All"], ["starred", "Starred"], ["printed", "Printed"]]} />
           </div>
           {list.length === 0 && <p className="py-10 text-muted-foreground">Nothing matches.</p>}
           <ul className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-4 gap-y-6 max-sm:grid-cols-2 max-sm:gap-x-3">
-            {list.map((d) => <Card key={d.id} d={d} />)}
+            {list.slice(0, shown).map(({ d }) => <Card key={d.id} d={d} />)}
           </ul>
+          {list.length > shown && <div ref={end} className="h-10" />}
         </>
       )}
     </Page>
   );
 }
 
-function Card({ d }: { d: Design }) {
+const Card = memo(function Card({ d }: { d: Design }) {
   const v = newest(d);
   return (
     <li className="group relative" style={{ "--filament": v.options.colour } as CSSProperties}>
@@ -66,4 +79,4 @@ function Card({ d }: { d: Design }) {
       )}
     </li>
   );
-}
+});

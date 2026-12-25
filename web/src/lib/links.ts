@@ -1,4 +1,4 @@
-import { api, attempt, go, toast, use } from "./store";
+import { api, attempt, go, toast, use, type View } from "./store";
 import type { Page } from "./types";
 
 type Native = { __PLINTH__?: { shell?: "desktop" | "ios" }; webkit?: { messageHandlers?: { plinth?: { postMessage(m: unknown): void } } }; PlinthAndroid?: { add?(): void; lost?(): void; browse?(url: string): void } };
@@ -13,7 +13,13 @@ export function tellPhone(what: "add" | "lost") {
   else if (shell === "ios") native.webkit?.messageHandlers?.plinth?.postMessage({ [what]: true });
 }
 
-use.subscribe((s, was) => { if (s.link !== was.link && (s.link === "lost" || s.link === "unpaired")) tellPhone("lost"); });
+// Said again at every failed try: the other computer may only wake up later.
+use.subscribe((s, was) => { if (s.misses !== was.misses || (s.link !== was.link && s.link === "unpaired")) tellPhone("lost"); });
+
+// Where an open design was opened from, so Back leads there again.
+let from: View = { name: "studio" };
+const onDesign = (v: View) => v.name === "studio" && !!v.design;
+use.subscribe((s, was) => { if (s.view !== was.view && onDesign(s.view) && !onDesign(was.view)) from = was.view; });
 
 /** The address, when the text is nothing but a link. */
 export function linkIn(text: string): string | null {
@@ -30,7 +36,7 @@ export async function follow(url: string, page?: string) {
   use.setState({ fetching: true });
   const r = await attempt(() => api<{ page?: Page; ids?: string[] }>("/link", "POST", { url, page, pick }));
   use.setState({ fetching: false });
-  if (r?.page) use.setState({ page: r.page, view: { name: "find" } });
+  if (r?.page) use.setState({ page: r.page, view: { name: "find", tab: "web" } });
   if (r?.ids) landed(r.ids);
 }
 
@@ -48,15 +54,17 @@ export function openSite(url: string) {
   else open(url, "_blank", "noreferrer");
 }
 
-/** The Back button of Android: closes what is open, then returns to the start. False when there is nothing left. */
+/** The Back button of Android: closes what is open, then returns to where the design was opened, then to the start. False when there is nothing left. */
 function back() {
   if (document.querySelector("[role=dialog], [role=menu], [role=listbox]")) {
     (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     return true;
   }
+  // The painting tools and the preview close themselves first.
+  if (!dispatchEvent(new Event("plinth-back", { cancelable: true }))) return true;
   const { view } = use.getState();
   if (view.name === "studio" && !view.design) return false;
-  go({ name: "studio" });
+  go(onDesign(view) ? from : { name: "studio" });
   return true;
 }
 

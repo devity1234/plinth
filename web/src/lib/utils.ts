@@ -3,6 +3,18 @@ import { twMerge } from "tailwind-merge";
 
 export const cn = (...c: ClassValue[]) => twMerge(clsx(c));
 
+/** Browsers only offer the clipboard to pages with https, which a phone at home does not have. */
+export async function copy(text: string) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const t = Object.assign(document.createElement("textarea"), { value: text });
+  // Inside an open dialog, because that keeps the focus to itself.
+  (document.querySelector("[role=dialog]") ?? document.body).append(t);
+  t.select();
+  const done = document.execCommand("copy");
+  t.remove();
+  if (!done) throw new Error("Select the text and copy it yourself");
+}
+
 /** Commas up to a million, then a suffix. */
 export function num(n: number, digits = 0): string {
   if (Math.abs(n) >= 1e9) return `${+(n / 1e9).toFixed(2)}B`;

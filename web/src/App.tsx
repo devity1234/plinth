@@ -10,6 +10,7 @@ import { Printers } from "./Printers";
 import { describe, Queue } from "./Queue";
 import { Settings } from "./Settings";
 import { Beads, Studio, Thumb } from "./Studio";
+import { NewVersion } from "./Update";
 import { Countdown } from "./Watch";
 import { Bar, Button, Input } from "./ui/kit";
 
@@ -22,7 +23,8 @@ export function App() {
 
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
+      // Not under an open question: the page behind it would change unseen.
+      if (!(e.ctrlKey || e.metaKey) || document.querySelector("[role=dialog]")) return;
       if (e.key === "k" || e.key === "n") { e.preventDefault(); go({ name: "studio" }); focusComposer(); }
       const i = "123456".indexOf(e.key);
       if (i >= 0 && !e.shiftKey && !e.altKey) { e.preventDefault(); go({ name: PLACES[i][0] } as View); }
@@ -37,7 +39,7 @@ export function App() {
       <Side view={view} />
       <main className="relative min-h-0 min-w-0 flex-1">
         {view.name === "studio" && <Studio id={view.design} n={view.version} />}
-        {view.name === "find" && <Find />}
+        {view.name === "find" && <Find tab={view.tab} />}
         {view.name === "queue" && <Queue />}
         {view.name === "library" && <Library />}
         {view.name === "printers" && <Printers />}
@@ -46,6 +48,7 @@ export function App() {
       </main>
       <Tabs view={view} />
       <Drop />
+      <Upload />
       <AskPlate />
       <Toasts />
     </div>
@@ -95,6 +98,7 @@ function Side({ view }: { view: View }) {
           );
         })}
       </div>
+      <NewVersion />
       <NowPrinting />
     </nav>
   );
@@ -132,6 +136,18 @@ function Tabs({ view }: { view: View }) {
         </button>
       ))}
     </nav>
+  );
+}
+
+/** A large model on its way from a phone to the computer. */
+function Upload() {
+  const part = use((s) => s.uploading);
+  if (part === null) return null;
+  return (
+    <div role="status" className="fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.9rem)] z-[70] mx-auto w-64 rounded-xl border bg-card px-4 py-3 shadow-lg">
+      <p className="mb-2 text-[13px]">{part < 1 ? "Sending the model" : "Reading the model"}</p>
+      <Bar value={part} />
+    </div>
   );
 }
 

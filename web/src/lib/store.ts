@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import type { Choices, Connecting, Design, Job, Live, Page, Pick, Printer, Provider, Settings, Tool, Version } from "./types";
+import type { Choices, Connecting, Design, Job, Live, Page, Pick, Printer, Provider, Release, Settings, Tool, Totals, Version } from "./types";
 
 // ---- connection: where the engine is and the key to it
 
@@ -30,8 +30,11 @@ export function pair(link: string) {
   const u = new URL(link.trim());
   const token = /pair=([\w-]+)/.exec(u.hash)?.[1];
   if (!token) throw new Error("That is not a Plinth pairing link");
+  // A page may only talk to the computer it came from, so the browser goes to the other one.
+  if (/^http/.test(location.protocol) && !(window as { __PLINTH__?: Home }).__PLINTH__ && u.origin !== location.origin) return void (location.href = u.href);
   home = { base: u.origin, token };
   localStorage.setItem(KEY, JSON.stringify(home));
+  use.setState({ link: "connecting", settings: null, designs: {}, providers: null, stream: {}, view: { name: "studio" } });
   connect();
 }
 
@@ -69,16 +72,21 @@ export const paintUrl = (d: Design, v: Version, plate?: number | null) => fileUr
 /** The lines of a sliced version, or of whatever a printer is printing right now. */
 export const pathUrl = (d: Design, v: Version, plate?: number | null) => `${home?.base}/api/designs/${d.id}/${v.n}/path?token=${home?.token}${cut(v)}${plate ? `&plate=${plate}` : ""}`;
 export const printerPathUrl = (printer: string, file: string) => `${home?.base}/api/printers/${printer}/path?token=${home?.token}&f=${encodeURIComponent(file)}`;
+/** The file to hand in to the gallery, with the words the person chose. */
+export const packageUrl = (d: Design, v: Version, words: Record<string, string>) => `${home?.base}/api/designs/${d.id}/${v.n}/package?${new URLSearchParams({ token: home?.token ?? "", ...words })}`;
+export const backupUrl = () => `${home?.base}/api/backup?token=${home?.token}`;
 export const cameraUrl = (printer: string, tick: number) => `${home?.base}/api/printers/${printer}/camera?token=${home?.token}&t=${tick}`;
 
 // ---- what is on screen
 
-export type View = { name: "studio"; design?: string; version?: number } | { name: "find" } | { name: "queue" } | { name: "library" } | { name: "printers" } | { name: "settings" };
+export type View = { name: "studio"; design?: string; version?: number } | { name: "find"; tab?: "gallery" | "requests" | "web" } | { name: "queue" } | { name: "library" } | { name: "printers" } | { name: "settings" };
 export type Toast = { id: number; text: string; bad?: boolean };
 export type Theme = "system" | "light" | "dark";
 
 type State = {
   link: "connecting" | "open" | "lost" | "unpaired";
+  /** How often it tried in vain to reach the computer. */
+  misses: number;
   view: View;
   designs: Record<string, Design>;
   printers: Printer[];
@@ -105,8 +113,16 @@ type State = {
   /** The model page a pasted link led to. */
   page: Page | null;
   fetching: boolean;
+  /** How much of a model on its way to the computer is there, 0 to 1. */
+  uploading: number | null;
   /** The printer whose plate has to be checked right now. */
   asking: string | null;
+  /** The version of the engine, a newer one if there is, whether it can install that, and how far it is with it. */
+  version: string;
+  release: Release | null;
+  installs: boolean;
+  updating: { text?: string; error?: string };
+  totals: Totals;
 };
 
 const saved = <T,>(k: string): T | null => {
@@ -119,6 +135,7 @@ const saved = <T,>(k: string): T | null => {
 
 export const use = create<State>(() => ({
   link: home ? "connecting" : "unpaired",
+  misses: 0,
   view: { name: "studio" },
   designs: {},
   printers: [],
@@ -142,7 +159,13 @@ export const use = create<State>(() => ({
   remix: false,
   page: null,
   fetching: false,
+  uploading: null,
   asking: null,
+  version: "",
+  release: null,
+  installs: false,
+  updating: {},
+  totals: { prints: 0, minutes: 0, grams: 0 },
 }));
 /** Several parts of the state at once; a screen that asks for these is not redrawn when anything else changes. */
 export const parts = <K extends keyof State>(...keys: K[]) => use(useShallow((s) => Object.fromEntries(keys.map((k) => [k, s[k]])) as { [P in K]: State[P] }));
@@ -159,7 +182,7 @@ let toastId = 0;
 export function toast(text: string, bad = false) {
   const id = ++toastId;
   use.setState((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, bad }] }));
-  setTimeout(() => use.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), bad ? 8000 : 4000);
+  setTimeout(() => use.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), bad ? 10000 : 4000);
 }
 /** Runs an action and shows the reason if it fails. */
 export async function attempt<T>(f: () => Promise<T>, ok?: string): Promise<T | undefined> {
@@ -199,11 +222,25 @@ darkQuery.addEventListener("change", () => applyTheme());
 
 // ---- keeping up with the engine
 
-type App = { settings: Settings; printers: Printer[]; queue: Job[] };
+type App = { settings: Settings; printers: Printer[]; queue: Job[]; totals: Totals };
 
 async function load() {
-  const s = await api<{ app: App; designs: Design[]; live: Record<string, Live>; tools: Tool[]; connecting: Connecting[]; views: string[]; computer: string }>("/state");
-  use.setState({ ...s.app, designs: Object.fromEntries(s.designs.map((d) => [d.id, d])), live: s.live, tools: s.tools, connecting: Object.fromEntries(s.connecting.map((c) => [c.id, c])), views: s.views, computer: s.computer, link: "open" });
+  const s = await api<{ app: App; designs: Design[]; live: Record<string, Live>; tools: Tool[]; connecting: Connecting[]; views: string[]; computer: string; version: string; release: Release | null; installs: boolean }>("/state");
+  use.setState({ ...s.app, designs: Object.fromEntries(s.designs.map((d) => [d.id, d])), live: s.live, tools: s.tools, connecting: Object.fromEntries(s.connecting.map((c) => [c.id, c])), views: s.views, computer: s.computer, version: s.version, release: s.release, installs: s.installs, link: "open", sending: {}, installing: {}, choices: {}, fetching: false });
+  // After an update the engine is a newer one than this page was made for.
+  if (loaded && loaded !== s.version) location.reload();
+  loaded = s.version;
+  void takeAsked();
+}
+let loaded = "";
+
+/** A prompt that came with a link from the gallery goes into the composer, in the window on the computer. */
+async function takeAsked() {
+  if (home?.shell !== "desktop") return;
+  const { prompt } = await api<{ prompt: string | null }>("/asked", "POST");
+  if (!prompt) return;
+  use.setState({ view: { name: "studio" }, remix: false, draft: prompt });
+  focusComposer();
 }
 
 export async function loadProviders(refresh = false) {
@@ -238,20 +275,23 @@ export function connect() {
   // Load after the stream is open, so no change can fall between the two.
   ws.onopen = () => {
     retry = 0;
-    load().then(async () => { if (!use.getState().providers) await loadProviders(); }).catch(() => ws.close());
+    load().then(() => loadProviders()).catch(() => ws.close());
   };
   ws.onmessage = (m) => on(JSON.parse(m.data));
   ws.onclose = () => {
     if (socket !== ws) return;
     // The browser hides why a socket was refused; asking once over HTTP tells "not paired" from "not running".
-    if (use.getState().link !== "unpaired") use.setState({ link: use.getState().link === "open" ? "lost" : use.getState().link });
+    use.setState((s) => ({ link: s.link === "open" ? "lost" : s.link, misses: s.misses + 1 }));
     api("/pairing").catch(() => {});
     setTimeout(() => socket === ws && connect(), Math.min(8000, 500 * 2 ** retry++));
   };
 }
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && socket?.readyState !== WebSocket.OPEN) connect();
+  if (document.hidden) return void (hiddenAt = Date.now());
+  // After a sleep the line can be dead without the browser knowing it, so a new one is made.
+  if (socket?.readyState !== WebSocket.OPEN || Date.now() - hiddenAt > 30_000) connect();
 });
+let hiddenAt = 0;
 
 function on(e: { type: string; data: any }) {
   const d = e.data;
@@ -259,7 +299,11 @@ function on(e: { type: string; data: any }) {
     case "app":
       return use.setState(d as App);
     case "design":
-      return use.setState((s) => ({ designs: { ...s.designs, [d.id]: d } }));
+      return use.setState((s) => {
+        // What the AI wrote is only shown while it writes.
+        const over = Object.keys(s.stream).filter((k) => (d as Design).versions.some((v) => k === `${d.id}/${v.n}` && v.stages[0].state !== "running"));
+        return { designs: { ...s.designs, [d.id]: d }, ...(over.length && { stream: Object.fromEntries(Object.entries(s.stream).filter(([k]) => !over.includes(k))) }) };
+      });
     case "removed":
       return use.setState((s) => {
         const { [d as string]: _, ...designs } = s.designs;
@@ -298,9 +342,36 @@ function on(e: { type: string; data: any }) {
       if (d.error) return toast(d.error, true);
       if (d.ids.length > 1) toast(`${d.ids.length} models from that file. Each is its own design.`);
       return use.setState({ view: { name: "studio", design: d.ids[0] }, page: null, remix: false });
+    case "asked":
+      return void takeAsked().catch(() => {});
+    case "release":
+      return use.setState({ release: d });
+    case "updating":
+      if (d.error) toast(d.error, true);
+      return use.setState({ updating: d });
+    case "lookout":
+      return toast(`${d.title} on ${d.printer}: ${d.problem} ${d.paused ? "Plinth paused it. Have a look, then carry on or stop it." : "Have a look."}`, true);
+    case "trouble":
+      return toast(d as string, true);
     case "reload":
       return void load();
   }
+}
+
+/** Sends a file and says how far it is, because over Wi-Fi a large model takes a while. */
+function upload<T>(path: string, form: FormData) {
+  return new Promise<T>((ok, no) => {
+    const r = new XMLHttpRequest();
+    r.open("POST", `${home?.base}/api${path}`);
+    r.setRequestHeader("Authorization", `Bearer ${home?.token}`);
+    r.responseType = "json";
+    r.upload.onprogress = (e) => e.lengthComputable && use.setState({ uploading: e.loaded / e.total });
+    r.onload = () => (r.status < 400 ? ok(r.response) : no(new Error(r.response?.error ?? "That did not work")));
+    r.onerror = () => no(new Error("Can't reach Plinth on your computer"));
+    r.onloadend = () => use.setState({ uploading: null });
+    use.setState({ uploading: 0 });
+    r.send(form);
+  });
 }
 
 /** Dropped, pasted or picked files: pictures go to the composer, models go through the checks. */
@@ -317,15 +388,15 @@ export async function takeFiles(files: File[]) {
       const v = use.getState().view;
       if (v.name !== "studio") go({ name: "studio" });
       focusComposer();
-    } else if (/\.(stl|obj|3mf)$/i.test(f.name)) {
+    } else if (/\.(stl|obj|3mf|zip)$/i.test(f.name)) {
       const form = new FormData();
       const { pick } = use.getState();
       if (pick) form.append("pick", JSON.stringify(pick));
       form.append("file", f);
-      const r = await attempt(() => api<{ ids: string[] }>("/import", "POST", form));
+      const r = await attempt(() => upload<{ ids: string[] }>("/import", form));
       if (r && r.ids.length > 1) toast(`${r.ids.length} models from that file. Each is its own design.`);
       if (r) go({ name: "studio", design: r.ids[0] });
-    } else toast(`${f.name} can't be used. Drop an STL, OBJ or 3MF model, or a picture.`, true);
+    } else toast(`${f.name} can't be used. Drop an STL, OBJ or 3MF model, a zip with one, or a picture.`, true);
   }
 }
 

@@ -1,6 +1,6 @@
 import { CameraIcon, CheckIcon, GripVerticalIcon, PauseIcon, PlayIcon, RotateCwIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { Camera, plateIsEmpty, sees } from "./Camera";
 import { api, attempt, go, modelUrl, pathUrl, printerPathUrl, use } from "./lib/store";
 import type { Job, Live, Printer } from "./lib/types";
@@ -18,6 +18,8 @@ export function Queue() {
   const past = queue.filter((j) => ["done", "failed", "cancelled"].includes(j.state)).reverse();
   const waiting = queue.filter((j) => j.state === "waiting");
   const grams = waiting.reduce((a, j) => a + j.grams, 0);
+  const totals = use((s) => s.totals);
+  const s = use((s) => s.settings);
 
   return (
     <Page title="Queue" note={waiting.length ? `${waiting.length} waiting, ${duration(waiting.reduce((a, j) => a + j.minutes, 0))} and ${num(grams)} g of plastic` : undefined}>
@@ -27,8 +29,13 @@ export function Queue() {
       <div className="grid gap-8">
         {printers.map((p) => <Lane key={p.id} p={p} />)}
       </div>
+      {totals.prints > 0 && (
+        <dl className="mt-10 grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-4 border-y py-4">
+          {[["Printed so far", `${num(totals.prints)} ${totals.prints === 1 ? "print" : "prints"}`], ["Print time", duration(totals.minutes)], ["Plastic", totals.grams >= 1000 ? `${num(totals.grams / 1000, 2)} kg` : `${num(totals.grams)} g`], ["Cost", `${s?.currency ?? "$"}${num((totals.grams / 1000) * (s?.pricePerKg ?? 0), 2)}`]].map(([k, v]) => <div key={k}><dt className="text-[13px] text-muted-foreground">{k}</dt><dd className="text-lg font-semibold">{v}</dd></div>)}
+        </dl>
+      )}
       {past.length > 0 && (
-        <section className="mt-10">
+        <section className="mt-8">
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-base font-semibold">Finished</h2>
             <Button small look="ghost" onClick={() => attempt(() => Promise.all(past.map((j) => api(`/queue/${j.id}`, "DELETE"))))}>Clear list</Button>
@@ -82,9 +89,15 @@ function Lane({ p }: { p: Printer }) {
         {!running && !now && <PlateCheck p={p} live={live} next={waiting[0]} />}
         {order.length > 0 && (
           <Reorder.Group axis="y" values={order} onReorder={setOrder} className="divide-y border-t">
-            {order.map((j) => {
+            {order.map((j, i) => {
               minutes += j.minutes;
-              return <Waiting key={j.id} j={j} ends={other || live?.state === "offline" ? null : new Date(Date.now() + minutes * 6e4)} onDrop={() => drop(j.id)} />;
+              return <Waiting key={j.id} j={j} ends={other || live?.state === "offline" ? null : new Date(Date.now() + minutes * 6e4)} onDrop={() => drop(j.id)} onKey={(e) => {
+                // The same by keyboard: one place up or down.
+                const to = i + (e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0);
+                if (to === i || !order[to]) return;
+                e.preventDefault();
+                void attempt(() => api(`/queue/${j.id}`, "PATCH", { before: (to < i ? order[to] : order[to + 1])?.id ?? null }));
+              }} />;
             })}
           </Reorder.Group>
         )}
@@ -183,20 +196,20 @@ export function PlateCheck({ p, live, next }: { p: Printer; live?: Live; next?: 
       {asks && sees(p) && <Camera p={p} className="w-64 max-sm:w-full" />}
       <div className="flex min-w-0 flex-1 basis-56 flex-wrap items-center justify-between gap-x-6 gap-y-3">
       <div className="min-w-0">
-        <p className="font-medium">{p.plateClear ? (next ? "Starting the next print" : "Ready for the next print") : next ? `Is the plate empty? Then ${next.title} can start.` : "Nothing is printing"}</p>
-        <p className="text-[13px] text-muted-foreground">{p.plateClear ? "The next thing you send starts right away." : asks && !sees(p) ? "Have a look at the printer. Plinth can only show its camera on your own network." : "Plinth never starts a print until you confirm this."}</p>
+        <p className="font-medium">{p.plateClear ? (next ? "Starting the next print" : "Nothing is printing") : next ? `Is the plate empty? Then ${next.title} can start.` : "Nothing is printing"}</p>
+        <p className="text-[13px] text-muted-foreground">{asks && !sees(p) ? "Have a look at the printer. Plinth can only show its camera on your own network." : "Plinth never starts a print until you confirm that the plate is empty."}</p>
       </div>
-      {p.plateClear ? <Button small look="ghost" onClick={() => plateIsEmpty(p, false)}>Wait instead</Button> : <Button look={next ? "solid" : "soft"} onClick={() => plateIsEmpty(p)}><CheckIcon />The plate is empty</Button>}
+      {!next ? null : p.plateClear ? <Button small look="ghost" onClick={() => plateIsEmpty(p, false)}>Wait instead</Button> : <Button look="solid" onClick={() => plateIsEmpty(p)}><CheckIcon />The plate is empty</Button>}
       </div>
     </div>
   );
 }
 
-function Waiting({ j, ends, onDrop }: { j: Job; ends: Date | null; onDrop: () => void }) {
+function Waiting({ j, ends, onDrop, onKey }: { j: Job; ends: Date | null; onDrop: () => void; onKey: (e: KeyboardEvent) => void }) {
   const drag = useDragControls();
   return (
     <Reorder.Item value={j} dragListener={false} dragControls={drag} onDragEnd={onDrop} whileDrag={{ scale: 1.01, boxShadow: "0 14px 34px -14px rgb(0 0 0 / .45)", zIndex: 2 }} className="relative flex items-center gap-3 bg-card py-2.5 pr-3 pl-1.5">
-      <button type="button" aria-label={`Move ${j.title}`} title="Drag to change the order" onPointerDown={(e) => drag.start(e)} className="grid h-11 w-8 shrink-0 cursor-grab touch-none place-items-center text-muted-foreground active:cursor-grabbing"><GripVerticalIcon className="size-4" /></button>
+      <button type="button" aria-label={`Move ${j.title}`} title="Drag, or press the up and down keys, to change the order" onKeyDown={onKey} onPointerDown={(e) => drag.start(e)} className="grid h-11 w-8 shrink-0 cursor-grab touch-none place-items-center text-muted-foreground active:cursor-grabbing"><GripVerticalIcon className="size-4" /></button>
       <Pic j={j} className="size-11 rounded-lg" />
       <div className="min-w-0 flex-1">
         <p className="truncate font-medium">{j.title}</p>

@@ -1,5 +1,5 @@
-import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, CopyPlusIcon, DownloadIcon, EllipsisIcon, PaintbrushIcon, PrinterIcon, RotateCcwIcon, StarIcon, Trash2Icon, XIcon } from "lucide-react";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, CopyPlusIcon, DownloadIcon, EllipsisIcon, GlobeIcon, PaintbrushIcon, PrinterIcon, RotateCcwIcon, StarIcon, Trash2Icon, XIcon } from "lucide-react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { Composer } from "./Composer";
 import { ConnectButton, ConnectStatus } from "./Connect";
 import { api, attempt, busy, fileUrl, focusComposer, go, install, loadChoices, modelUrl, newest, paintUrl, pathUrl, startRemix, use } from "./lib/store";
@@ -8,6 +8,7 @@ import { ago, cn, duration, num, plain, plateOf } from "./lib/utils";
 import { effortName, ProviderIcon } from "./ModelPicker";
 import { PaintBar, Spools } from "./PaintBar";
 import { PrintDialog } from "./PrintDialog";
+import { Publish } from "./Publish";
 import { Colour, GOALS, Slicing, useLoaded } from "./Slicing";
 import { Button, IconButton, Menu, MenuItem, Modal, Select, Slider } from "./ui/kit";
 import type { Brush, Moment, Scene } from "./studio-scene";
@@ -28,6 +29,11 @@ const ANGLES: Angle[] = [[0, 8], [45, 8], [90, 8], [135, 8], [180, 8], [225, 8],
 
 const IDEAS = ["A phone stand with a slot for the charging cable", "A small dragon asleep on a pile of books", "A wall hook that holds two pairs of headphones", "A planter shaped like a low-poly fox"];
 
+const roomy = matchMedia("(min-width: 1024px)");
+const whenRoomy = (f: () => void) => { roomy.addEventListener("change", f); return () => roomy.removeEventListener("change", f); };
+/** Whether the panel stands next to the model. Decided here and not in the styles, so there is only ever one composer. */
+const useRoomy = () => useSyncExternalStore(whenRoomy, () => roomy.matches);
+
 export function Studio({ id, n }: { id?: string; n?: number }) {
   const design = use((s) => (id ? s.designs[id] : undefined));
   const defaults = use((s) => s.settings?.defaults);
@@ -35,6 +41,7 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   const version = design && (design.versions.find((v) => v.n === n) ?? newest(design));
   const [angle, setAngle] = useState<Angle | null>(null);
   const [colour, setColour] = useState<string | null>(null);
+  const wide = useRoomy();
   const foot = useRef<HTMLDivElement>(null);
   const [lift, setLift] = useState(150);
   const [preview, setPreview] = useState<Extract<Moment, { live: false }> | null>(null);
@@ -57,6 +64,14 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); setChosen(undefined); stopPainting(); }, [id, n]);
   // Someone else, on a phone perhaps, may start work on this version meanwhile.
   useEffect(() => { if (version?.status === "working") stopPainting(); }, [version?.status]);
+
+  // The Back button of a phone leaves painting or the preview before it leaves the design.
+  useEffect(() => {
+    if (!painting && !preview) return;
+    const f = (e: Event) => { e.preventDefault(); if (painting) stopPainting(); else setPreview(null); };
+    addEventListener("plinth-back", f);
+    return () => removeEventListener("plinth-back", f);
+  }, [painting, !preview]);
 
   // A print on several plates has several jobs: the one that runs counts, then the next one.
   const jobs = version ? queue.filter((j) => j.design === id && j.version === version.n) : [];
@@ -104,17 +119,17 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
                 </p>
               ) : version?.slice && version.status !== "working" && <Player key={plate} minutes={plates && plate ? plates[plate - 1].minutes : version.slice.minutes} moment={preview} onMoment={setPreview} tick={tick} />}
             </div>
-            <div className="pointer-events-auto max-lg:hidden"><Composer design={design} version={version} /></div>
+            {wide && <div className="pointer-events-auto"><Composer design={design} version={version} /></div>}
             </>}
           </div>
         )}
       </section>
       {design && version && (
         <>
-          <Panel key={`${design.id}/${version.n}`} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} painting={painting} onPaint={() => { setPreview(null); setChosen(null); setPainting(true); }} />
-          <div className={cn("shrink-0 border-t bg-background lg:hidden", painting && "hidden")}>
+          <Panel key={`${design.id}/${version.n}`} wide={wide} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} painting={painting} onPaint={() => { setPreview(null); setChosen(null); setPainting(true); }} />
+          {!wide && <div className={cn("shrink-0 border-t bg-background", painting && "hidden")}>
             {version.status === "approve" && version.slice && !changing ? <Approve key={version.slice.options.machine} v={version} base={`/designs/${design.id}/${version.n}`} onChange={() => { setChanging(true); focusComposer(); }} /> : <div className="p-2.5"><Composer design={design} version={version} /></div>}
-          </div>
+          </div>}
         </>
       )}
     </div>
@@ -136,7 +151,8 @@ function Plates({ plates, value, onChange }: { plates: Parts["plates"]; value: n
 
 function Welcome() {
   return (
-    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-end px-4 pb-[max(1.25rem,6vh)]">
+    <div className="scroll pointer-events-none absolute inset-0">
+    <div className="flex min-h-full flex-col items-center justify-end px-4 pt-6 pb-[max(1.25rem,6vh)]">
       <h1 className="mb-5 text-center text-[clamp(1.7rem,4vw,2.5rem)] leading-tight font-semibold">What are we printing?</h1>
       <Setup />
       <div className="pointer-events-auto w-full"><Composer /></div>
@@ -145,6 +161,7 @@ function Welcome() {
           <button key={t} type="button" onClick={() => { use.setState({ draft: t }); focusComposer(); }} className="rounded-full border bg-card/80 px-3 py-1.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground">{t}</button>
         ))}
       </div>
+    </div>
     </div>
   );
 }
@@ -228,11 +245,13 @@ function Bead({ state, thin, fill }: { state: StageState; thin?: boolean; fill?:
   );
 }
 
-function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }: { design: Design; version: Version; job?: Job; onAngle: (i: number) => void; onColour: (c: string | null) => void; painting: boolean; onPaint: () => void }) {
+function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onPaint }: { wide: boolean; design: Design; version: Version; job?: Job; onAngle: (i: number) => void; onColour: (c: string | null) => void; painting: boolean; onPaint: () => void }) {
   const [print, setPrint] = useState(false);
   const [remove, setRemove] = useState(false);
+  const [publish, setPublish] = useState(false);
   const live = use((s) => (job ? s.live[job.printer] : undefined));
   const sent = use((s) => (job ? s.sending[job.id] : 0));
+  const slicer = use((s) => s.tools.find((t) => t.id === "slicer")?.path);
   const working = v.status === "working";
   const base = `/designs/${design.id}/${v.n}`;
   const fix = () => {
@@ -273,6 +292,7 @@ function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }
               {v.slice && !v.parts && <Save design={design} v={v} file="print.gcode">Save printer file (G-code)</Save>}
               {v.slice && v.parts?.plates.map((_, i) => <Save key={i} design={design} v={v} file={`plates/${i + 1}/print.gcode`}>Save plate {i + 1} (G-code)</Save>)}
               {v.stages[0].state === "passed" && v.engine !== "import" && <Save design={design} v={v} file="model.py">Save script (Python)</Save>}
+              {v.slice && v.kind !== "import" && <MenuItem onClick={() => setPublish(true)}><GlobeIcon />Publish to the gallery</MenuItem>}
               <MenuItem danger onClick={() => setRemove(true)}><Trash2Icon />Delete design</MenuItem>
             </Menu>
           </div>
@@ -287,7 +307,7 @@ function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }
           </p>
         </header>
 
-        <div className="lg:hidden">{printBar}</div>
+        {!wide && printBar}
         <ol className="grid grid-cols-1 gap-3.5">
           {[...v.stages, okStage, printStage].map((s) => (
             <StageRow key={s.id} stage={s} v={v} design={design} fill={s.id === "printing" && job?.state === "printing" ? (live?.progress ?? 0) : undefined} onAngle={onAngle} />
@@ -302,7 +322,9 @@ function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }
         )}
         {(v.status === "failed" || v.status === "cancelled") && (
           <Notice title={v.status === "failed" ? "This version stopped" : "You stopped this version"} text={v.error ?? "Nothing was printed."}>
-            <Button small look="solid" onClick={() => attempt(() => api(`${base}/retry`, "POST"))}>Try again</Button>
+            {/* A model that passed its checks is not thrown away because the slicer failed. */}
+            <Button small look="solid" onClick={() => attempt(() => (v.stages[4].state === "failed" || (v.stages[3].state === "passed" && !v.slice) ? api(`${base}/slice`, "POST", v.options) : api(`${base}/retry`, "POST")))}>Try again</Button>
+            {v.stages[3].state !== "idle" && !slicer && <Button small onClick={() => go({ name: "settings" })}>Install the slicer</Button>}
           </Notice>
         )}
 
@@ -319,8 +341,9 @@ function Panel({ design, version: v, job, onAngle, onColour, painting, onPaint }
       </div>
 
       {/* Approving now would print it without the paint that is not saved yet. */}
-      {!painting && <div className="max-lg:hidden">{approve || printBar}</div>}
+      {!painting && wide && (approve || printBar)}
       <PrintDialog design={design} version={v} open={print} onClose={() => setPrint(false)} />
+      <Publish design={design} version={v} open={publish} onClose={() => setPublish(false)} />
       <Modal open={remove} onClose={() => setRemove(false)} title={`Delete ${design.title}?`}>
         <p className="mb-5 text-muted-foreground">This deletes {design.versions.length === 1 ? "the model" : `all ${design.versions.length} versions`} and the files on this computer. It can't be undone.</p>
         <div className="flex justify-end gap-2">
@@ -404,9 +427,16 @@ function By({ v }: { v: Version }) {
 function Title({ design }: { design: Design }) {
   const [text, setText] = useState(design.title);
   useEffect(() => setText(design.title), [design.title]);
+  const box = useRef<HTMLTextAreaElement>(null);
+  // Not every browser fits a text field to its text by itself.
+  useLayoutEffect(() => {
+    if (CSS.supports("field-sizing", "content")) return;
+    box.current!.style.height = "0";
+    box.current!.style.height = `${box.current!.scrollHeight}px`;
+  }, [text]);
   const save = () => (text.trim() && text !== design.title ? attempt(() => api(`/designs/${design.id}`, "PATCH", { title: text })) : setText(design.title));
   return (
-    <textarea aria-label="Name" rows={1} value={text} onChange={(e) => setText(e.target.value.replace(/\n/g, ""))} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }} className="-ml-1.5 field-sizing-content min-w-0 flex-1 resize-none rounded-lg bg-transparent px-1.5 text-xl leading-snug font-semibold [font-stretch:92%] outline-none hover:bg-accent focus:bg-accent" />
+    <textarea ref={box} aria-label="Name" rows={1} value={text} onChange={(e) => setText(e.target.value.replace(/\n/g, ""))} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } if (e.key === "Escape") setText(design.title); }} className="-ml-1.5 field-sizing-content min-w-0 flex-1 resize-none rounded-lg bg-transparent px-1.5 text-xl leading-snug font-semibold [font-stretch:92%] outline-none hover:bg-accent focus:bg-accent" />
   );
 }
 
@@ -431,7 +461,6 @@ function Section({ title, children, extra }: { title: string; children: ReactNod
 
 function StageRow({ stage: s, v, design, fill, onAngle }: { stage: Stage; v: Version; design: Design; fill?: number; onAngle: (i: number) => void }) {
   const [name, about] = NAMES[s.id];
-  const stream = use((x) => x.stream[`${design.id}/${v.n}`]);
   const views = use((x) => x.views);
   const seen = s.id === "angles" && (s.state === "passed" || s.state === "failed" || s.detail.startsWith("Looking"));
   const more = s.checks.length > 0 || seen;
@@ -450,7 +479,7 @@ function StageRow({ stage: s, v, design, fill, onAngle }: { stage: Stage; v: Ver
           {more && <ChevronDownIcon className={cn("size-3.5 shrink-0 self-center text-muted-foreground transition-transform duration-200", shown && "rotate-180")} />}
         </span>
       </button>
-      {s.id === "model" && s.state === "running" && stream && <Writing text={stream} />}
+      {s.id === "model" && s.state === "running" && <Writing of={`${design.id}/${v.n}`} />}
       <div className={cn("grid transition-[grid-template-rows] duration-300 ease-drawer", shown ? "grid-rows-[1fr]" : "grid-rows-[0fr]")}>
         <div className="min-h-0 overflow-hidden" inert={!shown}>
           {s.checks.length > 0 && <ul className="mt-2 grid gap-1.5">{s.checks.map((c) => <CheckLine key={c.name} c={c} />)}</ul>}
@@ -481,9 +510,11 @@ function CheckLine({ c }: { c: Check }) {
   );
 }
 
-function Writing({ text }: { text: string }) {
+function Writing({ of }: { of: string }) {
+  const text = use((s) => s.stream[of]);
   const box = useRef<HTMLPreElement>(null);
-  useEffect(() => { box.current!.scrollTop = 1e6; }, [text]);
+  useEffect(() => { if (box.current) box.current.scrollTop = 1e6; }, [text]);
+  if (!text) return null;
   return <pre ref={box} className="mt-2 max-h-24 overflow-hidden rounded-lg bg-accent px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground [mask-image:linear-gradient(transparent,black_45%)]">{text.slice(-900)}</pre>;
 }
 
@@ -522,13 +553,16 @@ function Paint({ v, base, onColour, onPaint }: { v: Version; base: string; onCol
   const saved = at < 0 ? v.options.colour : v.paint[at];
   const [now, setNow] = useState(saved);
   useEffect(() => setNow(saved), [saved, at]);
-  // The colour field fires on every step; save once it rests.
+  // The colour field fires on every step; save once it rests, or when the design closes before that.
+  const late = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (now === saved) return;
+    if (now === saved) return void (late.current = null);
     if (at < 0) onColour(now);
-    const t = setTimeout(() => void attempt(() => api(`${base}/colour`, "POST", { colour: now, spot: at < 0 ? null : at })).then(() => onColour(null)), 350);
+    late.current = () => { late.current = null; void attempt(() => api(`${base}/colour`, "POST", { colour: now, spot: at < 0 ? null : at })).then(() => onColour(null)); };
+    const t = setTimeout(late.current, 350);
     return () => clearTimeout(t);
   }, [now]);
+  useEffect(() => () => late.current?.(), []);
   const loaded = useLoaded(machine, v.options.material, v.autoPrint);
   const all = [v.options.colour, ...v.paint];
   const missing = all.some((c) => !loaded.some((f) => alike(f.colour, c)));

@@ -27,7 +27,10 @@ export type Filament = { material: string; brand: string; colour: string; loaded
 export type Live = { state: string; message: string; file: string; progress: number; elapsed: number; layer: number | null; layers: number | null; nozzles: [number, number][]; bed: [number, number] | null; filaments: Filament[] };
 export type JobState = "waiting" | "sending" | "printing" | "done" | "failed" | "cancelled";
 export type Job = { id: string; design: string; version: number; plate: number | null; title: string; printer: string; state: JobState; addedAt: string; startedAt: string | null; endedAt: string | null; file: string; minutes: number; grams: number; sent: number; error: string | null };
-export type Settings = { reviewer: Pick | null; maxAttempts: number; remote: boolean; pricePerKg: number; currency: string; defaults: Options; slicerPath: string | null; blenderPath: string | null };
+export type Settings = { reviewer: Pick | null; maxAttempts: number; remote: boolean; pricePerKg: number; currency: string; defaults: Options; slicerPath: string | null; blenderPath: string | null; updates: boolean; autostart: boolean; phoneMessages: string | null; watchPrints: boolean };
+export type Totals = { prints: number; minutes: number; grams: number };
+/** A newer Plinth. */
+export type Release = { version: string; notes: string };
 export type Tool = { id: string; name: string; purpose: string; path: string | null; installable: boolean };
 export type Model = { id: string; name: string; about: string; older: boolean; efforts: string[]; defaultEffort: string | null };
 /** A subscription being connected: what it is doing, its sign-in page, and what went wrong. */

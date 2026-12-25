@@ -3,15 +3,29 @@ import { Menu as M } from "@base-ui/react/menu";
 import { Select as Sel } from "@base-ui/react/select";
 import { Switch as Sw } from "@base-ui/react/switch";
 import { CheckIcon, ChevronsUpDownIcon, XIcon } from "lucide-react";
-import type { ComponentProps, CSSProperties, ReactNode } from "react";
+import { useRef, type ComponentProps, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { cn } from "../lib/utils";
 
+/** A press counts once: while what it started still runs, more presses do nothing. */
+function useOnce(f?: (e: MouseEvent<HTMLButtonElement>) => unknown) {
+  const busy = useRef(false);
+  return (e: MouseEvent<HTMLButtonElement>) => {
+    if (busy.current) return;
+    const r = f?.(e);
+    if (!(r instanceof Promise)) return;
+    busy.current = true;
+    void r.catch(() => {}).finally(() => (busy.current = false));
+  };
+}
+
 type Look = "solid" | "soft" | "ghost" | "danger";
-export function Button({ look = "soft", small, className, ...p }: ComponentProps<"button"> & { look?: Look; small?: boolean }) {
+export function Button({ look = "soft", small, className, onClick, ...p }: ComponentProps<"button"> & { look?: Look; small?: boolean }) {
+  const press = useOnce(onClick);
   return (
     <button
       type="button"
       {...p}
+      onClick={press}
       className={cn(
         "inline-flex shrink-0 select-none items-center justify-center gap-2 whitespace-nowrap rounded-[9px] font-medium transition-[background,color,transform,opacity] duration-150 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-45 [&_svg]:size-4 [&_svg]:shrink-0",
         small ? "h-8 px-2.5 text-[13px]" : "h-9 px-3.5",
@@ -26,13 +40,15 @@ export function Button({ look = "soft", small, className, ...p }: ComponentProps
   );
 }
 
-export function IconButton({ label, className, ...p }: ComponentProps<"button"> & { label: string }) {
+export function IconButton({ label, className, onClick, ...p }: ComponentProps<"button"> & { label: string }) {
+  const press = useOnce(onClick);
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
       {...p}
+      onClick={press}
       className={cn("inline-grid size-8 shrink-0 place-items-center rounded-[9px] text-muted-foreground transition-[background,color,transform] duration-150 hover:bg-accent hover:text-foreground active:scale-[0.94] disabled:pointer-events-none disabled:opacity-40 pointer-coarse:size-11 [&_svg]:size-4", className)}
     />
   );
@@ -108,9 +124,9 @@ export function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boo
 
 export function Segments<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex rounded-[10px] bg-accent p-0.5">
+    <div role="radiogroup" aria-label={label} className="flex max-w-full min-w-0 overflow-x-auto rounded-[10px] bg-accent p-0.5 [scrollbar-width:none]">
       {options.map(([v, text]) => (
-        <button key={v} type="button" role="radio" aria-checked={v === value} onClick={() => onChange(v)} className={cn("h-8 flex-1 whitespace-nowrap rounded-lg px-3 text-[13px] font-medium text-muted-foreground transition-colors duration-150 pointer-coarse:h-10", v === value && "bg-card text-foreground shadow-sm dark:bg-[color-mix(in_srgb,var(--card),var(--foreground)_16%)]")}>
+        <button key={v} type="button" role="radio" aria-checked={v === value} onClick={() => onChange(v)} className={cn("h-8 flex-1 whitespace-nowrap rounded-lg px-3 max-sm:px-2 text-[13px] font-medium text-muted-foreground transition-colors duration-150 pointer-coarse:h-10", v === value && "bg-card text-foreground shadow-sm dark:bg-[color-mix(in_srgb,var(--card),var(--foreground)_16%)]")}>
           {text}
         </button>
       ))}
@@ -120,8 +136,8 @@ export function Segments<T extends string>({ value, options, onChange, label }: 
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="grid gap-1.5">
-      <div className="text-[13px] font-medium">{label}</div>
+    <div role="group" aria-label={label} className="grid min-w-0 gap-1.5">
+      <div aria-hidden className="text-[13px] font-medium">{label}</div>
       {children}
       {hint && <p className="text-[13px] text-muted-foreground">{hint}</p>}
     </div>

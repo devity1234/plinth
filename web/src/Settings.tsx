@@ -1,12 +1,15 @@
 import QRCode from "qrcode";
-import { useEffect, useState, type ReactNode } from "react";
-import { api, applyTheme, attempt, install, loadProviders, parts, toast, type Theme, use } from "./lib/store";
-import { phone, tellPhone } from "./lib/links";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api, applyTheme, attempt, backupUrl, install, loadProviders, onThisComputer, parts, toast, type Theme, use } from "./lib/store";
+import { form, SITE } from "./lib/gallery";
+import { phone, shell, tellPhone } from "./lib/links";
 import type { Settings as All } from "./lib/types";
+import { copy } from "./lib/utils";
 import { ConnectButton, ConnectStatus } from "./Connect";
 import { ModelPicker, ProviderIcon } from "./ModelPicker";
 import { Slicing } from "./Slicing";
-import { Button, Input, Segments, Select, Switch } from "./ui/kit";
+import { Button, Input, Modal, Segments, Select, Switch } from "./ui/kit";
+import { UpdateButton } from "./Update";
 import { Page } from "./ui/Page";
 
 const save = (change: Partial<All>) => attempt(() => api("/settings", "PATCH", change));
@@ -60,6 +63,18 @@ export function Settings() {
       </Group>
 
       <Phone on={s.remote} />
+      <Group title="While you are away">
+        <Messages topic={s.phoneMessages} />
+        <Line label="Watch my prints" about="After 5 minutes and then every 12, your AI looks at the print through the camera. If it has clearly gone wrong, Plinth pauses it and tells you. Works with printers on your own network and uses some of your AI subscription.">
+          <Switch label="Watch my prints" on={s.watchPrints} onChange={(watchPrints) => save({ watchPrints })} />
+        </Line>
+      </Group>
+      <Group title="This Plinth">
+        <Version look={s.updates} />
+        {shell === "desktop" && <Line label="Start with this computer" about="Plinth waits in the background, so your phone and the queue can always use it."><Switch label="Start with this computer" on={s.autostart} onChange={(autostart) => save({ autostart })} /></Line>}
+        <Copies />
+        <Help />
+      </Group>
 
       <p className="mt-10 text-[13px] text-muted-foreground">The composer and the model picker come from <a className="underline underline-offset-2" href="https://github.com/pingdotgg/t3code" target="_blank" rel="noreferrer">T3 Code</a>, used under the MIT licence.</p>
     </Page>
@@ -69,12 +84,15 @@ export function Settings() {
 function Defaults({ s }: { s: All }) {
   const [o, setO] = useState(s.defaults);
   useEffect(() => setO(s.defaults), [s.defaults]);
-  // Sliders and the colour field fire on every step; save once they rest.
+  // Sliders and the colour field fire on every step; save once they rest, or when the page closes before that.
+  const late = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (JSON.stringify(o) === JSON.stringify(s.defaults)) return;
-    const t = setTimeout(() => void save({ defaults: o }), 400);
+    if (JSON.stringify(o) === JSON.stringify(s.defaults)) return void (late.current = null);
+    late.current = () => { late.current = null; void save({ defaults: o }); };
+    const t = setTimeout(late.current, 400);
     return () => clearTimeout(t);
   }, [o]);
+  useEffect(() => () => late.current?.(), []);
   return <Slicing value={o} onChange={setO} fresh />;
 }
 
@@ -97,11 +115,17 @@ function Computers() {
 function Pairing({ on }: { on: boolean }) {
   const [link, setLink] = useState("");
   const [qr, setQr] = useState("");
+  const [anew, setAnew] = useState(false);
+  const [turn, setTurn] = useState(0);
   useEffect(() => {
     if (on) api<{ url: string }>("/pairing").then(async (p) => { setLink(p.url); setQr(await QRCode.toDataURL(p.url, { margin: 1, width: 360 })); }).catch((e: Error) => toast(e.message, true));
-  }, [on]);
+  }, [on, turn]);
   return (
     <Group title="Phone and other devices">
+      <Modal open={anew} onClose={() => setAnew(false)} title="Make a new code?">
+        <p className="mb-5 text-muted-foreground">Every phone and browser that is paired now is locked out until it scans the new code. Do this if you lost a phone or shared the code with someone.</p>
+        <div className="flex justify-end gap-2"><Button onClick={() => setAnew(false)}>Keep this one</Button><Button look="solid" onClick={() => { setAnew(false); void attempt(async () => { await api("/pairing", "POST"); setTurn(turn + 1); }, "The old code no longer works"); }}>Make a new code</Button></div>
+      </Modal>
       <Line label="Let other devices connect" about="iPhone, iPad or another computer. This computer does the work with its own subscriptions, at home or away over Tailscale.">
         <Switch label="Let other devices connect" on={on} onChange={(remote) => save({ remote })} />
       </Line>
@@ -111,11 +135,102 @@ function Pairing({ on }: { on: boolean }) {
           <div className="grid gap-3">
             <p>Scan this in the Plinth app on your phone. You can add several computers there; it uses whichever is on. Without the app, scan it with the camera and use Plinth in the browser.</p>
             <p className="text-[13px] text-muted-foreground">Anyone with this code can use your printers, so only share it with people you trust.</p>
-            <Button small className="justify-self-start" onClick={() => attempt(() => navigator.clipboard.writeText(link), "Link copied")}>Copy link</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button small onClick={() => attempt(() => copy(link), "Link copied")}>Copy link</Button>
+              {onThisComputer() && <Button small look="ghost" onClick={() => setAnew(true)}>Make a new code</Button>}
+            </div>
           </div>
         </div>
       )}
     </Group>
+  );
+}
+
+/** Phones only wake up for messages from a server. ntfy is a free one that needs no account. */
+function Messages({ topic }: { topic: string | null }) {
+  const [qr, setQr] = useState("");
+  const link = topic && `https://ntfy.sh/${topic}`;
+  useEffect(() => void (link && QRCode.toDataURL(link, { margin: 1, width: 300 }).then(setQr)), [link]);
+  return (
+    <>
+      <Line label="Messages on your phone" about="When a print is done, stops, or needs your yes. They go through ntfy.sh, a free service, and hold the name of the design and the printer.">
+        <Switch label="Messages on your phone" on={!!topic} onChange={(on) => attempt(() => api("/messages", "POST", { on }))} />
+      </Line>
+      {link && (
+        <div className="flex items-center gap-5 py-4 max-sm:flex-col max-sm:items-start">
+          {qr && <img src={qr} alt="Code for the channel" className="size-32 rounded-xl border bg-white max-sm:hidden" />}
+          <div className="grid gap-3">
+            <p>Install the free <a className="underline underline-offset-2" href="https://ntfy.sh" target="_blank" rel="noreferrer">ntfy</a> app on your phone. {phone ? "Then open the channel below and subscribe to it." : "Then add this channel there: scan the code, or type the name."}</p>
+            <p className="font-mono text-[13px] break-all select-text">{topic}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button small onClick={() => attempt(() => api("/messages/test", "POST"), "Sent. It should be on your phone.")}>Send a test</Button>
+              <a href={link} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-[9px] px-2.5 text-[13px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:h-11">Open the channel</a>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Version({ look }: { look: boolean }) {
+  const { version, release } = parts("version", "release");
+  const [busy, setBusy] = useState(false);
+  const ask = async () => {
+    setBusy(true);
+    const r = await attempt(() => api<{ version: string } | null>("/update/look", "POST").then((r) => ({ r })));
+    setBusy(false);
+    if (r && !r.r) toast("This is the newest version");
+  };
+  return (
+    <>
+      <Line label={`Version ${version}`} about={release ? `Version ${release.version} is out.` : undefined}>{release ? <UpdateButton /> : <Button small disabled={busy} onClick={ask}>{busy ? "Looking" : "Look for a new one"}</Button>}</Line>
+      <Line label="Tell me about new versions" about="Asks GitHub twice a day. Nothing is installed until you say so."><Switch label="Tell me about new versions" on={look} onChange={(updates) => save({ updates })} /></Line>
+    </>
+  );
+}
+
+/** All designs in one file, and back. */
+function Copies() {
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const back = async () => {
+    const form = new FormData();
+    form.append("file", file!);
+    setBusy(true);
+    const r = await attempt(() => api<{ came: number; here: number }>("/backup", "POST", form));
+    setBusy(false);
+    setFile(null);
+    if (r) toast(r.came ? `${r.came} ${r.came === 1 ? "design is" : "designs are"} back${r.here ? `, ${r.here} ${r.here === 1 ? "was" : "were"} here already` : ""}` : "All of them are here already");
+  };
+  return (
+    <Line label="Your designs" about="Save all of them with every version in one file, for a new computer or just in case.">
+      <span className="flex gap-2">
+        <a href={backupUrl()} download className="inline-flex h-8 items-center rounded-[9px] border bg-card px-2.5 text-[13px] font-medium hover:bg-accent pointer-coarse:h-11">Save a copy</a>
+        <label className="inline-flex h-8 cursor-pointer items-center rounded-[9px] px-2.5 text-[13px] font-medium text-muted-foreground focus-within:outline-2 focus-within:outline-ring hover:bg-accent hover:text-foreground pointer-coarse:h-11">Bring one back<input type="file" accept=".zip,application/zip" className="sr-only" onChange={(e) => { setFile(e.target.files?.[0] ?? null); e.target.value = ""; }} /></label>
+      </span>
+      <Modal open={!!file} onClose={() => !busy && setFile(null)} title="Bring these designs back?">
+        <p className="mb-5 text-muted-foreground">Designs from {file?.name} that are not here yet are added. Nothing you have now changes. Only use a copy you made yourself: designs hold small programs that Plinth runs when you change them.</p>
+        <div className="flex justify-end gap-2"><Button disabled={busy} onClick={() => setFile(null)}>Cancel</Button><Button look="solid" disabled={busy} onClick={back}>{busy ? "Bringing them back" : "Bring them back"}</Button></div>
+      </Modal>
+    </Line>
+  );
+}
+
+function Help() {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <Line label="Something is wrong?" about={<>Report it, or ask on <a className="underline underline-offset-2" href={SITE} target="_blank" rel="noreferrer">Plinth's website</a>.</>}>
+      <Button small onClick={() => attempt(async () => setText((await api<{ text: string }>("/report")).text))}>Report a problem</Button>
+      <Modal wide open={text !== null} onClose={() => setText(null)} title="Report a problem">
+        <p className="mb-3 text-muted-foreground">These notes help to find the cause. Home addresses, mail addresses and keys are taken out. Read them, take out what you don't want to share, then paste them into the form. The form is public.</p>
+        <textarea aria-label="Notes" rows={11} className="w-full rounded-xl border bg-accent p-3 font-mono text-xs outline-none focus-visible:border-ring" value={text ?? ""} onChange={(e) => setText(e.target.value)} />
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <Button onClick={() => attempt(() => copy(text ?? ""), "Copied. Paste it into the form.")}>Copy the notes</Button>
+          <a href={form("problem")} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center rounded-[9px] bg-ink px-3.5 font-medium text-ink-foreground hover:opacity-88 pointer-coarse:h-11">Open the form</a>
+        </div>
+      </Modal>
+    </Line>
   );
 }
 

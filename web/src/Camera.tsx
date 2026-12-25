@@ -28,19 +28,15 @@ export function Camera({ p, className }: { p: Printer; className?: string }) {
 /** `rest` keeps the last picture, for when nobody looks at this one. */
 function Picture({ p, rest = false }: { p: Printer; rest?: boolean }) {
   const [tick, setTick] = useState(0);
-  const [{ state }, setGot] = useState<{ state: "wait" | "ok" | "bad" }>({ state: "wait" });
+  const [{ state, of }, setGot] = useState<{ state: "wait" | "ok" | "bad"; of: number }>({ state: "wait", of: -1 });
   const hidden = useSyncExternalStore(whenHidden, () => document.hidden);
-  const got = useRef(-1);
-  const again = (state: "ok" | "bad") => {
-    got.current = tick;
-    setGot({ state });
-  };
+  const again = (state: "ok" | "bad") => setGot({ state, of: tick });
   useEffect(() => {
     // The printer is only asked for a new picture once the last one is there and someone can see it.
-    if (got.current !== tick || rest || hidden) return;
+    if (of !== tick || rest || hidden) return;
     const t = setTimeout(() => setTick(tick + 1), state === "bad" ? 4000 : 1000);
     return () => clearTimeout(t);
-  });
+  }, [state, of, tick, rest, hidden]);
   return (
     <span className="relative block min-h-24">
       {/* An old picture would show a plate that may not be empty any more, so without an answer there is none. */}
@@ -57,6 +53,12 @@ export function AskPlate() {
   // It may be answered on a phone, or taken out of the queue, while this is open.
   const open = !!p && !p.plateClear && !!next;
   const close = () => use.setState({ asking: null });
+  // Once it closed by itself it is over, so it can't come back for a print added much later.
+  const was = useRef(false);
+  useEffect(() => {
+    if (was.current && !open) close();
+    was.current = open;
+  }, [open]);
   if (!p) return null;
   return (
     <Modal open={open} onClose={close} title="Is the plate empty?">
