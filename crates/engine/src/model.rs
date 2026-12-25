@@ -1,6 +1,6 @@
 //! Everything that is saved to disk or sent to the interface.
 
-use crate::checks::{Check, Stats};
+use crate::{checks::{Check, Stats}, mesh::V3};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -130,6 +130,9 @@ pub struct SliceOptions {
     pub supports: Option<bool>,
     #[serde(default = "default_colour")]
     pub colour: String,
+    /// Every part of a build gets a plate of its own.
+    #[serde(default)]
+    pub apart: bool,
     /// The AI may colour areas of its own accord. Otherwise only when it is asked for colours.
     #[serde(default)]
     pub several: bool,
@@ -160,9 +163,15 @@ pub struct Plate {
     pub minutes: u32,
     pub grams: f32,
     pub layers: u32,
+    /// What lies on it, by name.
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// Set when all of it has one colour: 0 is the model's own, 1 the first painted one.
+    #[serde(default)]
+    pub ink: Option<u8>,
 }
 
-/// How a model that is larger than the printer goes together again.
+/// How something that is printed in parts goes together.
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 pub struct Parts {
     pub parts: u32,
@@ -170,6 +179,50 @@ pub struct Parts {
     /// Places where two parts meet without room for a pin.
     pub plain: u32,
     pub plates: Vec<Plate>,
+    #[serde(default)]
+    pub list: Vec<Item>,
+    #[serde(default)]
+    pub steps: Vec<Step>,
+}
+/// One part, and where its triangles are in together.stl, which shows everything in its place.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Item {
+    pub name: String,
+    /// The plate it is printed on, from 1.
+    pub plate: u32,
+    pub from: u32,
+    pub count: u32,
+    #[serde(default)]
+    pub ink: Option<u8>,
+}
+/// One thing to do when putting it together.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct Step {
+    /// Numbers of the parts that are put on together.
+    pub moves: Vec<u32>,
+    /// Which way they move. All zeros is where a group begins.
+    pub into: V3,
+    #[serde(default)]
+    pub how: String,
+}
+
+/// A part the AI planned, with its triangles in model.stl. They are in the order in which they go together.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct Component {
+    pub name: String,
+    #[serde(default)]
+    pub from: u32,
+    pub count: u32,
+    /// The side that lies on the plate.
+    #[serde(default)]
+    pub down: Option<V3>,
+    /// Which way it moves when it is put on. None: it is not joined to anything.
+    #[serde(default)]
+    pub into: Option<V3>,
+    #[serde(default)]
+    pub how: String,
+    #[serde(default)]
+    pub colour: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -202,7 +255,10 @@ pub struct Version {
     pub why: String,
     /// For several plates this is all of them together.
     pub slice: Option<Slice>,
-    /// Set when the model does not fit the printer in one go.
+    /// The parts of a build, as designed. Empty for something in one piece.
+    #[serde(default)]
+    pub build: Vec<Component>,
+    /// Set when it is printed in parts, because it was designed that way or does not fit the printer in one go.
     #[serde(default)]
     pub parts: Option<Parts>,
     /// The user looked at the model and said yes. Without this it never gets into a print queue.
@@ -345,6 +401,9 @@ pub struct Job {
     /// Which plate of a print that takes several, from 1. None is a print in one go.
     #[serde(default)]
     pub plate: Option<u32>,
+    /// The parts on that plate, by name.
+    #[serde(default)]
+    pub parts: Vec<String>,
     pub title: String,
     pub printer: String,
     pub state: JobState,
@@ -407,6 +466,7 @@ impl Default for Settings {
                 infill: 15,
                 supports: None,
                 colour: default_colour(),
+                apart: false,
                 several: false,
             },
             slicer_path: None,

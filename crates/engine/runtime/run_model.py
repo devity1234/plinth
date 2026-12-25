@@ -74,6 +74,64 @@ def params(table):
     return out
 
 
+class Piece:
+    """One part of a build that is printed on its own and put together afterwards."""
+    __slots__ = ("name", "shape", "down", "into", "how", "colour")
+
+
+def direction(value, what):
+    """"+X" or (1, 0, 0), as a list of three numbers."""
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) == 2 and value[0] in "+-" and value[1].upper() in "XYZ":
+        return [(1.0 if value[0] == "+" else -1.0) if c == value[1].upper() else 0.0 for c in "XYZ"]
+    try:
+        v = [float(x) for x in value]
+        length = sum(x * x for x in v) ** 0.5
+        if len(v) == 3 and 1e-6 < length < 1e6:
+            return [x / length for x in v]
+    except (TypeError, ValueError):
+        pass
+    raise SystemExit('%s must be a direction like "+X", "-Z" or (0, 0, 1), not %r' % (what, value))
+
+
+def piece(name, shape, down=None, into=None, how="", colour=None):
+    """piece("Trigger", shape, down="-Y", into="-X", how="Drop it onto the pin") for the list called parts."""
+    p = Piece()
+    p.name = " ".join(str(name).split())[:40]
+    if not p.name:
+        raise SystemExit("Every piece needs a name")
+    p.shape, p.how, p.colour = shape, " ".join(str(how).split())[:200], colour
+    p.down, p.into = direction(down, "down of " + p.name), direction(into, "into of " + p.name)
+    if colour is not None and not is_colour(colour):
+        raise SystemExit("The colour of %s must look like #FFFFFF, not %r" % (p.name, colour))
+    return p
+
+
+def pieces(scope):
+    """The list called parts, if the script made a build out of pieces."""
+    found = scope.get("parts")
+    if not isinstance(found, (list, tuple)) or not any(isinstance(p, Piece) for p in found):
+        return []
+    if not all(isinstance(p, Piece) for p in found):
+        raise SystemExit("Everything in parts must be made with piece(name, shape, ...)")
+    if len(found) > 24:
+        raise SystemExit("parts has %d pieces; use at most 24" % len(found))
+    names = [p.name.lower() for p in found]
+    for n in names:
+        if names.count(n) > 1:
+            raise SystemExit("Two pieces are called %s; give each its own name" % n)
+    return list(found)
+
+
+def is_colour(c):
+    return isinstance(c, str) and len(c) == 7 and c[0] == "#" and all(x in "0123456789abcdefABCDEF" for x in c[1:])
+
+
+def describe(p, count):
+    return {"name": p.name, "count": count, "down": p.down, "into": p.into, "how": p.how, "colour": p.colour}
+
+
 def write_stl(vertices, triangles, to=None):
     with open(to or OUT, "wb") as f:
         f.write(b"\0" * 80 + struct.pack("<I", len(triangles)))
@@ -91,7 +149,7 @@ def colours(scope):
         raise SystemExit('paint must look like {"#FFFFFF": shape}')
     out = []
     for colour, shapes in list(wish.items())[:8]:
-        if not (isinstance(colour, str) and len(colour) == 7 and colour[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in colour[1:])):
+        if not is_colour(colour):
             raise SystemExit("paint colours must look like #FFFFFF, not %r" % (colour,))
         out.append((colour, list(shapes) if isinstance(shapes, (list, tuple)) else [shapes]))
     return out
@@ -106,16 +164,44 @@ def solid_of(shape):
     return shape
 
 
+def join_stl(shapes, to, diagonal):
+    """Writes shapes one after the other into one file and says how many triangles each has."""
+    from build123d import export_stl
+    bodies = []
+    for s in shapes:
+        export_stl(s, "part.stl", tolerance=min(0.05, diagonal / 2000), angular_tolerance=0.15)
+        with open("part.stl", "rb") as f:
+            bodies.append(f.read()[84:])
+        os.remove("part.stl")
+    with open(to, "wb") as f:
+        f.write(b"\0" * 80 + struct.pack("<I", sum(len(b) for b in bodies) // 50) + b"".join(bodies))
+    return [len(b) // 50 for b in bodies]
+
+
 def finish_cad(scope):
     from build123d import export_stl
-    shape = scope.get("result")
-    if shape is None:
-        raise SystemExit("The script must put the finished shape in a variable called result")
-    shape = solid_of(shape)
-    if not shape.solids():
-        raise SystemExit("result has no solid in it (volume is zero)")
-    diagonal = shape.bounding_box().diagonal
-    export_stl(shape, OUT, tolerance=min(0.05, diagonal / 2000), angular_tolerance=0.15)
+    build = pieces(scope)
+    if build:
+        solids = []
+        for p in build:
+            found = [s for s in solid_of(p.shape).solids() if s.volume > 0.01]
+            if len(found) != 1:
+                raise SystemExit("The piece %s is %s; each piece must be one connected solid" % (p.name, "%d separate solids" % len(found) if found else "empty"))
+            solids.append(found[0])
+        boxes = [s.bounding_box() for s in solids]
+        span = [max(getattr(b.max, c) for b in boxes) - min(getattr(b.min, c) for b in boxes) for c in "XYZ"]
+        diagonal = sum(x * x for x in span) ** 0.5
+        built = [describe(p, n) for p, n in zip(build, join_stl(solids, OUT, diagonal))]
+    else:
+        shape = scope.get("result")
+        if shape is None:
+            raise SystemExit("The script must put the finished shape in a variable called result")
+        shape = solid_of(shape)
+        if not shape.solids():
+            raise SystemExit("result has no solid in it (volume is zero)")
+        diagonal = shape.bounding_box().diagonal
+        export_stl(shape, OUT, tolerance=min(0.05, diagonal / 2000), angular_tolerance=0.15)
+        built = []
     done = []
     for colour, shapes in colours(scope):
         # A new list each time: joining shapes in a compound takes them out of the one they were in.
@@ -123,14 +209,8 @@ def finish_cad(scope):
         if not solids:
             raise SystemExit("The shape for paint %s is not a solid" % colour)
         done.append(colour)
-        with open("paint%d.stl" % len(done), "wb") as f:
-            parts = []
-            for s in solids:
-                export_stl(s, "part.stl", tolerance=min(0.05, diagonal / 2000), angular_tolerance=0.15)
-                parts.append(open("part.stl", "rb").read()[84:])
-                os.remove("part.stl")
-            f.write(b"\0" * 80 + struct.pack("<I", sum(len(p) for p in parts) // 50) + b"".join(parts))
-    return done
+        join_stl(solids, "paint%d.stl" % len(done), diagonal)
+    return done, built
 
 
 def clear_blender():
@@ -144,6 +224,7 @@ def clear_blender():
 def finish_blender(scope):
     import bmesh
     scene = bpy.context.scene
+    build = pieces(scope)
     if bpy.context.object and bpy.context.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     bpy.context.view_layer.update()
@@ -173,9 +254,6 @@ def finish_blender(scope):
             e.to_mesh_clear()
         return joined
 
-    joined = gather(wanted)
-    if not joined.faces:
-        raise SystemExit("The script left no solid objects in the scene")
     done = []
     for colour, objects in colours(scope):
         area = gather(objects)
@@ -187,6 +265,25 @@ def finish_blender(scope):
         done.append(colour)
         write_stl([tuple(v.co) for v in area.verts], [[v.index for v in f.verts] for f in area.faces], "paint%d.stl" % len(done))
         area.free()
+    # Gathered before anything is added to the scene for fusing.
+    each = [(p, gather(list(p.shape) if isinstance(p.shape, (list, tuple)) else [p.shape])) for p in build] or [(None, gather(wanted))]
+    vertices, triangles, built = [], [], []
+    for p, joined in each:
+        if not joined.faces:
+            raise SystemExit("The piece %s is empty" % p.name if p else "The script left no solid objects in the scene")
+        v, t = fuse(joined, 450_000 // len(each))
+        triangles += [[i + len(vertices) for i in tri] for tri in t]
+        vertices += v
+        if p:
+            built.append(describe(p, len(t)))
+    write_stl(vertices, triangles)
+    return done, built
+
+
+def fuse(joined, most):
+    """Turns overlapping shapes into one watertight skin. Returns its corners and triangles."""
+    import bmesh
+    scene = bpy.context.scene
     bmesh.ops.remove_doubles(joined, verts=joined.verts, dist=0.0005)
     joined.verts.index_update()
     islands, seen = 0, set()
@@ -219,9 +316,9 @@ def finish_blender(scope):
         bpy.context.view_layer.update()
     e = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
     count = len(e.data.polygons)
-    if count > 450_000:
+    if count > most:
         d = obj.modifiers.new("lighter", "DECIMATE")
-        d.ratio = 450_000 / count
+        d.ratio = most / count
         bpy.context.view_layer.update()
         e = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
     final = bmesh.new()
@@ -232,15 +329,14 @@ def finish_blender(scope):
         bmesh.ops.reverse_faces(final, faces=final.faces)
     final.verts.ensure_lookup_table()
     final.verts.index_update()
-    write_stl([tuple(v.co) for v in final.verts], [[v.index for v in f.verts] for f in final.faces])
-    return done
+    return [tuple(v.co) for v in final.verts], [[v.index for v in f.verts] for f in final.faces]
 
 
 def main():
     source = open(SCRIPT, encoding="utf8").read()
     tree = ast.parse(source, "model.py")
     guard(tree)
-    scope = {"__name__": "model", "params": params}
+    scope = {"__name__": "model", "params": params, "piece": piece}
     if IN_BLENDER:
         clear_blender()
         if BASE:
@@ -257,8 +353,9 @@ def main():
     safe["__import__"] = limited_import
     scope["__builtins__"] = safe
     exec(compile(tree, "model.py", "exec"), scope)
-    done = (finish_blender if IN_BLENDER else finish_cad)(scope)
-    json.dump({"params": specs, "paint": done}, open(INFO, "w", encoding="utf8"))
+    done, built = (finish_blender if IN_BLENDER else finish_cad)(scope)
+    with open(INFO, "w", encoding="utf8") as f:
+        json.dump({"params": specs, "paint": done, "parts": built}, f)
 
 
 try:

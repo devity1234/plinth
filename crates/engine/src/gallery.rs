@@ -33,6 +33,8 @@ pub struct Card {
     pub grams: f32,
     /// The gallery page this one builds on.
     pub remix_of: String,
+    /// The parts of a build, in the order in which their triangles are in the model.
+    pub parts: Vec<Component>,
     // Filled in by the gallery when it is published.
     pub author: String,
     pub url: String,
@@ -74,6 +76,7 @@ pub fn card(app: &App, id: &str, n: u32) -> Result<Card> {
         minutes: s.minutes,
         grams: s.grams,
         remix_of: d.source.as_ref().map(|s| s.url.clone()).unwrap_or_default(),
+        parts: v.build.clone(),
         ..Default::default()
     })
 }
@@ -155,6 +158,7 @@ pub fn open(app: &App, body: &[u8], url: Option<String>, pick: Option<Pick>) -> 
     links::suit(app, None, &mut options);
     let short = |s: &str, most: usize| s.chars().filter(|c| !c.is_control() || *c == '\n').take(most).collect::<String>().trim().to_string();
     let mut v = pipeline::blank_version(1, short(&card.prompt, 4000), Kind::Import, Engine::Import, pick, options);
+    v.build = parts(&card.parts, crate::mesh::stl_soup(&model)?.len());
     if let Some(p) = painted.and_then(|b| serde_json::from_slice::<paint::Paint>(&b).ok()) {
         // Only paint that is sound and belongs to exactly this model.
         if p.colours.iter().all(|c| paint::is_colour(c)) && p.colours.len() < 8 && p.check(crate::mesh::stl_soup(&model)?.len()).is_ok() {
@@ -169,6 +173,22 @@ pub fn open(app: &App, body: &[u8], url: Option<String>, pick: Option<Pick>) -> 
     let now = chrono::Utc::now();
     app.put_design(Design { id: id.clone(), title, created_at: now, updated_at: now, remixed_from: None, source, starred: false, versions: vec![v] })?;
     Ok(Some(id))
+}
+
+/// The list of parts from a package, or nothing when it does not describe this model. Then it is one piece.
+fn parts(list: &[Component], triangles: usize) -> Vec<Component> {
+    let way = |d: Option<crate::mesh::V3>| d.filter(|d| d.iter().all(|x| x.is_finite()) && (crate::mesh::dot(*d, *d) - 1.0).abs() < 0.01);
+    let clean = |s: &str, most: usize| s.chars().filter(|c| !c.is_control()).take(most).collect::<String>().trim().to_string();
+    if !(2..=24).contains(&list.len()) || list.iter().any(|c| c.count == 0) || list.iter().map(|c| c.count as usize).sum::<usize>() != triangles {
+        return vec![];
+    }
+    let mut from = 0;
+    list.iter().enumerate().map(|(i, c)| {
+        let name = Some(clean(&c.name, 40)).filter(|n| !n.is_empty()).unwrap_or(format!("Part {}", i + 1));
+        let c = Component { name, from, count: c.count, down: way(c.down), into: way(c.into), how: clean(&c.how, 200), colour: None };
+        from += c.count;
+        c
+    }).collect()
 }
 
 #[cfg(test)]
@@ -207,6 +227,16 @@ mod tests {
         // Somebody else's model can't be handed in as one's own.
         assert!(card(&app, &new, 1).is_err());
         assert!(open(&app, b"PK nonsense", None, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_strange_list_of_parts_is_left_out() {
+        let c = |name: &str, count: u32, into: [f32; 3]| Component { name: name.into(), from: 99, count, down: None, into: Some(into), how: "Push\u{7} it".into(), colour: Some("x".into()) };
+        let good = parts(&[c("Base", 12, [0., 0., -1.]), c(" ", 8, [f32::NAN, 0., 0.])], 20);
+        assert_eq!(good.iter().map(|c| (c.name.as_str(), c.from, c.into, c.how.as_str())).collect::<Vec<_>>(), [("Base", 0, Some([0., 0., -1.]), "Push it"), ("Part 2", 12, None, "Push it")]);
+        assert!(parts(&[c("Base", 12, [0., 0., 1.]), c("Lid", 9, [0., 0., 1.])], 20).is_empty());
+        assert!(parts(&[c("Base", u32::MAX, [0., 0., 1.]), c("Lid", 21, [0., 0., 1.])], 20).is_empty());
+        assert!(parts(&[c("Base", 20, [0., 0., 1.])], 20).is_empty());
     }
 
     #[test]

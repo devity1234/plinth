@@ -738,7 +738,7 @@ async fn file(State(app): S, Path((id, n, name)): Path<(String, u32, String)>, Q
         Some((i, f)) => queue::plate_dir(app.folder(&d.id, n), Some(i)).join(f),
         None => app.folder(&d.id, n).join(&name),
     };
-    if !(of_plate || ["model.stl", "thumb.png", "print.gcode", "model.py", "paint.json"].contains(&name.as_str()) || view(&name) || reference(&name)) {
+    if !(of_plate || ["model.stl", "together.stl", "thumb.png", "print.gcode", "model.py", "paint.json"].contains(&name.as_str()) || view(&name) || reference(&name)) {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     let Ok(f) = tokio::fs::File::open(path).await else { return Ok(StatusCode::NOT_FOUND.into_response()) };
@@ -804,9 +804,12 @@ struct Enqueue {
     printer: String,
     #[serde(default)]
     copies: Option<u32>,
+    /// Only this plate of a print that takes several.
+    #[serde(default)]
+    plate: Option<u32>,
 }
 async fn enqueue(State(app): S, Json(e): Json<Enqueue>) -> Answer {
-    queue::add(&app, &e.design, e.version, &e.printer, e.copies.unwrap_or(1), None)?;
+    queue::add(&app, &e.design, e.version, &e.printer, e.copies.unwrap_or(1), e.plate)?;
     done()
 }
 async fn move_job(State(app): S, Path(id): Path<String>, Json(b): Json<Value>) -> Answer {

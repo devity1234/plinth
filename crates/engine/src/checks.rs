@@ -20,7 +20,7 @@ pub struct Check {
     pub detail: String,
 }
 
-fn check(name: &str, level: Level, detail: impl Into<String>) -> Check {
+pub fn check(name: &str, level: Level, detail: impl Into<String>) -> Check {
     Check { name: name.into(), level, detail: detail.into() }
 }
 pub fn failed(checks: &[Check]) -> bool {
@@ -336,7 +336,7 @@ fn hang(m: &Mesh, bvh: &Bvh, area: f32, strict: bool) -> (Hang, Option<String>) 
 }
 
 /// Says in words where on a model a few points are.
-fn place(points: &[V3], lo: V3, hi: V3) -> String {
+pub fn place(points: &[V3], lo: V3, hi: V3) -> String {
     let mid = [0, 1, 2].map(|i| points.iter().map(|p| p[i]).sum::<f32>() / points.len().max(1) as f32);
     let word = |i: usize, low: &'static str, high: &'static str| match (mid[i] - lo[i]) / (hi[i] - lo[i]).max(0.01) {
         x if x < 0.38 => Some(low),

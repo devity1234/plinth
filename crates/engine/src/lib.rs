@@ -7,6 +7,7 @@ pub mod checks;
 pub mod cloud;
 pub mod connect;
 pub mod devices;
+pub mod fit;
 pub mod gallery;
 pub mod journal;
 pub mod links;

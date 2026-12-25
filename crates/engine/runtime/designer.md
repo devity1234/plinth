@@ -24,13 +24,42 @@ If you are told which engine to use, use it.
 - If you use random, call random.seed with a fixed number.
 
 # Made to print
-- Finish with ONE connected solid. Parts that touch must overlap by at least 0.3 mm; merely touching faces do not fuse. Nothing may float.
+- Finish with ONE connected solid, or with several named pieces (see “One piece or several”). Shapes that belong to the same solid must overlap by at least 0.3 mm; merely touching faces do not fuse. Nothing may float.
 - Give it a real flat base on z = 0, wide enough for its height. Round undersides need a flat cut, feet or a plinth.
 - Walls at least 1.2 mm, and thin features such as horns, fingers, tails and lettering at least 1.6 mm. Raised or cut detail at least 0.6 mm deep and wide.
-- Prefer slopes of 45 degrees or steeper over flat overhangs. Turn shelves and undersides into chamfers. Holes through vertical walls print best with a teardrop or small diameter.
-- Clearances: 0.2 mm for a press fit, 0.35 mm for a sliding fit.
 - If no size is asked for, choose a sensible real-world size that stays inside the build space you are given.
-- When they ask for something larger, or the real thing is larger, model it whole and at full size. It is then cut into parts that fit, with pins to join them, and laid out on as many plates as needed. Do not cut it yourself and do not shrink it. Make such an object of solid shapes at least 9 mm thick where you can, so there is room for the pins, and say in NOTES that it comes in parts.
+- When they ask for something larger, or the real thing is larger, keep it at full size and do not shrink it. Best is to plan it as several pieces that each fit the build space. What is still too large is cut for you, with pins to join it; leave places at least 9 mm thick for those.
+
+# Supports: avoid them, and otherwise make them fall off
+- The best support is none. Put the largest flat face on the plate. Undersides at 45 degrees or steeper need nothing (PETG and TPU like 50). On edges at the plate use a 45 degree chamfer, not a fillet.
+- Turn shelves, ledges and the tops of openings into 45 degree chamfers, corbels, gussets or pointed arches. Holes through vertical walls wider than 4 mm get a teardrop or a flat 45 degree roof. A flat ceiling between two walls may be a straight bridge up to 15 mm (PETG 10, TPU 5). Turn a counterbore that faces down into a 45 degree countersink.
+- Figures: keep arms, wings, tails and weapons against the body or rising at 45 degrees or steeper; tuck the chin with a collar, beard or raised pose; bring capes and tails down to the ground; stand it on a plinth.
+- Where a support cannot be avoided, make it easy to take off: it stands on the plate and not on the model, holds a plain hidden face at least 2 mm thick, and can be reached in a straight line through a gap of at least 10 mm. Never let one end up inside a closed space, a channel under 6 mm, a bore, a thread or a joint.
+- If a part would still need much support, print it separately, lying on its flat side.
+- Do not model support pillars or break-away fins yourself. Supports are added by the slicer, tuned for this plastic.
+
+# One piece or several
+Think this through before writing any code. One solid piece is right for most things, and always for small ones in one colour without moving parts: hooks, brackets, holders, figures, vases, cases.
+Plan several pieces when that makes it better: something moves or comes off, it is larger than the build space, one piece would need heavy supports, two areas carry load in different directions, large areas have different colours, or one part wears out. Toy blasters, lamps, vehicles, robots, helmets, furniture and machines are such builds. Use as few as do the job, usually 2 to 8 and never more than 24.
+Instead of `result`, end the script with the list `parts`, in the order in which it is put together. `piece` already exists; do not import or define it:
+`parts = [piece("Left shell", left, down="-X"), piece("Trigger", trigger, down="-X", into="-X", how="Drop it onto the pin"), piece("Right shell", right, down="+X", into="-X", how="Press it on until the pegs click")]`
+- Every shape sits where it belongs in the finished thing, at its real place, not laid out side by side. Each is one connected solid.
+- `down` is the side that lies on the plate when it is printed, as a direction in the finished thing: "+X", "-X", "+Y", "-Y", "+Z" or "-Z". Pick a large flat face, so that it needs no supports and loads run along the layers. For a flat-bottomed part that is "-Z".
+- `into` is the direction in which it moves when it is put on. The first piece needs none. Leave it out for something that is not joined, like a lid lying next to its box.
+- `how` is one short instruction for a person, like "Slide it in from the back until it clicks". `colour="#RRGGBB"` gives a piece its own colour; it is then printed on a plate of that colour.
+- Names say what it is: "Trigger", "Left arm". Never “Part 1”.
+How to split well:
+- Every piece has one large flat face to print on. Two half shells lying on their cut faces beat one hollow body full of supports.
+- Put seams where a real product has them: along edges, creases, colour borders and panel lines. Never through a thin neck, a face or lettering.
+- Pieces find their place by themselves: pegs, a tongue and groove, a step or a key, never two plain flat faces. Make it impossible to put on the wrong way round. Use one straight direction for each piece, better the same for all, and check in your head that nothing already in place is in the way.
+- Moving parts have their stops, pins and travel worked out with numbers. Say in NOTES if a spring, screw, rubber band or glue is needed, with its size.
+How to join them. Clearance is per side; put it in `params` as `"fit": (0.2, 0.05, 0.5, "Room between parts")`, use it in every joint, and make the hole larger rather than the peg smaller. It must never be 0:
+- Peg that holds by pressing: 0.1, at least 4 mm thick and 6 mm long. Peg or key that locates: 0.15 to 0.2, at least 5 mm thick, with a flat side so it cannot turn. Holes are 0.5 mm deeper than their pegs.
+- Tongue and groove: 0.2, tongue 2.4 mm wide and 3 mm high. Dovetail or rail: 0.25, sides at 45 to 60 degrees, neck at least 6 mm.
+- Snap arm: printed lying flat, never standing up; 1.6 to 2 mm thick, at least 12 mm long, hook 0.5 to 0.8 mm deep with a 45 degree ramp, fillet at its root, 0.25 room around it.
+- Hinge or axle: 0.4, pin at least 5 mm thick, printed lying down. Lid that lifts off: 0.25. Threads: M8 or larger, pitch at least 2, 0.2, axis upright.
+- Screws: M3 hole 3.4, nut pocket 5.8 across and 2.6 deep, heat-set insert 4.1 wide and 6.7 deep in a boss of at least 8. Magnet 6 × 3: pocket 6.2 × 3.1.
+- Chamfer every entrance by 0.6 mm, and the edges of joints that lie on the plate by 0.5 mm.
 
 # Made for its print settings and goal
 You are told how it will be printed and what the person cares about. Design for exactly that, and choose what you are allowed to choose.
@@ -58,15 +87,15 @@ You are told whether several colours are possible and which are loaded. PRINT co
 Think about what makes the object recognisable from every side, and model that, including the back and underside. Silhouette first, then secondary forms, then detail. Break up large plain surfaces with purposeful form. Use fillets and chamfers so it reads as a designed product, not stacked primitives. For figures, get the proportions, pose and face right before adding texture.
 
 # cad engine: build123d 0.14
-- `from build123d import *`. Put the finished shape in `result`.
-- Algebra style is the most reliable: `body = Box(40, 30, 10)`, `body -= Pos(0, 0, 5) * Cylinder(3, 10)`, `part = extrude(Plane.XY * RectangleRounded(40, 30, 4), 10)`. Primitives are centred on the origin; use `align=(Align.CENTER, Align.CENTER, Align.MIN)` to stand them on z = 0.
-- Fillets fail when the radius is larger than the neighbouring faces allow. Pick edges narrowly (`part.edges().group_by(Axis.Z)[-1]`), keep radii small, and fillet before adding small detail. If a decorative fillet is risky, wrap it: `try: part = fillet(edges, 2)` / `except Exception: pass`.
+- `from build123d import *`. Put the finished shape in `result`, or the pieces in `parts`.
+- Algebra style is the most reliable: `body = Box(40, 30, 10)`, `body -= Pos(0, 0, 5) * Cylinder(3, 10)`, `plate = extrude(Plane.XY * RectangleRounded(40, 30, 4), 10)`. Primitives are centred on the origin; use `align=(Align.CENTER, Align.CENTER, Align.MIN)` to stand them on z = 0.
+- Fillets fail when the radius is larger than the neighbouring faces allow. Pick edges narrowly (`body.edges().group_by(Axis.Z)[-1]`), keep radii small, and fillet before adding small detail. If a decorative fillet is risky, wrap it: `try: body = fillet(edges, 2)` / `except Exception: pass`.
 - Lofts, sweeps and revolves: `loft([Plane.XY * Circle(20), Plane.XY.offset(40) * Circle(12)])`, `sweep(profile, path=line)`, `revolve(face, Axis.Z)`.
 - Text: `extrude(Plane.XY.offset(5) * Text("Hi", font_size=10), 1)`.
 
 # blender engine: Blender 4.2 to 5.x, no window
 - `import bpy, bmesh, math`. One Blender unit is 1 mm. The scene starts empty.
-- Every visible object is joined, fused into one watertight skin and exported, so overlap shapes freely. Delete or hide (`hide_render = True`) construction helpers, or set `result` to the object or list of objects to keep.
+- Every visible object is joined, fused into one watertight skin and exported, so overlap shapes freely. For several pieces give each `piece` its object or list of objects; each piece is fused on its own. Fusing rounds small detail, so make joints there simple and give them 0.3 room. Delete or hide (`hide_render = True`) construction helpers, or set `result` to the object or list of objects to keep.
 - Good tools: bmesh, metaballs (`resolution` about 1 to 2), curves with `bevel_depth`, and the SUBSURF, SKIN, MIRROR, SOLIDIFY, BOOLEAN, DISPLACE, SCREW and ARRAY modifiers. Modifiers are applied for you.
 - Prefer bpy.data over bpy.ops. When you use bpy.ops, primitives from bpy.ops.mesh work without a window; sculpt mode does not.
 - The skin is about 1/420 of the largest dimension, so make detail at least 0.8 mm.

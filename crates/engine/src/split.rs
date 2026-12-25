@@ -1,7 +1,7 @@
-//! Cuts a model that is larger than the printer into parts that fit, makes holes for loose pins that line the parts
-//! up again, and lays everything out on as few plates as it can.
+//! Turns a model into plates of parts: lays every part on its best side, cuts what is larger than the printer into
+//! parts that fit, with holes for loose pins that line them up again, and works out how it all goes together.
 
-use crate::{mesh::*, paint};
+use crate::{mesh::*, model::Step, paint};
 use anyhow::{bail, Result};
 use spade::{ConstrainedDelaunayTriangulation as Cdt, HasPosition, Point2, Triangulation};
 use std::collections::{BTreeMap, HashMap};
@@ -21,19 +21,71 @@ const ROUND: usize = 24;
 
 type P2 = [f64; 2];
 
+/// One solid that has to be printed, as it sits in the finished thing.
+#[derive(Default)]
+pub struct Whole {
+    pub name: String,
+    pub soup: Vec<[V3; 3]>,
+    /// Paint codes by triangle.
+    pub codes: BTreeMap<u32, String>,
+    /// The side that lies on the plate, as a direction. None leaves it as it stands.
+    pub down: Option<V3>,
+    /// Which way it moves when it is put on, and what to do then.
+    pub into: V3,
+    pub how: String,
+}
+
+#[derive(Default)]
 pub struct Plate {
     pub soup: Vec<[V3; 3]>,
     /// Paint codes by triangle, as in paint.json.
     pub codes: BTreeMap<u32, String>,
     /// The parts on it as they lie there, without the pins.
     pub parts: Vec<Mesh>,
+    /// Their numbers in `Cut::items`.
+    pub items: Vec<u32>,
+    /// The colour when everything on it has the same one: 0 is the model's own, 1 the first painted one.
+    pub ink: Option<u8>,
+}
+/// A part where it belongs in the finished thing.
+pub struct Placed {
+    pub name: String,
+    pub soup: Vec<[V3; 3]>,
+    pub ink: Option<u8>,
 }
 pub struct Cut {
     pub plates: Vec<Plate>,
+    pub items: Vec<Placed>,
+    pub steps: Vec<Step>,
     pub parts: usize,
     pub pins: usize,
     /// Places where two parts meet without room for a pin.
     pub plain: usize,
+}
+
+type Turn = [V3; 3];
+fn times(r: &Turn, p: V3) -> V3 {
+    r.map(|row| dot(row, p))
+}
+/// Where a part belongs: `turn` and then `off` take it from where it is now to its place in the finished thing.
+#[derive(Clone)]
+struct Home {
+    turn: Turn,
+    off: V3,
+}
+impl Default for Home {
+    fn default() -> Self {
+        Home { turn: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], off: [0.0; 3] }
+    }
+}
+
+/// The turn that brings a direction to point straight down. Quarter turns come out exact.
+pub fn lay(down: V3) -> Turn {
+    let z = norm(down).map(|x| if x == 0.0 { 0.0 } else { -x });
+    // Keep the left-right direction where that is possible, so things lie on the plate the way people picture them.
+    let near = if z[0].abs() < 0.9 { [1., 0., 0.] } else { [0., 1., 0.] };
+    let x = norm(sub(near, z.map(|c| c * dot(near, z))));
+    [x, cross(z, x), z]
 }
 
 /// A solid with its paint, by triangle number.
@@ -41,6 +93,10 @@ pub struct Cut {
 struct Piece {
     m: Mesh,
     codes: HashMap<u32, String>,
+    home: Home,
+    /// Which part it came from, and which piece of it, counted along x, y and z before anything was turned.
+    whole: usize,
+    cell: [usize; 3],
 }
 type Loose = Vec<([V3; 3], Option<String>)>;
 
@@ -49,14 +105,44 @@ impl Piece {
         let tris: Vec<_> = soup.iter().map(|x| x.0).collect();
         let (m, kept) = Mesh::from_soup_kept(&tris);
         let codes = kept.iter().enumerate().filter_map(|(new, old)| Some((new as u32, soup[*old as usize].1.clone()?))).collect();
-        Piece { m, codes }
+        Piece { m, codes, ..Default::default() }
+    }
+    /// Moves it, and remembers the way back.
+    fn shift(&mut self, r: &Turn, off: V3) {
+        for p in &mut self.m.v {
+            let q = times(r, *p);
+            *p = [0, 1, 2].map(|i| q[i] + off[i]);
+        }
+        // Backwards: off with the shift, then the turn undone, then what was there before.
+        let t = &self.home.turn;
+        let turn = [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| t[i][k] * r[j][k]).sum::<f32>()));
+        let back = times(&turn, off);
+        self.home = Home { off: sub(self.home.off, back), turn };
+    }
+    fn settle(&mut self) {
+        let (lo, hi) = self.m.bounds();
+        self.shift(&Home::default().turn, [-(lo[0] + hi[0]) / 2.0, -(lo[1] + hi[1]) / 2.0, -lo[2]]);
     }
     fn turn(&mut self, degrees: f32) {
         let (s, c) = degrees.to_radians().sin_cos();
-        for p in &mut self.m.v {
-            *p = [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]];
+        self.shift(&[[c, -s, 0.], [s, c, 0.], [0., 0., 1.]], [0.0; 3]);
+        self.settle();
+    }
+    fn placed(&self) -> Vec<[V3; 3]> {
+        let v: Vec<V3> = self.m.v.iter().map(|p| { let q = times(&self.home.turn, *p); [0, 1, 2].map(|i| q[i] + self.home.off[i]) }).collect();
+        self.m.t.iter().map(|t| t.map(|i| v[i as usize])).collect()
+    }
+    /// The colour, when it has only one.
+    fn ink(&self) -> Option<u8> {
+        if self.codes.is_empty() {
+            return Some(0);
         }
-        self.m.settle();
+        let c = paint::plain(self.codes.values().next()?)?;
+        (self.codes.len() == self.m.t.len() && self.codes.values().all(|x| paint::plain(x) == Some(c))).then_some(c as u8)
+    }
+    /// The same piece without its share of a turn, for the pieces made from it.
+    fn like(&self, m: Piece) -> Piece {
+        Piece { home: self.home.clone(), whole: self.whole, cell: self.cell, ..m }
     }
 }
 
@@ -74,9 +160,155 @@ pub fn too_many(parts: usize) -> bool {
     parts > MOST
 }
 
-pub fn split(soup: &[[V3; 3]], codes: &BTreeMap<u32, String>, room: V3) -> Result<Cut> {
-    let mut all = Piece::weld(soup.iter().enumerate().map(|(i, t)| (*t, codes.get(&(i as u32)).cloned())).collect());
-    all.m.settle();
+/// Everything the printer needs for these parts. `apart` gives every part a plate of its own.
+pub fn split(wholes: Vec<Whole>, bed: V3, apart: bool) -> Result<Cut> {
+    let mut parts: Vec<Piece> = vec![];
+    // Pins lie with the part they belong to, so they come in its colour.
+    let mut pins: Vec<(usize, Piece)> = vec![];
+    let mut plain = 0;
+    let (mut names, mut steps) = (vec![], vec![]);
+    for (w, whole) in wholes.iter().enumerate() {
+        let mut all = Piece::weld(whole.soup.iter().enumerate().map(|(i, t)| (*t, whole.codes.get(&(i as u32)).cloned())).collect());
+        all.whole = w;
+        if let Some(d) = whole.down {
+            all.shift(&lay(d), [0.0; 3]);
+        }
+        all.settle();
+        let one_colour = all.ink().is_some();
+        let room = room(bed, if one_colour { 1 } else { 2 });
+        let size = all.m.size();
+        let (made, holes, bare) = if (0..3).all(|i| size[i] <= room[i]) || one_colour && (0..3).all(|i| size[i] <= bed[i]) {
+            (vec![all], [0, 0], 0)
+        } else {
+            to_size(all, room).map_err(|e| if whole.name.is_empty() { e } else { e.context(whole.name.clone()) })?
+        };
+        plain += bare;
+        let first = parts.len();
+        for (k, n) in holes.iter().enumerate() {
+            pins.extend((0..*n).map(|_| (first, pin(HOLES[k]))));
+        }
+        let glued = holes == [0, 0];
+        join(&made, whole, first, glued, &mut names, &mut steps);
+        parts.extend(made);
+    }
+    if parts.is_empty() {
+        bail!("This model could not be cut into parts. Try it a little smaller, or ask the AI for a simpler shape.");
+    }
+    let items: Vec<Placed> = parts.iter().zip(names).map(|(p, name)| Placed { name, soup: p.placed(), ink: p.ink() }).collect();
+    let (count, pin_count) = (parts.len(), pins.len());
+    // One colour per plate where parts have only one, so nothing is wasted on cleaning nozzles.
+    let mut groups: Vec<(Option<u8>, Vec<(Piece, Option<u32>)>)> = vec![];
+    let first_of: Vec<_> = pins.into_iter().map(|(i, p)| (items[i].ink, i, p)).collect();
+    for (i, p) in parts.into_iter().enumerate() {
+        let ink = items[i].ink;
+        let at = groups.iter().position(|g| g.0 == ink && !apart).unwrap_or_else(|| {
+            groups.push((ink, vec![]));
+            groups.len() - 1
+        });
+        groups[at].1.push((p, Some(i as u32)));
+    }
+    for (ink, i, p) in first_of {
+        let at = groups.iter().position(|g| if apart { g.1.iter().any(|x| x.1 == Some(i as u32)) } else { g.0 == ink }).unwrap_or(0);
+        groups[at].1.push((p, None));
+    }
+    let mut plates = vec![];
+    for (ink, mut list) in groups {
+        // Large ones first, and the pins into whatever gaps are left.
+        list.sort_by(|a, b| (a.1.is_none(), area(&b.0.m)).partial_cmp(&(b.1.is_none(), area(&a.0.m))).unwrap_or(std::cmp::Ordering::Equal));
+        let made = lay_out(list, room(bed, if ink.is_some() { 1 } else { 2 }))?;
+        plates.extend(made.into_iter().map(|p| Plate { ink, ..p }));
+    }
+    // In the order in which they are needed.
+    plates.sort_by_key(|p| p.items.iter().min().copied().unwrap_or(u32::MAX));
+    Ok(Cut { plates, items, steps, parts: count, pins: pin_count, plain })
+}
+
+/// Names the pieces of one part and says how they go together, and then onto what is already there.
+fn join(made: &[Piece], whole: &Whole, first: usize, glued: bool, names: &mut Vec<String>, steps: &mut Vec<Step>) {
+    let most = [0, 1, 2].map(|a| made.iter().map(|p| p.cell[a]).max().unwrap_or(0) + 1);
+    // Cells are counted along the axes the part had when it was cut. Which ones are those in the finished thing?
+    let turn = made.first().map_or(Home::default().turn, |p| p.home.turn);
+    let way = |a: usize| {
+        let to = [turn[0][a], turn[1][a], turn[2][a]];
+        let i = (0..3).max_by(|x, y| to[*x].abs().total_cmp(&to[*y].abs())).unwrap_or(a);
+        (i, to[i] >= 0.0, to)
+    };
+    let word = |p: &Piece| {
+        let mut w = [None, None, None];
+        for a in (0..3).filter(|a| most[*a] > 1) {
+            let (i, up, _) = way(a);
+            let k = if up { p.cell[a] } else { most[a] - 1 - p.cell[a] };
+            let list = [["left", "middle", "right"], ["front", "middle", "back"], ["bottom", "middle", "top"]][i];
+            w[i] = Some(match (most[a], k) {
+                (_, 0) => list[0].to_string(),
+                (n, k) if k + 1 == n => list[2].to_string(),
+                (3, _) => list[1].to_string(),
+                (_, k) => format!("{} {}", ["column", "row", "level"][i], k + 1),
+            });
+        }
+        let [x, y, z] = w;
+        let place = [z, y, x].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        match (whole.name.is_empty(), place.is_empty()) {
+            (true, true) => "Model".to_string(),
+            (true, false) => place[..1].to_uppercase() + &place[1..],
+            (false, true) => whole.name.clone(),
+            (false, false) => format!("{}, {place}", whole.name),
+        }
+    };
+    let words: Vec<String> = made.iter().map(word).collect();
+    for (i, w) in words.iter().enumerate() {
+        // Pieces of the same corner that no longer hang together, like two legs.
+        let same = words.iter().filter(|x| *x == w).count();
+        names.push(if same > 1 { format!("{w} {}", words[..i].iter().filter(|x| *x == w).count() + 1) } else { w.clone() });
+    }
+    let all: Vec<u32> = (0..made.len() as u32).map(|i| first as u32 + i).collect();
+    let start = steps.is_empty();
+    if made.len() == 1 {
+        steps.push(Step { moves: all, into: if start { [0.0; 3] } else { whole.into }, how: whole.how.clone() });
+        return;
+    }
+    // Rows first, then rows to layers, then layers on top of each other: pins only go in one way at a time.
+    let how = if glued { "Glue it on" } else { "Put the pins in the holes and push it on" };
+    let pick = |f: &dyn Fn([usize; 3]) -> bool| -> Vec<u32> { made.iter().zip(&all).filter(|(p, _)| f(p.cell)).map(|x| *x.1).collect() };
+    let mut add = |moves: Vec<u32>, a: usize, first: bool| {
+        if !moves.is_empty() {
+            let to = way(a).2;
+            steps.push(Step { moves, into: if first { [0.0; 3] } else { to.map(|x| if x == 0.0 { 0.0 } else { -x }) }, how: if first { String::new() } else { how.into() } });
+        }
+    };
+    for z in 0..most[2] {
+        let level = made.iter().filter(|p| p.cell[2] == z).count();
+        for y in 0..most[1] {
+            // One that is alone goes straight to its place instead of being started as a group.
+            let row = made.iter().filter(|p| p.cell[2] == z && p.cell[1] == y).count();
+            if z > 0 && level == 1 || y > 0 && row == 1 {
+                if level > 1 {
+                    add(pick(&|c| c[1] == y && c[2] == z), 1, false);
+                }
+                continue;
+            }
+            let mut begun = false;
+            for x in 0..most[0] {
+                let moves = pick(&|c| c == [x, y, z]);
+                let some = !moves.is_empty();
+                add(moves, 0, !begun);
+                begun |= some;
+            }
+            if y > 0 {
+                add(pick(&|c| c[1] == y && c[2] == z), 1, false);
+            }
+        }
+        if z > 0 {
+            add(pick(&|c| c[2] == z), 2, false);
+        }
+    }
+    if !start {
+        steps.push(Step { moves: all, into: whole.into, how: whole.how.clone() });
+    }
+}
+
+/// Turns or cuts one part until it fits.
+fn to_size(mut all: Piece, room: V3) -> Result<(Vec<Piece>, [usize; 2], usize)> {
     let (mut pins, mut plain) = ([0usize; 2], 0);
     let mut pieces = vec![];
     if let Some(degrees) = turn_to_fit(&all.m, room) {
@@ -98,14 +330,19 @@ pub fn split(soup: &[[V3; 3]], codes: &BTreeMap<u32, String>, room: V3) -> Resul
             let ahead: Vec<(usize, f32)> = (a + 1..3).flat_map(|b| planes[b].iter().map(move |d| (b, *d))).collect();
             for &d in &planes[a] {
                 let mut next = vec![];
-                for p in pieces {
+                for mut p in pieces {
                     let (lo, hi) = p.m.bounds();
                     if lo[a] >= d || hi[a] <= d {
+                        p.cell[a] += usize::from(lo[a] >= d);
                         next.push(p);
                         continue;
                     }
                     let c = cut(&p, a, d, &ahead);
-                    next.extend(c.sides.into_iter().filter(|p| !p.m.t.is_empty()));
+                    for (side, half) in c.sides.into_iter().enumerate().filter(|x| !x.1.m.t.is_empty()) {
+                        let mut half = p.like(half);
+                        half.cell[a] += side;
+                        next.push(half);
+                    }
                     plain += c.plain;
                     for k in c.pins {
                         pins[k] += 1;
@@ -119,17 +356,7 @@ pub fn split(soup: &[[V3; 3]], codes: &BTreeMap<u32, String>, room: V3) -> Resul
     if parts.len() > 1 {
         parts.iter_mut().for_each(|p| stand(p, room));
     }
-    if parts.is_empty() {
-        bail!("This model could not be cut into parts. Try it a little smaller, or ask the AI for a simpler shape.");
-    }
-    let count = parts.len();
-    let mut items: Vec<(Piece, bool)> = parts.into_iter().map(|p| (p, true)).collect();
-    // Large ones first, and the pins into whatever gaps are left.
-    items.sort_by(|a, b| area(&b.0.m).total_cmp(&area(&a.0.m)));
-    for (k, n) in pins.iter().enumerate() {
-        items.extend((0..*n).map(|_| (pin(HOLES[k]), false)));
-    }
-    Ok(Cut { plates: lay_out(items, room)?, parts: count, pins: pins.iter().sum(), plain })
+    Ok((parts, pins, plain))
 }
 
 fn area(m: &Mesh) -> f32 {
@@ -506,7 +733,7 @@ fn pin((r, deep): (f32, f32)) -> Piece {
             t.extend([[at(0, half), at(i, half), at(i + 1, half)], [at(0, -half), at(i + 1, -half), at(i, -half)]]);
         }
     }
-    Piece { m: Mesh::from_soup(&t), codes: Default::default() }
+    Piece { m: Mesh::from_soup(&t), ..Default::default() }
 }
 
 /// Bits that no longer hang together after the cuts are parts of their own, like the four legs of a table.
@@ -551,7 +778,7 @@ fn separate(p: Piece) -> Vec<Piece> {
         out.entry(group[*s as usize]).or_default().push((p.m.tri(t), p.codes.get(&(i as u32)).cloned()));
     }
     // Dust from a cut along a face is not a part.
-    out.into_values().map(Piece::weld).filter(|p| p.m.volume().0.abs() > 2.0).collect()
+    out.into_values().map(|l| p.like(Piece::weld(l))).filter(|p| p.m.volume().0.abs() > 2.0).collect()
 }
 
 /// Lays a part on its best flat side when it would rest on an edge or stand like a pole. Cuts always leave one.
@@ -593,15 +820,14 @@ fn stand(p: &mut Piece, room: V3) {
         return;
     }
     let best = (0..6).filter(|i| all[*i].2).max_by(|a, b| (all[*a].1, all[*a].0).partial_cmp(&(all[*b].1, all[*b].0)).unwrap()).unwrap_or(0);
-    for q in &mut p.m.v {
-        *q = WAYS[best].map(|(a, dir)| q[a] * dir);
-    }
+    let turn = WAYS[best].map(|(a, dir)| { let mut row = [0.0; 3]; row[a] = dir; row });
+    p.shift(&turn, [0.0; 3]);
 }
 
-/// Puts parts on plates: each into the lowest free corner of the first plate that has one.
-fn lay_out(items: Vec<(Piece, bool)>, room: V3) -> Result<Vec<Plate>> {
+/// Puts parts on plates: each into the lowest free corner of the first plate that has one. Pins have no number.
+fn lay_out(items: Vec<(Piece, Option<u32>)>, room: V3) -> Result<Vec<Plate>> {
     let mut plates: Vec<(Plate, Vec<[f32; 4]>)> = vec![];
-    for (mut p, part) in items {
+    for (mut p, item) in items {
         let spot = |taken: &[[f32; 4]], w: f32, d: f32| {
             let xs = std::iter::once(0.0).chain(taken.iter().map(|t| t[0] + t[2] + GAP));
             let ys: Vec<f32> = std::iter::once(0.0).chain(taken.iter().map(|t| t[1] + t[3] + GAP)).collect();
@@ -611,21 +837,24 @@ fn lay_out(items: Vec<(Piece, bool)>, room: V3) -> Result<Vec<Plate>> {
         };
         let s = p.m.size();
         if plates.is_empty() {
-            plates.push((Plate { soup: vec![], codes: Default::default(), parts: vec![] }, vec![]));
+            plates.push(Default::default());
         }
         let find = |taken: &[[f32; 4]]| spot(taken, s[0], s[1]).map(|x| (x, false)).or_else(|| spot(taken, s[1], s[0]).map(|x| (x, true)));
         let (at, ((x, y), turned)) = match plates.iter().enumerate().find_map(|(i, q)| Some((i, find(&q.1)?))) {
             Some(x) => x,
             None => {
-                let Some(x) = find(&[]) else { bail!("A part came out larger than the plate") };
-                plates.push((Plate { soup: vec![], codes: Default::default(), parts: vec![] }, vec![]));
+                // One that needs the space for the brim as well gets the plate for itself.
+                let x = find(&[]).unwrap_or(((0.0, 0.0), false));
+                if !plates[plates.len() - 1].1.is_empty() {
+                    plates.push(Default::default());
+                }
                 (plates.len() - 1, x)
             }
         };
         if turned {
             p.turn(90.0);
         }
-        p.m.settle();
+        p.settle();
         let s = p.m.size();
         for v in &mut p.m.v {
             (v[0], v[1]) = (v[0] + x + s[0] / 2.0, v[1] + y + s[1] / 2.0);
@@ -635,8 +864,9 @@ fn lay_out(items: Vec<(Piece, bool)>, room: V3) -> Result<Vec<Plate>> {
         plate.soup.extend(p.m.t.iter().map(|t| p.m.tri(t)));
         plate.codes.extend(p.codes.into_iter().map(|(i, c)| (first + i, c)));
         taken.push([x, y, s[0], s[1]]);
-        if part {
+        if let Some(i) = item {
             plate.parts.push(p.m);
+            plate.items.push(i);
         }
     }
     Ok(plates.into_iter().map(|p| p.0).collect())
@@ -647,7 +877,11 @@ mod tests {
     use super::*;
     use crate::{checks::{failed, mesh_checks}, mesh::shapes::cuboid};
 
+    const BED: V3 = [264.0, 264.0, 270.0];
     const ROOM: V3 = [252.0, 252.0, 269.5];
+    fn one(soup: &[[V3; 3]], codes: &BTreeMap<u32, String>) -> Result<Cut> {
+        split(vec![Whole { soup: soup.to_vec(), codes: codes.clone(), ..Default::default() }], BED, false)
+    }
     fn volume(c: &Cut) -> f64 {
         c.plates.iter().map(|p| Mesh::from_soup(&p.soup).volume().0).sum()
     }
@@ -669,7 +903,7 @@ mod tests {
 
     #[test]
     fn a_big_box_becomes_parts_that_fit_and_nothing_is_lost() {
-        let c = split(&cuboid([0.; 3], [600., 300., 40.]), &Default::default(), ROOM).unwrap();
+        let c = one(&cuboid([0.; 3], [600., 300., 40.]), &Default::default()).unwrap();
         assert_eq!((c.parts, c.plain), (6, 0));
         // Two cuts across one way and one the other: seven faces between parts, each with pins.
         assert!(c.pins >= 14, "{}", c.pins);
@@ -680,7 +914,7 @@ mod tests {
 
     #[test]
     fn a_long_thin_one_is_only_turned() {
-        let c = split(&cuboid([0.; 3], [330., 12., 8.]), &Default::default(), ROOM).unwrap();
+        let c = one(&cuboid([0.; 3], [330., 12., 8.]), &Default::default()).unwrap();
         assert_eq!((c.parts, c.pins, c.plates.len()), (1, 0, 1));
         sound(&c);
     }
@@ -690,7 +924,7 @@ mod tests {
         // A square tube with 1.6 mm walls, 500 mm tall: a hole in the cut, and no room for pins.
         let mut t = cuboid([0.; 3], [80., 80., 500.]);
         t.extend(cuboid([1.6, 1.6, 1.6], [78.4, 78.4, 498.4]).into_iter().map(|[a, b, c]| [a, c, b]));
-        let c = split(&t, &Default::default(), ROOM).unwrap();
+        let c = one(&t, &Default::default()).unwrap();
         assert_eq!((c.parts, c.pins, c.plain, c.plates.len()), (2, 0, 1, 1));
         sound(&c);
         let want = 80. * 80. * 500. - 76.8 * 76.8 * 496.8;
@@ -705,14 +939,14 @@ mod tests {
         for (x, y) in [(5., 5.), (205., 5.), (5., 205.), (205., 205.)] {
             t.extend(cuboid([x, y, 0.], [x + 30., y + 30., 380.5]));
         }
-        let c = split(&t, &Default::default(), ROOM).unwrap();
+        let c = one(&t, &Default::default()).unwrap();
         assert_eq!((c.parts, c.pins, c.plain), (5, 8, 0));
         assert_eq!(c.plates.len(), 2);
     }
 
     #[test]
     fn a_pole_is_printed_lying_down() {
-        let c = split(&cuboid([0.; 3], [9., 9., 600.]), &Default::default(), ROOM).unwrap();
+        let c = one(&cuboid([0.; 3], [9., 9., 600.]), &Default::default()).unwrap();
         assert_eq!((c.parts, c.plates.len()), (3, 1));
         assert!(c.plates[0].parts.iter().all(|m| m.size()[2] < 9.1), "lying down");
         sound(&c);
@@ -723,7 +957,7 @@ mod tests {
         let b = cuboid([0.; 3], [400., 100., 20.]);
         // The whole top, and one corner of a triangle at the bottom.
         let top: BTreeMap<u32, String> = (0..12u32).filter(|i| b[*i as usize].iter().all(|p| p[2] > 19.)).map(|i| (i, "8".to_string())).collect();
-        let c = split(&b, &top, ROOM).unwrap();
+        let c = one(&b, &top).unwrap();
         let mut painted = 0.0;
         for p in &c.plates {
             let m = Mesh { v: p.soup.iter().flatten().copied().collect(), t: (0..p.soup.len() as u32).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect() };
@@ -737,6 +971,55 @@ mod tests {
 
     #[test]
     fn refuses_what_nobody_would_print() {
-        assert!(split(&cuboid([0.; 3], [5000., 5000., 5000.]), &Default::default(), ROOM).is_err());
+        assert!(one(&cuboid([0.; 3], [5000., 5000., 5000.]), &Default::default()).is_err());
+    }
+
+    #[test]
+    fn every_piece_knows_its_place_and_its_name() {
+        let b = cuboid([-300., -150., 0.], [300., 150., 40.]);
+        let c = one(&b, &Default::default()).unwrap();
+        let names: Vec<&str> = c.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names.len(), 6);
+        for (name, at) in [("Front left", [-1., -1.]), ("Front middle", [0., -1.]), ("Back right", [1., 1.])] {
+            let i = c.items.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("{names:?}"));
+            let (lo, hi) = Mesh::from_soup(&i.soup).bounds();
+            for a in 0..2 {
+                let mid = (lo[a] + hi[a]) / 2.0;
+                assert!((mid / [200., 75.][a] - at[a]).abs() < 0.2, "{name} {mid}");
+            }
+        }
+        // Back where they came from, they are the model again.
+        let all: Vec<_> = c.items.iter().flat_map(|i| i.soup.clone()).collect();
+        let (lo, hi) = Mesh::from_soup(&all).bounds();
+        assert!((0..3).all(|i| (lo[i] - [-300., -150., 0.][i]).abs() < 0.01 && (hi[i] - [300., 150., 40.][i]).abs() < 0.01), "{lo:?} {hi:?}");
+        // Two rows of three, then one row onto the other.
+        assert_eq!(c.steps.iter().map(|s| s.moves.len()).collect::<Vec<_>>(), [1, 1, 1, 1, 1, 1, 3]);
+        assert!(c.steps[6].into[1] < -0.99 && c.steps[1].into[0] < -0.99, "{:?}", c.steps);
+        // Every part is on a plate exactly once.
+        let mut on: Vec<u32> = c.plates.iter().flat_map(|p| p.items.clone()).collect();
+        on.sort();
+        assert_eq!(on, (0..6).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_build_lies_on_its_best_sides_and_is_sorted_by_colour() {
+        let solid = |lo: V3, hi: V3, colour: usize| {
+            let soup = cuboid(lo, hi);
+            (soup.clone(), if colour > 0 { (0..soup.len() as u32).map(|i| (i, paint::solid(colour))).collect() } else { BTreeMap::new() })
+        };
+        let whole = |name: &str, (soup, codes), down, into| Whole { name: name.into(), soup, codes, down, into, how: "Push".into() };
+        let list = || vec![
+            whole("Base", solid([0.; 3], [80., 60., 10.], 0), None, [0.; 3]),
+            whole("Arm", solid([10., 10., 10.], [20., 20., 150.], 2), Some([-1., 0., 0.]), [0., 0., -1.]),
+            whole("Knob", solid([10., 10., 150.], [30., 30., 160.], 0), Some([0., 0., 1.]), [0., 0., -1.]),
+        ];
+        let c = split(list(), BED, false).unwrap();
+        assert_eq!(c.plates.iter().map(|p| (p.items.clone(), p.ink)).collect::<Vec<_>>(), [(vec![0, 2], Some(0)), (vec![1], Some(2))]);
+        assert_eq!(c.plates[1].parts[0].size().map(f32::round), [10., 140., 10.]);
+        sound(&c);
+        let (lo, hi) = Mesh::from_soup(&c.items[1].soup).bounds();
+        assert!(lo == [10., 10., 10.] && hi == [20., 20., 150.], "{lo:?} {hi:?}");
+        assert_eq!(c.steps.iter().map(|s| (s.moves.clone(), s.into[2])).collect::<Vec<_>>(), [(vec![0], 0.), (vec![1], -1.), (vec![2], -1.)]);
+        assert_eq!(split(list(), BED, true).unwrap().plates.len(), 3);
     }
 }

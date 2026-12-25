@@ -17,16 +17,23 @@ pub fn add(app: &App, design: &str, n: u32, printer: &str, copies: u32, only: Op
         bail!("This was sliced for {}, not {}. Slice it again for this printer.", s.options.machine, p.machine);
     }
     // Every plate of a print in parts waits for an empty plate of its own.
-    let plates: Vec<(Option<u32>, String, u32, f32)> = match &v.parts {
-        Some(p) if p.plates.len() > 1 => p.plates.iter().zip(1..).filter(|(_, i)| only.is_none_or(|o| o == *i)).map(|(x, i)| (Some(i), format!("{}, plate {i} of {}", d.title, p.plates.len()), x.minutes, x.grams)).collect(),
-        Some(_) => vec![(Some(1), d.title.clone(), s.minutes, s.grams)],
-        None => vec![(None, d.title.clone(), s.minutes, s.grams)],
+    let plates: Vec<(Option<u32>, String, u32, f32, Vec<String>)> = match &v.parts {
+        Some(p) => {
+            let title = |i: u32, names: &[String]| match (p.plates.len(), names) {
+                (1, _) => d.title.clone(),
+                // Named after what comes off the plate, so nobody has to remember what plate 3 was.
+                (_, [one]) => format!("{}: {one}", d.title),
+                (n, _) => format!("{}, plate {i} of {n}", d.title),
+            };
+            p.plates.iter().zip(1..).filter(|(_, i)| only.is_none_or(|o| o == *i)).map(|(x, i)| (Some(i), title(i, &x.names), x.minutes, x.grams, x.names.clone())).collect()
+        }
+        None => vec![(None, d.title.clone(), s.minutes, s.grams, vec![])],
     };
     if plates.is_empty() {
         bail!("This print has no plate {} any more. Queue the whole print again.", only.unwrap_or(1));
     }
     app.change(|a| {
-        for (plate, title, minutes, grams) in (0..copies.clamp(1, 50)).flat_map(|_| plates.clone()) {
+        for (plate, title, minutes, grams, parts) in (0..copies.clamp(1, 50)).flat_map(|_| plates.clone()) {
             let id = uuid::Uuid::new_v4().simple().to_string();
             a.queue.push(Job {
                 file: file_name(&title, n, &id),
@@ -34,6 +41,7 @@ pub fn add(app: &App, design: &str, n: u32, printer: &str, copies: u32, only: Op
                 design: design.into(),
                 version: n,
                 plate,
+                parts,
                 title,
                 printer: printer.into(),
                 state: JobState::Waiting,
@@ -48,6 +56,21 @@ pub fn add(app: &App, design: &str, n: u32, printer: &str, copies: u32, only: Op
         }
     });
     Ok(())
+}
+
+/// What a plate is printed with when everything on it has one colour: that colour, and no paint.
+pub fn in_ink(o: &SliceOptions, paint: &[String], ink: Option<u8>) -> (SliceOptions, Vec<String>) {
+    let mut o = o.clone();
+    match ink {
+        None => return (o, paint.to_vec()),
+        Some(0) => {}
+        Some(k) => {
+            if let Some(c) = paint.get(k as usize - 1) {
+                o.colour = c.clone();
+            }
+        }
+    }
+    (o, vec![])
 }
 
 /// Where the files of one plate are.
@@ -224,7 +247,9 @@ async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
             bail!("This was sliced for {}, not {}. Slice it again for this printer.", cut.machine, p.machine);
         }
         let material = cut.material;
-        let tools = printers::toolheads(p, live, &v.options, &v.paint)?;
+        let ink = v.parts.as_ref().and_then(|p| p.plates.get(job.plate? as usize - 1)?.ink);
+        let (options, paint) = in_ink(&v.options, &v.paint, ink);
+        let tools = printers::toolheads(p, live, &options, &paint)?;
         let p = &Printer { tool: tools[0], ..p.clone() };
         if let Some(why) = printers::wrong_filament(p, live, &material) {
             bail!("{why}");
@@ -341,7 +366,7 @@ mod tests {
         let mut s = Saved::default();
         s.printers.push(Printer { id: "p".into(), name: "p".into(), link: Link::Virtual, machine: "Snapmaker U1 (0.4 nozzle)".into(), tool: 0, plate_clear: clear, clear_for: None, spools: vec![] });
         for id in ["a", "b"] {
-            s.queue.push(Job { id: id.into(), design: "d".into(), version: 1, plate: None, title: "Cube".into(), printer: "p".into(), file: "x".into(), state: if id == "a" { state } else { JobState::Waiting }, added_at: chrono::Utc::now(), started_at: None, ended_at: None, minutes: 1, grams: 1.0, sent: 0.5, error: None });
+            s.queue.push(Job { id: id.into(), design: "d".into(), version: 1, plate: None, parts: vec![], title: "Cube".into(), printer: "p".into(), file: "x".into(), state: if id == "a" { state } else { JobState::Waiting }, added_at: chrono::Utc::now(), started_at: None, ended_at: None, minutes: 1, grams: 1.0, sent: 0.5, error: None });
         }
         s
     }

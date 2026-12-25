@@ -102,6 +102,29 @@ impl Bvh {
         });
         out
     }
+    /// Where the ray is in the material, as distances from and to.
+    pub fn spans(&self, m: &Mesh, o: V3, d: V3, max: f32) -> Vec<(f32, f32)> {
+        let mut hits = vec![];
+        self.walk(m, o, d, max, |t, enters| {
+            hits.push((t, enters));
+            max
+        });
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut out, mut from) = (vec![], None);
+        for (t, enters) in hits {
+            match (enters, from) {
+                (true, None) => from = Some(t),
+                (false, Some(f)) => {
+                    out.push((f, t));
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+        // Still inside at the end of the look.
+        out.extend(from.map(|f| (f, max)));
+        out
+    }
     /// How far the ray gets before it meets the surface.
     pub fn hit(&self, m: &Mesh, o: V3, d: V3, max: f32) -> Option<f32> {
         let mut first = None;

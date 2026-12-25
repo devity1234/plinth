@@ -1,6 +1,6 @@
 //! Prompt in, printable file out: design, three quality checks, repair, slice, queue.
 
-use crate::{agents, checks, devices, mesh::Mesh, model::*, paint::Paint, printers, queue, render, slicer, split, store::*, tools};
+use crate::{agents, checks, devices, fit, mesh::Mesh, model::*, paint::Paint, printers, queue, render, slicer, split, store::*, tools};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::{
@@ -33,6 +33,7 @@ pub fn blank_version(n: u32, prompt: String, kind: Kind, engine: Engine, pick: O
         paint: vec![],
         why: String::new(),
         slice: None,
+        build: vec![],
         parts: None,
         approved: false,
         auto_print: None,
@@ -111,6 +112,8 @@ struct Review {
 struct Wish {
     colours: Vec<String>,
     shapes: Vec<(String, usize)>,
+    /// The colour of every part of a build.
+    parts: Vec<usize>,
 }
 
 struct Reply {
@@ -243,11 +246,12 @@ impl Job {
                 return Ok(Some(format!("The script did not run.\n{e}")));
             }
         }
-        let (d, wish) = (dir.clone(), self.script_colours()?);
-        let deep = if self.get()?.engine == Engine::Blender { 0.5 } else { 0.05 };
-        let (mesh, painted) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (d, wish, plan) = (dir.clone(), self.script_colours()?, self.get()?.build);
+        let sculpted = self.get()?.engine == Engine::Blender;
+        let deep = if sculpted { 0.5 } else { 0.05 };
+        let (mesh, painted, plan) = tokio::task::spawn_blocking(move || -> Result<_> {
             let path = d.join("model.stl");
-            let mut m = Mesh::load(&path)?;
+            let (mut m, plan) = load_build(&path, plan)?;
             let (lo, hi) = m.bounds();
             let off = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]];
             m.settle();
@@ -258,15 +262,18 @@ impl Job {
                 s.v.iter_mut().for_each(|p| *p = crate::mesh::sub(*p, off));
                 shapes.push((*colour, s));
             }
-            let faces = if shapes.is_empty() { Default::default() } else { crate::paint::from_shapes(&m, &shapes, deep) };
+            let part = |i: usize| plan.iter().position(|c| (c.from as usize..(c.from + c.count) as usize).contains(&i));
+            let base = |i: usize| part(i).and_then(|k| wish.parts.get(k)).copied().unwrap_or(0);
+            let faces = if wish.colours.is_empty() { Default::default() } else { crate::paint::from_shapes(&m, &shapes, deep, &base) };
             if faces.is_empty() {
-                return Ok((m, None));
+                return Ok((m, None, plan));
             }
             let p = Paint { colours: wish.colours, faces, model: crate::paint::fingerprint(&path)? };
             write_atomic(&d.join("paint.json"), &serde_json::to_vec(&p)?)?;
-            Ok((m, Some(p.colours)))
+            Ok((m, Some(p.colours), plan))
         })
         .await??;
+        self.edit(|v| v.build = plan.clone());
         let mesh = std::sync::Arc::new(mesh);
         match painted {
             Some(colours) => self.edit(|v| v.paint = colours),
@@ -277,21 +284,30 @@ impl Job {
         let (m, d, colour) = (mesh.clone(), dir.clone(), self.get()?.options.colour);
         tokio::task::spawn_blocking(move || render::write_thumb(&d, Some(&m), &colour)).await??;
         let s = mesh.size();
-        self.stage("model", StageState::Passed, format!("{:.0} × {:.0} × {:.0} mm", s[0], s[1], s[2]), vec![]);
+        let count = if plan.is_empty() { String::new() } else { format!(", {}", some(plan.len(), "part")) };
+        self.stage("model", StageState::Passed, format!("{:.0} × {:.0} × {:.0} mm{count}", s[0], s[1], s[2]), vec![]);
 
         // ---- check 1: is it a sound solid
         self.stage("mesh", StageState::Running, "", vec![]);
-        let m = mesh.clone();
-        let list = tokio::task::spawn_blocking(move || checks::mesh_checks(&m)).await?;
+        let (m, plan2) = (mesh.clone(), plan.clone());
+        let list = tokio::task::spawn_blocking(move || if plan2.is_empty() { checks::mesh_checks(&m) } else { each_part(&m, &plan2, |_, m| checks::mesh_checks(&m)) }).await?;
         let mesh_problem = self.judge("mesh", &list);
 
         // ---- check 2: will it print
         self.stage("print", StageState::Running, "", vec![]);
         // Without the slicer's profiles, assume the U1 so the checks still mean something.
         let bed = slicer::load(&self.app).and_then(|p| p.bed(&first.options.machine)).unwrap_or(checks::Bed { size: [264.0, 264.0, 270.0], nozzle: 0.4 });
-        let m = mesh.clone();
-        let (list, stats) = tokio::task::spawn_blocking(move || checks::print_checks(&m, bed, strict)).await?;
-        self.edit(|v| v.stats = Some(stats.clone()));
+        let (m, sound) = (mesh.clone(), mesh_problem.is_none());
+        let (list, stats, plan) = tokio::task::spawn_blocking(move || {
+            if plan.is_empty() {
+                let (list, stats) = checks::print_checks(&m, bed, strict);
+                (list, stats, plan)
+            } else {
+                check_build(&m, plan, bed, strict, !sculpted, sound)
+            }
+        })
+        .await?;
+        self.edit(|v| (v.stats, v.build) = (Some(stats.clone()), plan.clone()));
         let print_problem = self.judge("print", &list);
         if let Some(p) = mesh_problem.into_iter().chain(print_problem).reduce(|a, b| format!("{a}\n{b}")) {
             return Ok(Some(p));
@@ -300,7 +316,18 @@ impl Job {
         // ---- check 3: every angle
         self.stage("angles", StageState::Running, "Taking pictures from 18 angles", vec![]);
         let (m, d) = (mesh.clone(), dir.clone());
-        let sheets = tokio::task::spawn_blocking(move || render::write_views(&m, &d.join("views"), crate::paint::load(&d).as_ref())).await??;
+        let sheets = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut sheets = render::write_views(&m, &d.join("views"), crate::paint::load(&d).as_ref())?;
+            let apart = d.join("views/parts.png");
+            let _ = std::fs::remove_file(&apart);
+            if !plan.is_empty() {
+                let list: Vec<_> = plan.iter().map(|c| (part_of(&m, c), c.into.unwrap_or([0.0; 3]))).collect();
+                render::write_apart(&list, &apart)?;
+                sheets.push("parts.png".into());
+            }
+            Ok(sheets)
+        })
+        .await??;
         let Some(pick) = self.app.settings().reviewer.or(first.pick.clone()) else {
             self.stage("angles", StageState::Skipped, "Pick an AI to have every angle checked", vec![]);
             return Ok(None);
@@ -331,6 +358,8 @@ impl Job {
         struct Info {
             #[serde(default)]
             paint: Vec<String>,
+            #[serde(default)]
+            parts: Vec<Component>,
         }
         let mut w = Wish::default();
         if v.kind == Kind::Import {
@@ -338,23 +367,30 @@ impl Job {
         }
         let info: Info = serde_json::from_slice(&std::fs::read(dir.join("info.json"))?)?;
         let loaded = printers::colours(&printers::spools(&self.app, v.auto_print.as_deref(), &v.options.machine), &v.options.material);
-        let heads = slicer::load(&self.app).map_or(1, |p| p.heads(&v.options.machine));
-        for (i, c) in info.paint.iter().enumerate().filter(|(_, c)| crate::paint::is_colour(c)) {
-            let own = v.options.colour.to_uppercase();
+        // Parts in one colour get a plate for that colour, so there only the spools limit how many there can be.
+        let heads = if info.paint.is_empty() { 8 } else { slicer::load(&self.app).map_or(1, |p| p.heads(&v.options.machine)) };
+        let own = v.options.colour.to_uppercase();
+        let number = |c: &str, w: &mut Wish| {
             // Another area should stand out, so it takes the closest colour that the model does not have itself.
             let others: Vec<String> = loaded.iter().filter(|x| **x != own).cloned().collect();
             let c = if loaded.is_empty() { c.to_uppercase() } else { printers::closest(&others, c).unwrap_or(own.clone()) };
             let known = w.colours.iter().position(|x| *x == c);
             // With no toolhead left it stays in the model's own colour.
             if c == own || (known.is_none() && w.colours.len() + 1 >= heads) {
-                w.shapes.push((format!("paint{}.stl", i + 1), 0));
-                continue;
+                return 0;
             }
-            let at = known.unwrap_or_else(|| {
+            known.unwrap_or_else(|| {
                 w.colours.push(c);
                 w.colours.len() - 1
-            });
-            w.shapes.push((format!("paint{}.stl", i + 1), at + 1));
+            }) + 1
+        };
+        for (i, c) in info.paint.iter().enumerate().filter(|(_, c)| crate::paint::is_colour(c)) {
+            let k = number(c, &mut w);
+            w.shapes.push((format!("paint{}.stl", i + 1), k));
+        }
+        for p in &info.parts {
+            let k = p.colour.as_deref().filter(|c| crate::paint::is_colour(c)).map_or(0, |c| number(c, &mut w));
+            w.parts.push(k);
         }
         if w.colours.is_empty() {
             w.shapes.clear();
@@ -424,6 +460,10 @@ impl Job {
         }
         if !images.is_empty() {
             q += "\nThe first two pictures show the current model from 18 numbered angles.\n";
+            if sheets.join("parts.png").is_file() {
+                images.push(sheets.join("parts.png"));
+                q += "The third shows its parts pulled apart, numbered in the order of `parts`.\n";
+            }
         }
         images.extend(v.images.iter().map(|n| dir.join(n)));
         if !v.images.is_empty() {
@@ -552,9 +592,11 @@ impl Job {
         #[derive(Deserialize)]
         struct Info {
             params: Vec<Param>,
+            #[serde(default)]
+            parts: Vec<Component>,
         }
         let info: Info = serde_json::from_slice(&std::fs::read(dir.join("info.json"))?)?;
-        self.edit(|v| v.params = info.params);
+        self.edit(|v| (v.params, v.build) = (info.params, info.parts));
         Ok(())
     }
 
@@ -574,7 +616,12 @@ impl Job {
         if !v.paint.is_empty() {
             q += &format!("\nIt prints in {} colours. Grey in the pictures is the model's own colour, {}. The coloured areas print in {}.\n", v.paint.len() + 1, v.options.colour, v.paint.join(", "));
         }
-        q += &format!("\nMeasured: {:.1} × {:.1} × {:.1} mm, {:.1} cm³. It is watertight and in one piece.\n\nThe pictures, by number:\n", stats.size[0], stats.size[1], stats.size[2], stats.volume_cm3);
+        q += &format!("\nMeasured: {:.1} × {:.1} × {:.1} mm, {:.1} cm³. {}\n\nThe pictures, by number:\n", stats.size[0], stats.size[1], stats.size[2], stats.volume_cm3, if v.build.is_empty() {
+            "It is watertight and in one piece.".to_string()
+        } else {
+            let names: Vec<String> = v.build.iter().enumerate().map(|(i, c)| format!("{} {}", i + 1, c.name)).collect();
+            format!("It is a build of {} parts that are printed separately and put together afterwards, so seams between them are meant to be there. That they fit was measured. The numbered pictures show it put together; the picture after them shows the parts pulled apart: {}.", names.len(), names.join(", "))
+        });
         for (i, view) in render::VIEWS.iter().enumerate() {
             q += &format!("{}: {}\n", i + 1, view.name);
         }
@@ -611,11 +658,11 @@ impl Job {
         // Several colours leave less of the plate: behind the model is where the nozzles are cleaned.
         let space = split::room(bed.size, 2);
         let clear = paint.is_none() || (stats.size[0] <= space[0] && stats.size[1] <= space[1]);
-        let (slice, list, parts) = if clear && checks::fits(stats.size, bed) {
+        let (slice, list, parts) = if v.build.is_empty() && clear && checks::fits(stats.size, bed) {
             let (slice, list) = slicer::slice(&self.app, &self.dir(), &v.options, &stats, paint.as_ref()).await?;
             (slice, list, None)
         } else {
-            let (slice, list, parts) = self.slice_parts(&v.options, bed, paint).await?;
+            let (slice, list, parts) = self.slice_parts(&v, bed, paint).await?;
             (slice, list, Some(parts))
         };
         if checks::failed(&list) {
@@ -641,19 +688,45 @@ impl Job {
         to_printer(&self.app, &self.id, self.n)
     }
 
-    /// Cuts a model that is too large, and slices every plate of parts on its own.
-    async fn slice_parts(&self, o: &SliceOptions, bed: checks::Bed, paint: Option<Paint>) -> Result<(Slice, Vec<checks::Check>, Parts)> {
-        self.stage("slice", StageState::Running, "Cutting it into parts that fit your printer", vec![]);
+    /// Lays out the parts of a build, cuts what is too large, and slices every plate on its own.
+    async fn slice_parts(&self, v: &Version, bed: checks::Bed, paint: Option<Paint>) -> Result<(Slice, Vec<checks::Check>, Parts)> {
+        let (o, plan) = (&v.options, v.build.clone());
+        self.stage("slice", StageState::Running, if plan.is_empty() { "Cutting it into parts that fit your printer" } else { "Laying out the parts" }, vec![]);
         // Files of an earlier print in one piece would be of the wrong thing now.
         for f in ["print.gcode", "path.bin"] {
             let _ = std::fs::remove_file(self.dir().join(f));
         }
-        let dir = self.dir();
-        type Made = (Vec<(PathBuf, u32, checks::Stats, Option<Paint>)>, Parts);
-        let (plates, mut parts) = tokio::task::spawn_blocking(move || -> Result<Made> {
+        let (dir, apart, planned) = (self.dir(), o.apart, !plan.is_empty());
+        struct Ready {
+            dir: PathBuf,
+            stats: checks::Stats,
+            paint: Option<Paint>,
+            names: Vec<String>,
+            ink: Option<u8>,
+        }
+        let (plates, mut parts) = tokio::task::spawn_blocking(move || -> Result<(Vec<Ready>, Parts)> {
             let soup = crate::mesh::stl_soup(&std::fs::read(dir.join("model.stl"))?)?;
-            let none = Default::default();
-            let cut = split::split(&soup, paint.as_ref().map_or(&none, |p| &p.faces), split::room(bed.size, 1 + paint.as_ref().map_or(0, |p| p.colours.len())))?;
+            let whole = |from: usize, to: usize, c: Option<&Component>| -> Result<split::Whole> {
+                Ok(split::Whole {
+                    name: c.map(|c| c.name.clone()).unwrap_or_default(),
+                    soup: soup.get(from..to).context("The model does not match its list of parts. Build it again.")?.to_vec(),
+                    codes: paint.iter().flat_map(|p| p.faces.range(from as u32..to as u32)).map(|(i, c)| (i - from as u32, c.clone())).collect(),
+                    down: c.and_then(|c| c.down),
+                    into: c.and_then(|c| c.into).unwrap_or([0.0; 3]),
+                    how: c.map(|c| c.how.clone()).unwrap_or_default(),
+                })
+            };
+            let wholes = if plan.is_empty() { vec![whole(0, soup.len(), None)?] } else { plan.iter().map(|c| whole(c.from as usize, (c.from + c.count) as usize, Some(c))).collect::<Result<_>>()? };
+            let cut = split::split(wholes, bed.size, apart)?;
+            // Everything in its place, for the guide that shows how it goes together.
+            let mut list = vec![];
+            let mut together = Mesh::default();
+            for (i, item) in cut.items.iter().enumerate() {
+                let plate = cut.plates.iter().position(|p| p.items.contains(&(i as u32))).map_or(0, |p| p as u32 + 1);
+                list.push(Item { name: item.name.clone(), plate, from: together.t.len() as u32, count: item.soup.len() as u32, ink: item.ink });
+                together.add(&item.soup);
+            }
+            together.save_stl(&dir.join("together.stl"))?;
             let mut out = vec![];
             for (i, plate) in cut.plates.into_iter().enumerate() {
                 let to = dir.join("plates").join((i + 1).to_string());
@@ -662,7 +735,7 @@ impl Job {
                 whole.save_stl(&to.join("model.stl"))?;
                 // What each part needs, not what the plate as a whole looks like.
                 let each: Vec<_> = plate.parts.iter().map(|m| checks::print_checks(m, bed, false).1).collect();
-                let stats = checks::Stats { size: whole.size(), triangles: whole.t.len(), needs_supports: each.iter().any(|s| s.needs_supports), needs_brim: each.iter().any(|s| s.needs_brim), ..Default::default() };
+                let stats = checks::Stats { size: whole.size(), triangles: whole.t.len(), needs_supports: each.iter().any(|s| s.needs_supports), needs_brim: each.iter().any(|s| s.needs_brim), hang: each.iter().fold(Default::default(), |a: checks::Hang, s| a.with(s.hang)), ..Default::default() };
                 let paint = match &paint {
                     Some(p) => {
                         let p = Paint { colours: p.colours.clone(), faces: plate.codes, model: crate::paint::fingerprint(&to.join("model.stl"))? };
@@ -671,9 +744,9 @@ impl Job {
                     }
                     None => None,
                 };
-                out.push((to, plate.parts.len() as u32, stats, paint));
+                out.push(Ready { dir: to, stats, paint, names: plate.items.iter().map(|i| cut.items[*i as usize].name.clone()).collect(), ink: plate.ink });
             }
-            Ok((out, Parts { parts: cut.parts as u32, pins: cut.pins as u32, plain: cut.plain as u32, plates: vec![] }))
+            Ok((out, Parts { parts: cut.parts as u32, pins: cut.pins as u32, plain: cut.plain as u32, plates: vec![], list, steps: cut.steps }))
         })
         .await
         .map_err(|_| anyhow::anyhow!("This model could not be cut into parts. Try it a little smaller, or ask the AI for a simpler shape."))??;
@@ -681,16 +754,17 @@ impl Job {
         let n = plates.len();
         let mut total = Slice { options: o.clone(), minutes: 0, grams: 0.0, metres: 0.0, cost: 0.0, layers: 0, supports: false };
         let mut checks: Vec<checks::Check> = vec![];
-        for (i, (dir, count, stats, paint)) in plates.iter().enumerate() {
+        for (i, p) in plates.into_iter().enumerate() {
             self.stage("slice", StageState::Running, if n > 1 { format!("Slicing plate {} of {n}", i + 1) } else { "Slicing".into() }, vec![]);
-            let (s, list) = slicer::slice(&self.app, dir, o, stats, paint.as_ref()).await.with_context(|| format!("Plate {}", i + 1))?;
+            let (o, _) = queue::in_ink(o, &v.paint, p.ink);
+            let (s, list) = slicer::slice(&self.app, &p.dir, &o, &p.stats, p.paint.as_ref().filter(|_| p.ink.is_none())).await.with_context(|| format!("Plate {}", i + 1))?;
             total.minutes += s.minutes;
             total.grams += s.grams;
             total.metres += s.metres;
             total.cost += s.cost;
             total.layers += s.layers;
             total.supports |= s.supports;
-            parts.plates.push(Plate { parts: *count, minutes: s.minutes, grams: s.grams, layers: s.layers });
+            parts.plates.push(Plate { parts: p.names.len() as u32, minutes: s.minutes, grams: s.grams, layers: s.layers, names: p.names, ink: p.ink });
             // A colour that is only on another plate is no news.
             for mut c in list.into_iter().filter(|c| c.name != "Paint") {
                 match checks.iter_mut().find(|x| x.name == c.name) {
@@ -707,6 +781,7 @@ impl Job {
             c.detail = format!("{} layers over {}", total.layers, some(n, "plate"));
         }
         let how = match (parts.parts, parts.pins, parts.plain) {
+            (p, 0, 0) if planned => format!("{} on {}, with instructions for putting them together", some(p as usize, "part"), some(n, "plate")),
             (1, ..) => "It fits in one piece when it lies at an angle".to_string(),
             (p, 0, _) => format!("{p} parts that need glue: they are too thin for pins"),
             (p, pins, 0) => format!("{p} parts with {}", some(pins as usize, "pin")),
@@ -715,6 +790,102 @@ impl Job {
         checks.insert(0, checks::Check { name: "Parts".into(), level: checks::Level::Ok, detail: how });
         Ok((total, checks, parts))
     }
+}
+
+/// Reads a model whose parts lie one after the other in the file. Parts that touch must not grow together, so each is
+/// put together on its own.
+fn load_build(path: &Path, plan: Vec<Component>) -> Result<(Mesh, Vec<Component>)> {
+    if plan.is_empty() {
+        return Ok((Mesh::load(path)?, plan));
+    }
+    let soup = crate::mesh::stl_soup(&std::fs::read(path)?)?;
+    let (mut m, mut out, mut at) = (Mesh::default(), vec![], 0);
+    for c in plan {
+        let piece = Mesh::from_soup(soup.get(at..at + c.count as usize).context("The model does not match its list of parts")?);
+        at += c.count as usize;
+        if piece.t.is_empty() {
+            bail!("The part {} is empty", c.name);
+        }
+        let (from, first) = (m.t.len() as u32, m.v.len() as u32);
+        m.t.extend(piece.t.iter().map(|t| t.map(|i| i + first)));
+        m.v.extend(piece.v);
+        out.push(Component { from, count: m.t.len() as u32 - from, ..c });
+    }
+    if m.v.iter().flatten().any(|c| !c.is_finite()) {
+        bail!("the file has broken coordinates in it");
+    }
+    Ok((m, out))
+}
+
+/// One part of a build as a mesh of its own.
+fn part_of(m: &Mesh, c: &Component) -> Mesh {
+    Mesh::from_soup(&m.t[c.from as usize..(c.from + c.count) as usize].iter().map(|t| m.tri(t)).collect::<Vec<_>>())
+}
+
+/// Runs checks on every part at the same time and makes one list of them.
+fn each_part(m: &Mesh, plan: &[Component], f: impl Fn(&Component, Mesh) -> Vec<checks::Check> + Sync) -> Vec<checks::Check> {
+    let lists = std::thread::scope(|s| {
+        let jobs: Vec<_> = plan.iter().map(|c| { let f = &f; s.spawn(move || f(c, part_of(m, c))) }).collect();
+        jobs.into_iter().map(|j| j.join().expect("check thread")).collect::<Vec<_>>()
+    });
+    merge(plan, lists)
+}
+
+/// The worst answer for every check counts, with the names of the parts it is about.
+fn merge(plan: &[Component], lists: Vec<Vec<checks::Check>>) -> Vec<checks::Check> {
+    let mut out: Vec<checks::Check> = vec![];
+    for k in 0..lists.first().map_or(0, Vec::len) {
+        let same: Vec<_> = lists.iter().map(|l| &l[k]).collect();
+        let level = if same.iter().any(|c| c.level == checks::Level::Fail) { checks::Level::Fail } else if same.iter().any(|c| c.level == checks::Level::Warn) { checks::Level::Warn } else { checks::Level::Ok };
+        let about: Vec<String> = same.iter().zip(plan).filter(|(c, _)| c.level == level).map(|(c, p)| format!("{}: {}", p.name, c.detail)).collect();
+        let detail = match (level, same.iter().all(|c| c.detail == same[0].detail)) {
+            (_, true) => same[0].detail.clone(),
+            (checks::Level::Ok, _) => format!("Good for all {} parts", plan.len()),
+            _ if about.len() > 4 => format!("{}; and {} more", about[..4].join("; "), about.len() - 4),
+            _ => about.join("; "),
+        };
+        out.push(checks::check(&same[0].name, level, detail));
+    }
+    out
+}
+
+/// The second check for a build: every part as it lies on the plate, and then whether they go together.
+fn check_build(m: &Mesh, mut plan: Vec<Component>, bed: checks::Bed, strict: bool, fine: bool, sound: bool) -> (Vec<checks::Check>, checks::Stats, Vec<Component>) {
+    let mut bodies: Vec<fit::Body> = std::thread::scope(|s| {
+        let jobs: Vec<_> = plan.iter().map(|c| s.spawn(move || fit::Body::new(&c.name, part_of(m, c), c.into))).collect();
+        jobs.into_iter().map(|j| j.join().expect("check thread")).collect()
+    });
+    for (c, b) in plan.iter_mut().zip(&bodies) {
+        c.down = Some(fit::best_down(&b.m, c.down, bed));
+    }
+    let made: Vec<_> = std::thread::scope(|s| {
+        let jobs: Vec<_> = plan.iter().zip(&bodies).map(|(c, b)| s.spawn(move || {
+            let turn = split::lay(c.down.unwrap_or([0.0, 0.0, -1.0]));
+            let mut p = b.m.clone();
+            p.v.iter_mut().for_each(|v| *v = turn.map(|row| crate::mesh::dot(row, *v)));
+            p.settle();
+            checks::print_checks(&p, bed, strict)
+        })).collect();
+        jobs.into_iter().map(|j| j.join().expect("check thread")).collect()
+    });
+    let each: Vec<checks::Stats> = made.iter().map(|x| x.1.clone()).collect();
+    let mut list = merge(&plan, made.into_iter().map(|x| x.0).collect());
+    // A surface with holes has no inside, so there is no telling what is in it.
+    if sound {
+        list.extend(fit::assemble(&mut bodies, fine));
+        for (c, b) in plan.iter_mut().zip(&bodies) {
+            c.into = b.into;
+        }
+    }
+    let stats = checks::Stats {
+        size: m.size(),
+        volume_cm3: each.iter().map(|s| s.volume_cm3).sum(),
+        triangles: m.t.len(),
+        needs_supports: each.iter().any(|s| s.needs_supports),
+        needs_brim: each.iter().any(|s| s.needs_brim),
+        hang: each.iter().fold(Default::default(), |a: checks::Hang, s| a.with(s.hang)),
+    };
+    (list, stats, plan)
 }
 
 /// Everything asked for so far, oldest first, following edits back through remixes. And whether it began as a file.
@@ -817,7 +988,7 @@ pub fn inherit(app: &App, from: (&str, u32), to: (&str, u32)) -> Result<()> {
     let copy = |a: &Path, b: &Path| if a.is_file() { std::fs::copy(a, b).map(|_| ()) } else { Ok(()) };
     copy(&src.join("model.py"), &dst.join("model.py"))?;
     copy(&src.join("base.stl"), &dst.join("base.stl"))?;
-    for s in ["sheet1.png", "sheet2.png"] {
+    for s in ["sheet1.png", "sheet2.png", "parts.png"] {
         copy(&src.join("views").join(s), &dst.join("views").join(s))?;
     }
     // A dropped-in file has no script: the model itself becomes the starting point.

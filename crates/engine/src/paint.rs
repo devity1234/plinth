@@ -71,6 +71,17 @@ fn parts(code: &str, tri: [V3; 3], leaf: &mut impl FnMut([V3; 3], usize)) -> Res
     Ok(())
 }
 
+/// The colour of a triangle that is not split: 0 for the model's own, 1 for the first painted one.
+pub fn plain(code: &str) -> Option<usize> {
+    let mut found = None;
+    (!code.ends_with('3')).then(|| parts(code, [[0.0; 3]; 3], &mut |_, c| found = Some(c)))?.ok()?;
+    found
+}
+/// The code for a whole triangle in one of the painted colours, counted from 1.
+pub fn solid(colour: usize) -> String {
+    if colour < 2 { "8".into() } else { format!("{:X}C", colour - 2) }
+}
+
 /// The code for a triangle whose colour is known point by point: 0 for the model's own, 1 for the first painted one.
 /// None when nothing on it is painted.
 pub fn code_for(tri: [V3; 3], colour: &dyn Fn(V3) -> usize) -> Option<String> {
@@ -171,24 +182,26 @@ impl Region {
 
 /// Paints everything that lies inside a shape in its colour. Later shapes go over earlier ones.
 /// `deep` is how far under the surface to look, so a shape that ends exactly at the surface still counts.
-pub fn from_shapes(m: &Mesh, shapes: &[(usize, Mesh)], deep: f32) -> BTreeMap<u32, String> {
+/// `base` is the colour of a triangle where no shape is.
+pub fn from_shapes(m: &Mesh, shapes: &[(usize, Mesh)], deep: f32, base: &(dyn Fn(usize) -> usize + Sync)) -> BTreeMap<u32, String> {
     let shapes: Vec<_> = shapes.iter().map(|(c, m)| (*c, Region::new(m))).collect();
-    let one = |t: &[u32; 3]| {
+    let one = |i: usize, t: &[u32; 3]| {
+        let base = base(i);
         let (tri, n) = (m.tri(t), m.normal(t));
         let near = |r: &Region| (0..3).all(|c| tri.iter().any(|p| p[c] >= r.lo[c] - deep) && tri.iter().any(|p| p[c] <= r.hi[c] + deep));
         let mine: Vec<_> = shapes.iter().filter(|(_, r)| near(r)).collect();
         if mine.is_empty() {
-            return None;
+            return (base > 0).then(|| solid(base));
         }
         code_for(tri, &|p| {
             let p = [0, 1, 2].map(|i| p[i] - n[i] * deep);
-            mine.iter().rev().find(|(_, r)| r.has(p)).map_or(0, |x| x.0)
+            mine.iter().rev().find(|(_, r)| r.has(p)).map_or(base, |x| x.0)
         })
     };
     // Detailed figures have hundreds of thousands of triangles.
     let size = m.t.len().div_ceil(std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
     std::thread::scope(|s| {
-        let jobs: Vec<_> = m.t.chunks(size).enumerate().map(|(k, part)| s.spawn(move || part.iter().enumerate().filter_map(|(i, t)| Some(((k * size + i) as u32, one(t)?))).collect::<Vec<_>>())).collect();
+        let jobs: Vec<_> = m.t.chunks(size).enumerate().map(|(k, part)| s.spawn(move || part.iter().enumerate().filter_map(|(i, t)| Some(((k * size + i) as u32, one(k * size + i, t)?))).collect::<Vec<_>>())).collect();
         jobs.into_iter().flat_map(|j| j.join().expect("paint thread")).collect()
     })
 }
@@ -335,12 +348,16 @@ mod tests {
         // A 10 mm square inlay in the middle of the top that ends exactly at the surface, and one that is not on it at all.
         let inlay = Mesh::from_soup(&cuboid([15., 15., 9.], [25., 25., 10.]));
         let away = Mesh::from_soup(&cuboid([90., 90., 0.], [95., 95., 9.]));
-        let codes = from_shapes(&m, &[(1, inlay), (2, away)], 0.05);
+        let codes = from_shapes(&m, &[(1, inlay), (2, away)], 0.05, &|_| 0);
         assert!((area(&codes, &m, 1) - 100.0).abs() < 8.0, "{}", area(&codes, &m, 1));
         assert_eq!(area(&codes, &m, 2), 0.0);
         // The lower half all around, sides and bottom.
         let half = Mesh::from_soup(&cuboid([-1., -1., -1.], [41., 41., 5.]));
-        let codes = from_shapes(&m, &[(1, half)], 0.05);
+        assert_eq!((plain("8"), plain(&solid(1)), plain(&solid(2)), plain(&solid(4)), plain("80003")), (Some(1), Some(1), Some(2), Some(4), None));
+        // On a model that has another colour to begin with, the rest gets that one.
+        let all = from_shapes(&m, &[(1, half.clone())], 0.05, &|_| 2);
+        assert!(all.len() == m.t.len() && area(&all, &m, 2) > 0.0 && area(&all, &m, 1) > 0.0);
+        let codes = from_shapes(&m, &[(1, half)], 0.05, &|_| 0);
         assert!((area(&codes, &m, 1) - 2400.0).abs() < 60.0, "{}", area(&codes, &m, 1));
     }
 

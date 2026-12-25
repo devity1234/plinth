@@ -185,6 +185,52 @@ pub fn write_views(m: &Mesh, dir: &Path, paint: Option<&crate::paint::Paint>) ->
     Ok(sheets)
 }
 
+/// A build with its parts pulled apart the way they come off, each in its own tint and with its number, from two sides.
+pub fn write_apart(list: &[(Mesh, V3)], to: &Path) -> Result<()> {
+    const TINTS: [[u8; 3]; 8] = [[120, 164, 214], [232, 163, 92], [134, 190, 134], [214, 126, 138], [168, 148, 210], [110, 190, 192], [210, 190, 104], [176, 158, 142]];
+    const PX: u32 = 640;
+    let (mut all, mut of, mut mids) = (Mesh::default(), vec![], vec![]);
+    let mut whole = Mesh::default();
+    list.iter().for_each(|(m, _)| whole.v.extend(&m.v));
+    let size = whole.size();
+    let gap = size.iter().cloned().fold(0.0, f32::max) * 0.28;
+    let mut out: Vec<V3> = vec![];
+    for (i, (m, into)) in list.iter().enumerate() {
+        // Each further than the ones before it that came the same way, or it would land on top of them.
+        let before = out.iter().filter(|o| dot(**o, *into) < -0.1).count() as f32;
+        let way = into.map(|x| -x * gap * (1.0 + before * 0.7));
+        out.push(way);
+        let first = all.v.len() as u32;
+        all.v.extend(m.v.iter().map(|p| [0, 1, 2].map(|c| p[c] + way[c])));
+        all.t.extend(m.t.iter().map(|t| t.map(|k| k + first)));
+        of.extend(std::iter::repeat_n((i % TINTS.len()) as u8, m.t.len()));
+        let (lo, hi) = m.bounds();
+        mids.push([0, 1, 2].map(|c| (lo[c] + hi[c]) / 2.0 + way[c]));
+    }
+    let mut sheet = RgbaImage::from_pixel(PX * 2, PX, Rgba([250, 250, 250, 255]));
+    let (lo, hi) = all.bounds();
+    for (k, (turn, tilt)) in [(35.0f32, 25.0f32), (215.0, 25.0)].into_iter().enumerate() {
+        let shot = render_painted(&all, &of, turn, tilt, PX, &TINTS, Some([250, 250, 250]));
+        image::imageops::replace(&mut sheet, &shot, (k as u32 * PX) as i64, 0);
+        for (i, mid) in mids.iter().enumerate() {
+            let [x, y] = see(*mid, lo, hi, turn, tilt, PX);
+            let at = |v: f32| (v.max(4.0) as u32).min(PX - 60);
+            number(&mut sheet, i as u32 + 1, k as u32 * PX + at(x - 9.0), at(y - 15.0));
+        }
+    }
+    Ok(sheet.save(to)?)
+}
+/// Where a point ends up in a picture made by `render_painted`.
+fn see(p: V3, lo: V3, hi: V3, turn: f32, tilt: f32, px: u32) -> [f32; 2] {
+    let (a, e) = (turn.to_radians(), tilt.to_radians());
+    let right = [a.cos(), a.sin(), 0.0];
+    let toward = [a.sin() * e.cos(), -a.cos() * e.cos(), e.sin()];
+    let up = cross(toward, right);
+    let d = sub(p, [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0));
+    let k = px as f32 * 0.47 / (dot(sub(hi, lo), sub(hi, lo)).sqrt() / 2.0).max(1e-3);
+    [px as f32 / 2.0 + dot(d, right) * k, px as f32 / 2.0 - dot(d, up) * k]
+}
+
 /// The small picture of a version. `m` saves reading the model again.
 pub fn write_thumb(dir: &Path, m: Option<&Mesh>, colour: &str) -> Result<()> {
     Ok(picture(dir, m, colour, 480)?.save(dir.join("thumb.png"))?)

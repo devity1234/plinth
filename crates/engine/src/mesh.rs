@@ -53,6 +53,15 @@ impl Mesh {
         (m, kept)
     }
 
+    /// Adds loose triangles as they are, without joining anything.
+    pub fn add(&mut self, soup: &[[V3; 3]]) {
+        for t in soup {
+            let k = self.v.len() as u32;
+            self.v.extend(t);
+            self.t.push([k, k + 1, k + 2]);
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Mesh> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         Mesh::read(&std::fs::read(path).with_context(|| format!("reading {}", path.display()))?, &ext)
