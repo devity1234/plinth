@@ -43,7 +43,7 @@ if paired:
     shell("input keyevent 3"); time.sleep(3); shell("am start -W -n studio.plinth/.MainActivity"); ok("comes back from the background", page())
     shell("am force-stop studio.plinth"); shell("am start -W -n studio.plinth/.MainActivity"); ok("remembers the computer after a restart", page()); shot("4-again")
     tap("Find"); time.sleep(3); shell("input keyevent 4"); ok("Back returns to the start", page())
-    tap("Find"); time.sleep(3); shot("5-find"); tap("Printables"); ok("a model site opens inside the app", until(lambda: "Close" in words(), 20)); time.sleep(8); shot("6-site")
+    tap("Find"); time.sleep(3); shot("5-find"); tap("Other sites"); time.sleep(2); tap("Printables"); ok("a model site opens inside the app", until(lambda: "Close" in words(), 20)); time.sleep(8); shot("6-site")
     tap("Close"); ok("and closes again", until(lambda: "Look around" in words(), 30, 1))
     shell("cmd uimode night yes"); time.sleep(4); shot("7-dark"); ok("follows dark mode without closing", alive())
     shell("am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT https://makerworld.com/en/models/1 -n studio.plinth/.MainActivity"); time.sleep(5); shot("8-shared")

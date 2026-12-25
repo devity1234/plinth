@@ -894,7 +894,7 @@
 [PUBLIC API]    easy_supports(plastic, layer, hang) -> settings : the gap, the pattern, the speed and the kind of support
                 plastic(material) -> text : "Snapmaker PLA SnapSpeed @U1" gives "PLA"
 [NOTES]         The gap above the support decides how it comes off. PLA gets 0.24 mm with 0.2 mm layers, PETG 0.28 and TPU 0.30. It is never less than one layer.
-                Bridges up to 6 mm and ledges up to 1.2 mm (engraved lines, the rim of a phone case) never ask for supports.
+                Bridges up to 6 mm, strips up to 4 mm wide and 20 mm long, and ledges up to 1.2 mm never ask for supports: engraved lines, port openings, the rim of a phone case.
                 A wide flat underside gets straight supports that peel off in one sheet. Figures get trees, which touch at few points.
                 The AI is told to shape a model so that it needs no supports, and to split it where that saves them.
                 How easily they really come off has only been worked out and sliced, not tried on a real print.
@@ -1083,11 +1083,14 @@
 [BRIDGES]       POST /pairing | client->server | none | makes a new pairing code and locks out every phone with the old one
                 GET /report | server->client | a text to send with a problem, without keys or names
                 trouble | server->client | a sentence | when something could not be saved
-[DATA KEYS]     app.json.bak : the last good state, used when app.json is damaged
+[DATA KEYS]     app.json.bak : the last good state, used when app.json is damaged or missing
                 Saved.phoneToken : text : random : the key of phones, apart from the one of the window
                 Saved.totals : prints, minutes, grams : counted from the queue : stays when finished prints are cleared
                 Printer.clearFor : the print that "the plate is empty" was said for : none
 [PUBLIC API]    interrupt(version, why) : ends work that was cut short
-[NOTES]         "The plate is empty" counts for one print. When another one moves in front, Plinth asks again.
+                App.remove_design(id) : deletes a design after the edit that is going on
+                leave(app) : frees the port, so the Plinth that opens after an update can have it
+[NOTES]         "The plate is empty" counts for one print. When another one moves in front, Plinth asks again,
+                and it can't be said while a file is on its way to the printer.
                 The last 200 finished prints stay in the list.
 ──────────────────────────────────────────

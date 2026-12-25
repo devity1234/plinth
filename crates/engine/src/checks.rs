@@ -274,17 +274,24 @@ fn hangs(m: &Mesh, t: &[u32; 3], floor: f32) -> bool {
     m.normal(t)[2] < -0.73 && m.tri(t).iter().map(|p| p[2]).fold(f32::MIN, f32::max) - floor > 0.3
 }
 
-/// Whether an underside prints without support: a short bridge from wall to wall, or a ledge hardly wider than its wall.
+/// Whether an underside prints without support: a short bridge from wall to wall, a longer one that is only a narrow
+/// strip (the top of a port opening), or a ledge hardly wider than its wall.
 fn holds_itself(m: &Mesh, bvh: &Bvh, p: V3, floor: f32) -> bool {
     let below = bvh.hit(m, [p[0], p[1], p[2] - 0.02], [0.0, 0.0, -1.0], 3.0).unwrap_or(3.0).min(p[2] - floor);
     // Looking from a little lower down, a gentle slope is far from its own body, so it does not pass for a ledge.
     let from = [p[0], p[1], p[2] - below / 2.0];
-    let wall: [f32; 16] = std::array::from_fn(|i| {
+    let far = |from: V3, i: usize, max: f32| {
         let (y, x) = (i as f32 * std::f32::consts::TAU / 16.0).sin_cos();
-        bvh.hit(m, from, [x, y, 0.0], 6.0).unwrap_or(f32::MAX)
-    });
-    // 6 mm is what rubber still bridges, the plastic that sags most.
-    wall.iter().any(|d| *d <= 1.2) || (0..8).any(|i| wall[i] + wall[i + 8] <= 6.0)
+        bvh.hit(m, from, [x, y, 0.0], max).unwrap_or(f32::MAX)
+    };
+    let wall: [f32; 16] = std::array::from_fn(|i| far(from, i, 20.0));
+    let above = [p[0], p[1], p[2] + 0.15];
+    wall.iter().any(|d| *d <= 1.2)
+        || (0..8).any(|i| match wall[i] + wall[i + 8] {
+            // What rubber still bridges, the plastic that sags most.
+            gap if gap <= 6.0 => true,
+            gap => gap <= 20.0 && far(above, i + 4, 4.0) + far(above, i + 12, 4.0) <= 4.0,
+        })
 }
 
 /// Measures the supports a model needs, and says what is wrong if they would be hard to take off. Every spot stands for `each` mm².
@@ -513,6 +520,16 @@ mod tests {
             print_checks(&Mesh::from_soup(&soup), BED, true).1.needs_supports
         };
         assert!(!ledge(1.1) && ledge(5.0));
+        // Ten openings side by side in a wall, 16 mm wide like the one for a plug. In a thin wall the top is only a strip.
+        let openings = |thick: f32| {
+            let mut soup = cuboid([0., 0., 10.], [186., thick, 14.]);
+            for i in 0..11 {
+                let x = i as f32 * 18.0;
+                soup.extend(cuboid([x, 0., 0.], [x + 2.0, thick, 10.2]));
+            }
+            print_checks(&Mesh::from_soup(&soup), BED, true).1.needs_supports
+        };
+        assert!(!openings(3.0) && openings(12.0));
         // An underside that rises gently away from its foot is no ledge.
         let (n, r, h) = (48, 40.0f32, 10.0f32);
         let at = |i: usize, r: f32, z: f32| { let (s, c) = (i as f32 * std::f32::consts::TAU / n as f32).sin_cos(); [r * c, r * s, z] };

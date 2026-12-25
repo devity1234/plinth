@@ -210,7 +210,7 @@ def make_case(k, d, plastic, wall, back, lip, above, fit, buttons, rim=False):
     clear = [inside, k.loft([ring(-lip, back + t / 2), ring(-lip, top - 0.4), ring(-lip + 0.6, top + 0.2)])]
     if rim:
         # Cut off above the back, the round edge of the phone would leave a sliver there that no printer can make.
-        clear.append(k.loft([ring(-0.5, back - 0.5), ring(-0.5, back + t / 2 + 0.5)]))
+        clear.append(k.loft([ring(gx - 0.4, back - 0.5), ring(gx - 0.4, back + t / 2 + 0.5)]))
     side = lambda s: 1 if s == "right" else -1
     mid = back + t / 2 + deep / 2
 
