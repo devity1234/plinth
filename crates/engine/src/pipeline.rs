@@ -222,13 +222,15 @@ impl Job {
             let base_title = first.kind != Kind::Edit;
             let profiles = slicer::load(&self.app).ok();
             let spools = printers::spools(&self.app, first.auto_print.as_deref(), &first.options.machine);
+            // Asked before the edit, which must never read the designs itself: they are locked while it runs.
+            let case = self.case_for(first).is_some();
             self.edit(|v| {
                 (v.engine, v.notes) = (r.engine, r.notes.clone());
                 if let Some(p) = &profiles {
                     let before = v.options.clone();
                     slicer::choose(p, &mut v.options, &r.print);
                     // A case that has to stretch is worth loading another spool for. For anything else it is what is there.
-                    let stretch = self.case_for(first).is_some() && snug::is_soft(&v.options.material);
+                    let stretch = case && snug::is_soft(&v.options.material);
                     if !stretch || spools.iter().any(|s| snug::is_soft(&s.material)) {
                         printers::use_loaded(p, &mut v.options, &spools);
                     }

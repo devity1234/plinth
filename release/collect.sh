@@ -18,6 +18,8 @@ take "Plinth_${version}_*.deb" Plinth-Linux-Ubuntu-Debian.deb
 take "Plinth-${version}-*.rpm" Plinth-Linux-Fedora.rpm
 take "Plinth-Android.apk" Plinth-Android.apk
 take "Plinth-iPhone-unsigned.ipa" Plinth-iPhone-unsigned.ipa
+take "Plinth.app.tar.gz" Plinth-Mac-Update.tar.gz
+python3 release/latest.py "$from" "$version" "https://github.com/$repo/releases/download/$tag" "$out/latest.json" names
 (cd extension && zip -qr "../$out/Plinth-Browser-Extension.zip" .)
 sed -e "s|@FROM@|https://github.com/$repo/releases/download/$tag/Plinth-Linux-Fedora.rpm|" \
     -e "s|@SHA256@|$(sha256sum "$out/Plinth-Linux-Fedora.rpm" | cut -d' ' -f1)|" fedora/install.sh > "$out/install-fedora.sh"

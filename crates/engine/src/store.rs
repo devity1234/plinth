@@ -303,7 +303,14 @@ impl App {
     }
 
     pub fn design(&self, id: &str) -> Option<Design> {
-        self.designs.lock().get(id).cloned()
+        self.read().get(id).cloned()
+    }
+
+    /// Edits take a moment at most. Longer means that an edit asks for the designs it holds itself, and would wait for
+    /// ever with everyone else behind it. Then only that one task fails, and Plinth goes on.
+    fn read(&self) -> parking_lot::MutexGuard<'_, HashMap<String, Design>> {
+        let most = std::time::Duration::from_millis(if cfg!(test) { 200 } else { 20_000 });
+        self.designs.try_lock_for(most).expect("the designs are being edited by the one who asks for them")
     }
 
     pub fn edit_design<R>(&self, id: &str, f: impl FnOnce(&mut Design) -> R) -> Option<R> {
@@ -327,7 +334,7 @@ impl App {
     }
 
     pub fn version(&self, id: &str, n: u32) -> Option<Version> {
-        self.designs.lock().get(id)?.versions.iter().find(|v| v.n == n).cloned()
+        self.read().get(id)?.versions.iter().find(|v| v.n == n).cloned()
     }
 }
 
@@ -335,6 +342,17 @@ impl App {
 mod tests {
     use super::*;
     use crate::{pipeline, queue};
+
+    #[test]
+    fn an_edit_that_waits_for_itself_does_not_freeze_plinth() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::open(dir.path().into()).unwrap();
+        let now = chrono::Utc::now();
+        let id = "d1".to_string();
+        app.put_design(Design { id: id.clone(), title: "Cube".into(), created_at: now, updated_at: now, remixed_from: None, source: None, starred: false, versions: vec![] }).unwrap();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.edit_design(&id, |_| app.design(&id).is_some())));
+        assert!(r.is_err() && app.design(&id).is_some());
+    }
 
     #[test]
     fn a_damaged_file_does_not_lock_anyone_out() {

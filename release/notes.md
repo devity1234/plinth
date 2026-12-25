@@ -29,11 +29,16 @@ These apps are not signed by Microsoft or Apple, so your system asks once.
 
 ## What is new
 
-- **Big models come in parts.** Plinth knows the size of your printer. What does not fit is cut, gets holes and matching pins, and is packed on as few plates as possible. You confirm an empty plate before each one.
-- **The camera at the plate question.** See the plate right where Plinth asks if it is empty, for printers on your own network.
-- **Only the colours you have.** Plinth offers the spools loaded in your printer. Use several in one print: let the AI colour parts, fill areas, or brush spots on the model.
-- **Smoother.** The 3D view and the print preview draw much less, also for very large prints.
-- **Goals.** Pick save plastic, save time, strong or a mix, and the AI designs and slices for it.
-- **Phones use any computer that is on.** Pair several, and the app finds one that answers.
+- **Phone cases that fit.** Plinth knows the exact shape of every iPhone from 14 to 18 Pro Max, from Apple's own drawings. It builds the case around that shape, then measures the room around the phone on every side. Print a **fit test** first: only the rim, with little plastic.
+- **Builds in parts.** For something large or complicated, the AI plans named parts that print flat and clean and fit together. Print them plate by plate, and follow the steps in 3D to put them together.
+- **Supports that come off by hand.** Plinth picks the gap, pattern and kind of support for your plastic and your model, and the AI designs so that fewer are needed.
+- **A public gallery.** [See what others made](https://devity1234.github.io/plinth/gallery/), with the prompts, print it or remix it, and send in your own.
+- **It updates itself.** From this version on, one press installs the next one.
+- **Messages.** Your computer, and your phone if you like, tell you when a print is done or waits for you.
+- **An eye on the print.** If you turn it on, your AI looks through the printer's camera now and then, and pauses a print that has clearly gone wrong.
+- **Nothing gets lost.** Save all your designs in one file and bring them back on another computer. Designs also survive a crash or a power cut.
+- **Safer.** "The plate is empty" counts for one print only, and a new pairing code locks out old phones.
+
+**Coming from 0.4.0 or older?** Download it once more from the table above. After that, Plinth does it for you.
 
 Every app here was installed, opened and used on its own system before it was published, the phone apps on simulated phones. `SHA256SUMS.txt` lists the checksums.

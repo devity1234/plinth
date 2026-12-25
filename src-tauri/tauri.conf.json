@@ -1,7 +1,7 @@
 {
   "$schema": "../web/node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Plinth",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "identifier": "studio.plinth.desktop",
   "build": {
     "frontendDist": "../web/dist",

@@ -2,6 +2,8 @@
 
 From an idea to a finished 3D print, for Snapmaker printers. Describe what you want, paste a link or drop a file. Plinth makes the model, checks it three times, slices it and shows you how it will print. Nothing prints until you say yes.
 
+**[Website](https://devity1234.github.io/plinth/)** &nbsp; **[Gallery](https://devity1234.github.io/plinth/gallery/)**
+
 ![A coaster in the print preview, with every check passed](docs/pictures/preview.webp)
 
 ## Download
@@ -36,7 +38,9 @@ The apps are not signed by Microsoft or Apple, so your system asks once. [What t
 
 **Checks it three times.** Is it solid, can it be printed, and does it look right from every angle? What fails is repaired and checked again.
 
-**Fits it to your printer.** A model that is too big is cut into parts with holes and matching pins, on as few plates as possible.
+**Makes cases that fit.** For every iPhone from 14 to 18 Pro Max, Plinth knows the exact shape from Apple's own drawings. It builds the case around that and measures the room on every side.
+
+**Builds in parts.** Large or complicated things are planned as parts that print clean and fit together, with a guide in 3D. Anything still too big for your printer is cut, with holes and matching pins.
 
 ![A 70 cm sword cut into three parts on one plate](docs/pictures/parts.webp)
 
@@ -51,6 +55,8 @@ The apps are not signed by Microsoft or Apple, so your system asks once. [What t
 ![A print in progress with the time left](docs/pictures/printing.webp)
 
 **Finds models.** Browse MakerWorld and Printables inside Plinth, or add the [browser extension](https://github.com/devity1234/plinth/releases/latest/download/Plinth-Browser-Extension.zip) so their buttons send models straight to it. To add it, unpack it, open `chrome://extensions`, turn on Developer mode and press **Load unpacked**.
+
+**Shares, if you want.** The gallery shows what people made, with the prompts. Print something from it, remix it, or send in your own.
 
 **Comes with you.** The phone apps use your computer and its AI subscriptions. In Plinth on the computer, open **Settings**, turn on **Let other devices connect**, and pair. With several computers paired, the phone uses one that is on. Away from home it works through a private network such as Tailscale.
 

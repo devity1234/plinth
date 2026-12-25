@@ -30,15 +30,18 @@ jobs:
     if: ${{ !inputs.run }}
     uses: ./.github/workflows/desktop.yml
     with: { os: windows-latest, args: "--bundles nsis,msi" }
+    secrets: inherit
   mac:
     if: ${{ !inputs.run }}
     uses: ./.github/workflows/desktop.yml
     # Intel Macs make both kinds of app just as well, and are rarely all in use.
-    with: { os: macos-15-intel, args: "--target universal-apple-darwin --bundles dmg" }
+    with: { os: macos-15-intel, args: "--target universal-apple-darwin --bundles app,dmg" }
+    secrets: inherit
   linux:
     if: ${{ !inputs.run }}
     uses: ./.github/workflows/desktop.yml
     with: { os: ubuntu-22.04, args: "--bundles appimage,rpm,deb" }
+    secrets: inherit
 
   # An unsigned app for sideloading (AltStore, SideStore, Sideloadly), and one for the simulator that the test opens.
   ios:
@@ -113,6 +116,9 @@ jobs:
         run: |
           Start-Process (Get-ChildItem built -Recurse -Filter 'Plinth*-setup.exe').FullName -ArgumentList /S -Wait
           python release/desktop.py full -- "$env:LOCALAPPDATA\Plinth\plinth.exe"
+      - name: The installer, updating itself
+        if: ${{ !cancelled() }}
+        run: python release/desktop.py update built -- "$env:LOCALAPPDATA\Plinth\plinth.exe"
       - name: The msi
         if: ${{ !cancelled() }}
         run: |
@@ -155,6 +161,12 @@ jobs:
         run: |
           ditto -x -k built/Simulator.zip simulator
           python3 release/iphone.py simulator/Plinth.app
+      - name: The Mac app, updating itself
+        if: ${{ !cancelled() }}
+        run: |
+          pkill -x plinth || true; sleep 3
+          python3 release/desktop.py update built -- open /Applications/Plinth.app
+          codesign --verify --deep --strict --verbose /Applications/Plinth.app
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "seen-on-mac-and-iphone-${{ matrix.os }}", path: seen }
@@ -183,11 +195,21 @@ jobs:
           (Xvfb :9 -screen 0 1440x900x24 >/dev/null 2>&1 &); sleep 2
           # A real desktop has a session bus. Without one every program waits half a minute for it.
           dbus-run-session -- python3 release/desktop.py ${{ matrix.how }} -- plinth
+      - name: The deb, updating itself
+        if: ${{ !cancelled() && matrix.how == 'full' }}
+        run: |
+          # Installing asks for the password in a window. There is nobody here to type it.
+          echo 'polkit.addRule(function(a, s) { if (s.user == "runner") return polkit.Result.YES; });' | sudo tee /etc/polkit-1/rules.d/00-test.rules
+          sudo systemctl restart polkit
+          dbus-run-session -- python3 release/desktop.py update built -- plinth
       - name: The AppImage
         if: ${{ !cancelled() }}
         run: |
           chmod +x $(find built -name 'Plinth*.AppImage')
           APPIMAGE_EXTRACT_AND_RUN=1 dbus-run-session -- python3 release/desktop.py opens -- "$PWD"/$(find built -name 'Plinth*.AppImage')
+          # It replaces itself, so it needs a file of its own.
+          cp $(find built -name 'Plinth*.AppImage') "$HOME/Plinth.AppImage"
+          APPIMAGE_EXTRACT_AND_RUN=1 dbus-run-session -- python3 release/desktop.py update built -- "$HOME/Plinth.AppImage"
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "seen-on-${{ matrix.os }}", path: seen }
@@ -241,7 +263,8 @@ jobs:
     needs: [test, windows, mac, linux, ios, android, try-windows, try-mac-and-iphone, try-ubuntu, try-android, try-fedora]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    permissions: { contents: write }
+    # Starting another workflow, for the website, counts as an action.
+    permissions: { contents: write, actions: write }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -250,4 +273,6 @@ jobs:
           bash release/collect.sh built "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
           sed "s|@FILES@|https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME|g" release/notes.md > notes.md
           gh release create "$GITHUB_REF_NAME" dist-release/* --title "Plinth ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
+          # The website shows the version and the sizes of the newest release.
+          gh workflow run site.yml --ref main || echo "::warning::The website still shows the version before"
         env: { GH_TOKEN: "${{ github.token }}" }

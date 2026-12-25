@@ -1,9 +1,10 @@
 """Opens an installed Plinth the way a person would. With "full" it also gets the programs, checks and slices a model,
-and prints it on the virtual printer after a yes. Usage: desktop.py opens|full [keep] -- <command that starts Plinth>"""
-import os, pathlib, struct, subprocess, sys, time
+and prints it on the virtual printer after a yes. With "update" it finds a newer version in the folder with the builds,
+installs it with one press and opens again. Usage: desktop.py opens|full|update <folder> [keep] -- <command that starts Plinth>"""
+import functools, http.server, json, os, pathlib, shutil, struct, subprocess, sys, threading, time
 from lib import *
 
-at = sys.argv.index("--"); full, keep, command = "full" in sys.argv[1:at], "keep" in sys.argv[1:at], sys.argv[at + 1:]
+at = sys.argv.index("--"); mode, keep, command = sys.argv[1], "keep" in sys.argv[1:at], sys.argv[at + 1:]; full = mode == "full"
 
 def shot(name):
     path = str(OUT / f"{name}.png")
@@ -31,7 +32,34 @@ def bring(name, stl):
     body = f'--{edge}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: model/stl\r\n\r\n'.encode() + stl + f"\r\n--{edge}--\r\n".encode()
     return api("/import", "POST", body, f"multipart/form-data; boundary={edge}")
 
-tag = "full" if full else "opens"
+def program():
+    """The file that an update replaces."""
+    if sys.platform == "darwin": return pathlib.Path(command[-1]) / "Contents/MacOS/plinth"
+    return pathlib.Path(shutil.which(command[-1])).resolve()
+
+def look():
+    s = program().stat(); return s.st_ino, s.st_size, s.st_ctime if os.name != "nt" else 0
+
+def serve(folder):
+    """The same builds again, as if they were a newer version."""
+    from latest import latest
+    quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory=folder))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"http://127.0.0.1:{server.server_port}"
+    said, missing = latest(folder, "99.0.0", address, False); print("signed updates for", list(said["platforms"]))
+    (pathlib.Path(folder) / "latest.json").write_text(json.dumps(said), encoding="utf8")
+    return f"{address}/latest.json"
+
+if mode == "update":
+    os.environ["PLINTH_UPDATES"] = serve(sys.argv[2])
+    if sys.platform == "darwin": subprocess.run(["launchctl", "setenv", "PLINTH_UPDATES", os.environ["PLINTH_UPDATES"]])
+    # Windows keeps the times and the place of a file, so there the old program is made a little longer to tell them apart.
+    if os.name == "nt":
+        with open(program(), "ab") as f: f.write(b"old")
+    before = look()
+
+tag = mode
 log = open(OUT / f"{tag}.log", "w")
 started = time.time(); app = subprocess.Popen(command, stdout=log, stderr=log)
 if not ok("Plinth starts", until(lambda: api("/state")["app"], 60), f"{time.time() - started:.1f} s"): shot(f"{tag}-failed"); verdict()
@@ -58,6 +86,13 @@ if full:
     api(f"/printers/{printer}/clear", "POST", {"clear": True})
     ok("then it prints", until(lambda: "printing" in queue(), 60), queue())
     time.sleep(3); shot("full-2-printing")
+
+if mode == "update":
+    ok("it sees the newer version", until(lambda: api("/state").get("release"), 40), api("/update/look", "POST"))
+    said = api("/update", "POST"); ok("one press starts it", "error" not in said, said)
+    ok("the program is replaced", until(lambda: look() != before, 180), (before, look()))
+    time.sleep(8)
+    ok("it opens again by itself", until(lambda: api("/state")["app"] and window(), 90)); time.sleep(5); shot("update-2-after")
 
 if not keep:
     if sys.platform == "darwin": subprocess.run(["pkill", "-x", "plinth"])
