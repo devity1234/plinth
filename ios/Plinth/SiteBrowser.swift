@@ -151,6 +151,8 @@ extension SiteModel: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename name: String) async -> URL? {
+        // A second press while the first file is on its way would bring the model twice.
+        guard !busy else { return nil }
         let file = Downloads.place(name)
         files[ObjectIdentifier(download)] = file
         busy = true
@@ -164,7 +166,8 @@ extension SiteModel: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        if let file = files.removeValue(forKey: ObjectIdentifier(download)) { Downloads.drop(file) }
+        guard let file = files.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        Downloads.drop(file)
         busy = false
         problem = error.localizedDescription
     }

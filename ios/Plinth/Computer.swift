@@ -26,7 +26,10 @@ final class Computer: ObservableObject {
     }
     private var pairings: [Pairing] = Computer.saved()
     /// The person wants to pair one more, so the pairing page shows although others are known.
-    @Published var adding = false
+    @Published var adding = false {
+        // The old computer must not take over the page while someone types the link of a new one.
+        didSet { if adding, !oldValue { search?.cancel(); turn += 1; looking = false; problem = nil } }
+    }
     var isPaired: Bool { !pairings.isEmpty && !adding }
     var knowsOthers: Bool { !pairings.isEmpty }
 
@@ -71,13 +74,29 @@ final class Computer: ObservableObject {
             problem = "That is not a Plinth pairing link."
             return
         }
-        // The key is the computer: scanning the same one again only updates its addresses.
-        pairings.removeAll { $0.token == made.token }
-        pairings.insert(made, at: 0)
-        adding = false
-        home = nil
-        save()
-        find(first: made)
+        search?.cancel()
+        turn += 1
+        let mine = turn
+        looking = true
+        problem = nil
+        search = Task {
+            // Only a computer that answered is kept, so a typo or an old code leaves nothing behind.
+            // The first tries can fail because iOS is still asking whether Plinth may use the local network.
+            var said = Said.nothing
+            for attempt in 0..<8 where said == .nothing && !Task.isCancelled {
+                if attempt > 0 { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+                said = await tryAll([made]) {
+                    // The key is the computer: scanning the same one again only updates its addresses.
+                    self.pairings.removeAll { $0.token == made.token }
+                    self.pairings.insert(made, at: 0)
+                    self.adding = false
+                    self.save()
+                }
+            }
+            guard mine == turn else { return }
+            looking = false
+            if case .refused = said { problem = "That code is no longer valid. Scan the one Plinth shows now." }
+        }
     }
 
     func forget() {
@@ -107,7 +126,7 @@ final class Computer: ObservableObject {
     /// The computer in use, or the one just paired, is asked before the others.
     /// With `leave`, the page is closed when no address answers. Asking again starts over.
     func find(first: Pairing? = nil, leave: Bool = false) {
-        guard !pairings.isEmpty else { return }
+        guard !pairings.isEmpty, !adding else { return }
         search?.cancel()
         turn += 1
         let mine = turn
@@ -138,7 +157,8 @@ final class Computer: ObservableObject {
 
     private enum Said: Equatable { case yes, refused(token: String), nothing }
 
-    private func tryAll(_ list: [Pairing], wait: TimeInterval = 5) async -> Said {
+    /// `keep` runs before the answer is used, for a computer that is not saved yet.
+    private func tryAll(_ list: [Pairing], wait: TimeInterval = 5, keep: (() -> Void)? = nil) async -> Said {
         let (found, link, refused) = await withTaskGroup(of: (Home?, String?, String?).self) { group -> (Home?, String?, String?) in
             for pairing in list {
                 for address in pairing.addresses {
@@ -157,6 +177,7 @@ final class Computer: ObservableObject {
         }
         if Task.isCancelled { return .nothing }
         if let found {
+            keep?()
             if let link { learn(link, found.token) }
             problem = nil
             answers += 1
@@ -165,7 +186,7 @@ final class Computer: ObservableObject {
         }
         problem = refused != nil
             ? "Your computer no longer knows this phone. Scan its code again."
-            : "\(pairings.count > 1 ? "None of your computers answers" : "Your computer does not answer"). Check that Plinth is open there and that both are on the same network, or that Tailscale is on when you are away. In the Settings app, Plinth also needs \u{201C}Local Network\u{201D} switched on."
+            : "\(list.count > 1 ? "None of your computers answers" : "Your computer does not answer"). Check that Plinth is open there and that both are on the same network, or that Tailscale is on when you are away. In the Settings app, Plinth also needs \u{201C}Local Network\u{201D} switched on."
         return refused.map { .refused(token: $0) } ?? .nothing
     }
 

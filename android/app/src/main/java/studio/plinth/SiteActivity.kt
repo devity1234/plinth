@@ -119,7 +119,9 @@ class SiteActivity : AppCompatActivity() {
         if (busy.visibility == View.VISIBLE) return
         if (!url.startsWith("https://") && !url.startsWith("http://")) return tell(getString(R.string.site_other_button))
         val page = web.url.orEmpty()
-        val given = Regex("filename=\"?([^\";]+)\"?").find(disposition.orEmpty())?.groupValues?.get(1)
+        // Names with accents or other scripts come in the form filename*=UTF-8''name.
+        val wide = Regex("filename\\*=(?:UTF-8|utf-8)''([^;]+)").find(disposition.orEmpty())?.groupValues?.get(1)?.let(Uri::decode)
+        val given = wide ?: Regex("filename=\"?([^\";]+)\"?").find(disposition.orEmpty())?.groupValues?.get(1)
         val name = (given ?: URLUtil.guessFileName(url, disposition, type)).replace(Regex("[\"\\r\\n/\\\\]"), "_")
         busy.visibility = View.VISIBLE
         lifecycleScope.launch {
@@ -147,18 +149,32 @@ class SiteActivity : AppCompatActivity() {
     }
 
     private fun fetch(url: String, agent: String?, page: String, into: File) {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 20_000
-        c.readTimeout = 60_000
-        CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
-        agent?.let { c.setRequestProperty("User-Agent", it) }
-        c.setRequestProperty("Referer", page)
-        try {
-            check(c.responseCode == 200) { "The site answered ${c.responseCode}." }
-            c.inputStream.use { from -> into.outputStream().use { from.copyTo(it) } }
-        } finally {
-            c.disconnect()
+        var at = URL(url)
+        // Followed by hand: Java stops where http turns into https and does not know 308, and every
+        // address on the way has to get its own cookies and never those of the site before it.
+        repeat(8) {
+            val c = at.openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false
+            c.connectTimeout = 20_000
+            c.readTimeout = 60_000
+            CookieManager.getInstance().getCookie(at.toString())?.let { c.setRequestProperty("Cookie", it) }
+            agent?.let { c.setRequestProperty("User-Agent", it) }
+            c.setRequestProperty("Referer", page)
+            try {
+                val to = c.getHeaderField("Location")
+                if (c.responseCode in setOf(301, 302, 303, 307, 308) && to != null) {
+                    at = URL(at, to)
+                    check(at.protocol == "https" || at.protocol == "http") { "The site sent something else." }
+                    return@repeat
+                }
+                check(c.responseCode == 200) { "The site answered ${c.responseCode}." }
+                c.inputStream.use { from -> into.outputStream().use { from.copyTo(it) } }
+                return
+            } finally {
+                c.disconnect()
+            }
         }
+        error("The site sent the download around in circles.")
     }
 
     private fun send(file: File, name: String, page: String): JSONObject {

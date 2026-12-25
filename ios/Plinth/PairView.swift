@@ -51,7 +51,7 @@ struct PairView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             Text(computer.isPaired ? "Looking for your computer" : computer.knowsOthers ? "Add another computer" : "Connect to your computer")
                 .font(.title.weight(.semibold))
-            Text(computer.problem ?? (computer.isPaired
+            Text(computer.problem ?? (computer.isPaired || computer.looking
                 ? "This takes a moment."
                 : "Open Plinth on your Mac or PC, go to Settings, turn on \u{201C}Let other devices connect\u{201D} and scan the code."))
                 .foregroundStyle(.secondary)
@@ -69,6 +69,7 @@ struct PairView: View {
                     .tint(.red)
                     .frame(maxWidth: .infinity)
             } else {
+                if computer.looking { ProgressView().frame(maxWidth: .infinity) }
                 if DataScannerViewController.isSupported {
                     Button { Task { await scan() } } label: { wide("Scan the code") }
                         .buttonStyle(.borderedProminent)
