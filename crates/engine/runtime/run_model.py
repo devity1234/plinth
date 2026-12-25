@@ -238,14 +238,10 @@ def join_stl(shapes, to, diagonal):
 
 
 def emptied(shape):
-    """Decoration may not reach into the place of the phone or its openings, and a fit test is only the rim."""
-    from build123d import Align, Box, Pos
+    """Decoration may not reach into the place of the phone or its openings."""
     for g in guests:
         for c in g["clear"] if shape is not g["shell"] else []:
             shape = shape - c
-        if g["case"] and overrides.get("_rim"):
-            z = g["facts"]["back"] + 0.3
-            shape = shape - Pos(0, 0, z) * Box(900, 900, 90, align=(Align.CENTER, Align.CENTER, Align.MAX))
     return shape
 
 
@@ -404,15 +400,9 @@ def fuse(joined, most):
         e = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
     # Fusing rounds a little, so what has to fit exactly is cut out afterwards.
     tools = [c for g in guests for c in g["clear"]]
-    low = [g["facts"]["back"] + 0.3 for g in guests if g["case"] and overrides.get("_rim")]
-    if tools or low:
+    if tools:
         obj = bpy.data.objects.new("exact", bpy.data.meshes.new_from_object(e))
         scene.collection.objects.link(obj)
-        if low:
-            bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, low[0] - 50))
-            bpy.context.object.scale = (900, 900, 100)
-            bpy.context.view_layer.update()
-            tools.append(bpy.context.object)
         # Together first: every cut through the fine skin takes seconds, and between small shapes none.
         k = exact()[1]
         e = k.cut(obj, functools.reduce(k.join, tools))

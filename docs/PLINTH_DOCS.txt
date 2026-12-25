@@ -976,7 +976,7 @@
 [DEPENDENCIES]  bvh.rs, devices.rs, checks.rs
 [BRIDGES]       N/A
 [DATA KEYS]     Version.fits : list of Fitted : empty : name, case, sides, ends, corners, thick, rim, in mm
-                Version.rim : yes or no : no : it is only the rim, to try the fit
+                Version.rim : yes or no : no : it is only the rim with 4 mm of the back, to try the fit
 [PUBLIC API]    measure(model, guest, shape, case, plastic) -> (checks, Fitted)
                 is_soft(plastic) -> yes or no
 [NOTES]         Soft cases are right between -0.30 and 0.27 mm of room per side and fail above 0.45. Hard ones are right between 0.10 and 0.38 and fail below 0.02 or above 0.60.

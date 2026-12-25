@@ -320,8 +320,7 @@ impl Job {
                 if rim {
                     // Bridges over the openings may sag a little in a test. Picking supports out of it would spoil the fit.
                     stats.needs_supports = false;
-                    // Its walls were judged on the whole case. On so little surface the edge that snaps over the phone weighs too much.
-                    list.retain(|c| !["Supports", "Walls thick enough"].contains(&c.name.as_str()));
+                    list.retain(|c| c.name != "Supports");
                 }
                 (list, stats, plan)
             } else {
