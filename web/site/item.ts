@@ -1,7 +1,8 @@
-import { by, copy } from "./common";
+import { by, copy, reveal } from "./common";
 
 const item = by("item"), view = by("view"), turn = by<HTMLButtonElement>("turn");
 by<HTMLButtonElement>("copy").onclick = (e) => void copy(e.currentTarget as HTMLButtonElement, by("words").textContent!);
+void reveal();
 
 // The 3D view and the model are only fetched by people who want to see them.
 turn.onclick = async () => {

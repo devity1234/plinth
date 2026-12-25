@@ -2,6 +2,8 @@
 
 From an idea to a finished 3D print, for Snapmaker printers. Describe what you want, paste a link or drop a file. Plinth makes the model, checks it three times, slices it and shows you how it will print. Nothing prints until you say yes.
 
+**[Website](https://devity1234.github.io/plinth/)** and **[gallery](https://devity1234.github.io/plinth/gallery/)** of things made with it, with their prompts.
+
 ![A coaster in the print preview, with every check passed](docs/pictures/preview.webp)
 
 ## Download

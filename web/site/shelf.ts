@@ -1,15 +1,18 @@
 import { form, talkOf, type Request, type Shelf } from "../src/lib/gallery";
-import { BASE, by, card, el, shelf } from "./common";
+import { BASE, by, card, copy, el, reveal, shelf, since } from "./common";
 
 const search = by<HTMLInputElement>("search"), order = by<HTMLSelectElement>("order"), note = by("note");
+/** Whether Plinth can take a prompt from a link. */
+let makes = false;
 let all: Shelf | null = null, tab: "things" | "wishes" = location.hash === "#requests" ? "wishes" : "things";
 
 function wish(r: Request) {
-  const made = r.made.flatMap((n) => all!.posts.filter((p) => p.n === n));
+  const said = `${r.title}. ${r.text}`, made = r.made.flatMap((n) => all!.posts.filter((p) => p.n === n));
   return el("li", {},
     el("div", {}, el("h3", {}, r.title), el("p", { className: "soft" }, r.text),
       el("p", { className: "small soft" }, el("a", { href: talkOf(r.n) }, `Number ${r.n}, from ${r.author}`), r.likes ? `, ♥ ${r.likes.toLocaleString("en")}` : "", ...made.flatMap((p) => [". Made: ", el("a", { href: `${BASE}gallery/${p.n}/` }, p.title)]))),
-    el("a", { className: "button plain", href: `plinth://make?prompt=${encodeURIComponent(`${r.title}. ${r.text}`)}` }, "Make this in Plinth"));
+    makes ? el("a", { className: "button plain", href: `plinth://make?prompt=${encodeURIComponent(said)}` }, "Make this in Plinth")
+      : el("button", { type: "button", className: "button plain", onclick: (e) => void copy(e.currentTarget as HTMLButtonElement, said) }, "Copy as a prompt"));
 }
 
 function draw() {
@@ -34,5 +37,7 @@ function draw() {
 
 search.oninput = order.onchange = draw;
 for (const t of ["things", "wishes"] as const) by(`t-${t}`).onclick = () => { tab = t; history.replaceState(null, "", t === "wishes" ? "#requests" : location.pathname); draw(); };
+void reveal();
+void since("0.5.0").then((yes) => { makes = yes; draw(); });
 shelf().then((s) => { all = s; draw(); }, () => (note.textContent = "The gallery did not load. Try again in a moment."));
 draw();

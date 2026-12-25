@@ -23,8 +23,8 @@
       <div><h1>@TITLE@</h1><p class="soft" style="margin-top:.6rem">by <a href="https://github.com/@AUTHOR@">@AUTHOR@</a>@REMIX@</p></div>
       <blockquote id="words">@PROMPT@</blockquote>
       @ABOUT@
-      <div class="actions"><a class="button" id="open" href="plinth://open?file=@ENCODED@">Open in Plinth</a><a class="button plain" href="plinth://make?prompt=@ENCODEDPROMPT@">Use this prompt</a></div>
-      <p class="small soft">These two need <a href="/plinth/#download">Plinth</a> on this computer. Without it, <a href="/plinth/gallery/@N@/model.zip" download="@FILE@">download the model</a> or <button type="button" id="copy" style="padding:0;border:0;background:none;text-decoration:underline;text-underline-offset:.2em">copy the prompt</button>.</p>
+      <div class="actions"><a class="button" id="open" href="plinth://open?file=@ENCODED@">Open in Plinth</a><a class="button plain" data-from="0.5.0" hidden href="plinth://make?prompt=@ENCODEDPROMPT@">Use this prompt</a><button type="button" class="button plain" id="copy">Copy the prompt</button></div>
+      <p class="small soft">Opening it needs <a href="/plinth/#download">Plinth</a> on this computer. Without it, <a href="/plinth/gallery/@N@/model.zip" download="@FILE@">download the model</a>.</p>
       <dl class="facts">@FACTS@</dl>
       <p class="small soft"><a href="https://github.com/devity1234/plinth/issues/@N@">Like, comment or report it</a>. Everyone may print, change and share it if they name @AUTHOR@ (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).</p>
     </div>

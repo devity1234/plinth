@@ -863,3 +863,49 @@
                 Other websites can't ask Plinth anything any more. Only its own page and the phone apps can.
                 Printers report every second. Windows only hear about it when something changed.
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Website
+[FILE]          web/site/ (index.html, home.ts, common.ts, style.css, vite.config.ts, public/), .github/workflows/site.yml
+[TYPE]          Website (GitHub Pages)
+[PURPOSE]       https://devity1234.github.io/plinth/ says what Plinth is, plays real prints and offers every download.
+[DEPENDENCIES]  Vite, three.js, web/src/studio-scene.ts and print-scene.ts (the same 3D view as the app), web/src/lib/gallery.ts
+[BRIDGES]       N/A
+[DATA KEYS]     release.json : { version, sizes: { file: bytes } } : none : the newest release, written while the site is built
+                public/prints/NAME.bin.gz : path.bin of a finished design, packed with gzip : none : the print that is played on the first screen
+[PUBLIC API]    npm run site (in web/) : builds the site into web/dist-site
+                since(version) -> yes or no : whether the newest release has something that came with this version
+                reveal() : shows everything marked with data-from="0.5.0" once that version is the newest release
+[NOTES]         The build stops when a download button points to a file that the newest release does not have.
+                After a release, run the workflow "Website" by hand (gh workflow run site.yml), or wait up to 6 hours. A release made by a workflow does not start it.
+                Only say what the newest release can do. Put data-from="VERSION" and hidden on everything newer; it shows up by itself.
+                Every prompt on the first screen was really given to Plinth, and the lines are the ones the slicer made.
+                Without 3D the page shows pictures/still.webp. With reduced motion the print is finished from the start.
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        Public gallery
+[FILE]          gallery/build.py, gallery/test_build.py, gallery/seed/, web/site/gallery/index.html, web/site/shelf.ts, web/site/item.html, web/site/item.ts, .github/ISSUE_TEMPLATE/
+[TYPE]          Build script and web pages
+[PURPOSE]       People publish designs with their prompts and ask for things, without a server: every entry is an issue on GitHub.
+[DEPENDENCIES]  Python 3.13, numpy, Pillow, GitHub issues and Actions
+[BRIDGES]       issue form gallery.yml | person->GitHub | a .plinth.zip package, and the number of a request it was made for
+                issue form request.yml | person->GitHub | what somebody would like to have
+                issue form problem.yml | person->GitHub | a problem with Plinth. Not part of the gallery
+[DATA KEYS]     gallery.json : { posts, requests } : empty lists : what is in the gallery, in the shape of web/src/lib/gallery.ts
+                gallery/NUMBER/ : index.html, picture.webp, model.stl, model.zip, paint.json : none : one published design. The number is that of its issue
+                label approved : on an issue : not there : the maintainer's yes. Nothing is public in the gallery without it
+                gallery/seed/NUMBER.zip : package : none : the first designs. Only used for issues opened by the owner of the project
+[PUBLIC API]    python gallery/build.py web/dist-site : takes in all open issues, answers new ones and writes the gallery. Safe to run again
+                python -m unittest discover -s gallery : tries it with bad packages and a stand-in for GitHub
+                check(package) -> design or Reject : what a package has to pass
+                render(design) -> picture : draws the model itself, because the picture in a package could show something else
+[NOTES]         How to approve: open the issue, read the comment, open the run it links to and look at previews.png. Then add the label approved. It is online a few minutes later.
+                To take something down, remove the label or close the issue.
+                The label counts only for what the comment showed when it was added. After any change of the package or the words the script takes the label off again.
+                Titles of designs come from the package. The title of a request is checked together with its text.
+                Everything people send is untrusted. It is only read in build.py, never in a line of a workflow. Packages must come from github.com/user-attachments, hold only the known files, and stay below the size limits.
+                Likes are thumbs up on the issue. They are read again every 6 hours.
+                When GitHub does not answer, the run fails and the site stays as it was.
+                On the site, publishing and "Use this prompt" show up by themselves once 0.5.0 is the newest release.
+──────────────────────────────────────────

@@ -6,3 +6,4 @@ src-tauri/gen/
 fedora/out/
 web/dist-site/
 __pycache__/
+previews.png

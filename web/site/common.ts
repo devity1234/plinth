@@ -24,6 +24,15 @@ export const card = (p: Post) =>
     el("span", { className: "by" }, el("span", {}, `${p.title}, by ${p.author}`), ...(p.likes ? [el("span", { ariaLabel: `${p.likes} likes` }, `♥ ${p.likes.toLocaleString("en")}`)] : [])),
   ));
 
+export const release: Promise<{ version: string; sizes: Record<string, number> }> = fetch(`${BASE}release.json`).then((r) => r.json());
+release.catch(() => {});
+/** Whether the newest release can do something that came with this version. */
+export const since = (v: string) => release.then((r) => r.version.localeCompare(v, "en", { numeric: true }) >= 0, () => false);
+/** Shows what is marked with data-from once that version is out, so the site never promises what nobody can download. */
+export async function reveal() {
+  for (const e of document.querySelectorAll<HTMLElement>("[data-from]")) e.hidden = !(await since(e.dataset.from!));
+}
+
 export async function copy(b: HTMLButtonElement, text: string) {
   const was = b.textContent;
   await navigator.clipboard.writeText(text);

@@ -1,6 +1,6 @@
 import { REPO } from "../src/lib/gallery";
 import type { Scene } from "../src/studio-scene";
-import { BASE, by, card, copy, el, shelf } from "./common";
+import { BASE, by, card, copy, el, release, reveal, shelf } from "./common";
 
 // ------------------------------------------------ the print on the first screen
 
@@ -116,7 +116,8 @@ if (mine) {
 if (NAMES[os]) Object.assign(by("get"), { textContent: `Download for ${NAMES[os]}`, href: mine!.querySelector<HTMLAnchorElement>("[data-file]")!.href });
 else by("others").hidden = true;
 by<HTMLButtonElement>("copy").onclick = (e) => void copy(e.currentTarget as HTMLButtonElement, by("line").textContent!);
-fetch(`${BASE}release.json`).then((r) => r.json()).then((r: { version: string; sizes: Record<string, number> }) => {
+void reveal();
+release.then((r) => {
   by("version").textContent = `Version ${r.version}. Every app was installed and opened on its own system first, the phone apps on simulated phones.`;
   for (const a of document.querySelectorAll<HTMLAnchorElement>("#files [data-file]")) {
     const size = r.sizes[a.dataset.file!];

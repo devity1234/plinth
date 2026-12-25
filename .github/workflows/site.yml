@@ -1,29 +1,50 @@
 name: Website
-# Builds the website and puts it online. Run it by hand after a release, because a release does not start it.
+# Builds the website and the gallery and puts them online. Run it by hand after a release, because a release does not start it.
 on:
   push:
     branches: [main]
-    paths: [web/site/**, web/src/studio-scene.ts, web/src/print-scene.ts, web/src/model-worker.ts, web/src/paint.ts, web/src/lib/gallery.ts, web/package.json, web/package-lock.json, .github/workflows/site.yml]
+    paths: [web/site/**, web/src/studio-scene.ts, web/src/print-scene.ts, web/src/model-worker.ts, web/src/paint.ts, web/src/lib/gallery.ts, web/package.json, web/package-lock.json, gallery/**, .github/workflows/site.yml]
+  issues:
+    types: [opened, edited, labeled, unlabeled, closed, reopened, deleted]
+  schedule:
+    - cron: "17 */6 * * *" # New likes, and anything that was missed.
   workflow_dispatch:
-permissions: { contents: read, pages: write, id-token: write }
+permissions: {}
+# One at a time. Every run takes in all issues, so only the newest one waiting has to run.
 concurrency: { group: site }
 jobs:
-  site:
+  build:
+    if: github.event_name != 'issues' || contains(github.event.issue.labels.*.name, 'gallery') || contains(github.event.issue.labels.*.name, 'request') || contains(fromJSON('["gallery", "request"]'), github.event.label.name)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: { name: github-pages, url: "${{ steps.live.outputs.page_url }}" }
+    permissions: { contents: read, issues: write }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
-      - run: npm ci
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13", cache: pip, cache-dependency-path: gallery/requirements.txt }
+      - run: pip install -q -r gallery/requirements.txt
+      - run: python -m unittest discover -s gallery
+      - run: npm ci --no-audit --no-fund
         working-directory: web
       - run: npm run site
         working-directory: web
         env: { GITHUB_TOKEN: "${{ github.token }}" }
-      # Only a pattern for the pages of the gallery.
-      - run: rm web/dist-site/item.html
-      - uses: actions/upload-pages-artifact@v3
+      # Words from issues are only ever read in there, never here.
+      - run: python gallery/build.py web/dist-site
+        env: { GITHUB_TOKEN: "${{ github.token }}" }
+      - uses: actions/upload-artifact@v7
+        with: { path: previews.png, archive: false, if-no-files-found: ignore }
+      - uses: actions/upload-pages-artifact@v5
         with: { path: web/dist-site }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.live.outputs.page_url }}" }
+    steps:
       - id: live
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
