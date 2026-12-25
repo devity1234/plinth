@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "site": "vite build --config site/vite.config.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

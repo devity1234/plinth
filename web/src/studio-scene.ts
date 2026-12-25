@@ -14,9 +14,10 @@ export type Brush = { kind: "fill" | "brush"; colour: string | null; size: numbe
 const PLAY = 24;
 
 /** The model, ready to draw. The page is never blocked while a detailed one is read. */
-function read(url: string) {
+function read(url: string, stop: AbortSignal) {
   const w = new Worker(new URL("./model-worker.ts", import.meta.url), { type: "module" });
-  return new Promise<THREE.BufferGeometry>((ok, no) => {
+  return new Promise<THREE.BufferGeometry | null>((ok, no) => {
+    stop.onabort = () => ok(null);
     w.onerror = () => no(new Error("the model reader did not start"));
     w.onmessage = ({ data }: MessageEvent<Ready>) => {
       if ("error" in data) return no(new Error(data.error));
@@ -267,17 +268,22 @@ export class Scene {
     this.look(turn, tilt);
   }
 
+  private reading: AbortController | null = null;
   async load(url: string | null) {
     const turn = ++this.loading;
     this.aim = null;
     // Paint that arrives from here on is for the new model, not for the one still on screen.
     this.painter = this.bare = null;
+    // Someone clicking through versions only waits for the last one.
+    this.reading?.abort();
+    this.reading = null;
     if (!url) {
       this.clear();
       return;
     }
-    const g = await read(url);
-    if (turn !== this.loading) return g.dispose();
+    const stop = (this.reading = new AbortController());
+    const g = await read(url, stop.signal);
+    if (!g || turn !== this.loading) return void g?.dispose();
     g.computeBoundingBox();
     this.clear();
     this.box.copy(g.boundingBox!);

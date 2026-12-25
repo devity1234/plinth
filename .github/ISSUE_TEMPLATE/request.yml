@@ -1,0 +1,13 @@
+name: Ask for something
+description: Describe a thing you would like someone to design. It shows in the gallery after a check.
+title: "Request: "
+labels: [request]
+body:
+  - type: textarea
+    id: text
+    attributes:
+      label: What should it be?
+      description: What it is for, how large, and what it has to fit. Everyone can read this.
+      placeholder: A hook for two bike helmets that screws to a wall, about 15 cm wide
+    validations:
+      required: true

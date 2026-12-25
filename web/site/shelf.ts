@@ -29,7 +29,7 @@ function draw() {
   const n = tab === "things" ? posts.length : wishes.length;
   by("list").hidden = !wishes.length;
   note.hidden = n > 0;
-  if (!n) note.replaceChildren(q ? `Nothing here has "${search.value.trim()}" in it.` : tab === "things" ? "Nothing is here yet." : "Nobody is waiting for anything right now. ", ...(tab === "wishes" && !q ? [el("a", { href: form("request") }, "Ask for something")] : []));
+  if (!n) note.replaceChildren(q ? `Nothing here has "${search.value.trim()}" in it.` : tab === "things" ? "The first designs are being checked and will be here soon. Until then, ask for something you would like to see. " : "Nobody is waiting for anything right now. ", ...(!q ? [el("a", { href: form("request") }, "Ask for something")] : []));
 }
 
 search.oninput = order.onchange = draw;

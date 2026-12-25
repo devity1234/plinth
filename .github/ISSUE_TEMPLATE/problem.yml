@@ -1,0 +1,28 @@
+name: Report a problem
+description: Something in Plinth does not work.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What went wrong?
+      description: What you did, and what happened. Everyone can read this, so leave out names, addresses and keys.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Plinth
+      placeholder: "0.4.0"
+  - type: dropdown
+    id: system
+    attributes:
+      label: Where
+      options: [Windows, Mac, Linux, Android, iPhone or iPad, Browser extension, The website]
+    validations:
+      required: true
+  - type: input
+    id: printer
+    attributes:
+      label: Printer
+      placeholder: Snapmaker U1

@@ -1,0 +1,29 @@
+name: Website
+# Builds the website and puts it online. Run it by hand after a release, because a release does not start it.
+on:
+  push:
+    branches: [main]
+    paths: [web/site/**, web/src/studio-scene.ts, web/src/print-scene.ts, web/src/model-worker.ts, web/src/paint.ts, web/src/lib/gallery.ts, web/package.json, web/package-lock.json, .github/workflows/site.yml]
+  workflow_dispatch:
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: site }
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: { name: github-pages, url: "${{ steps.live.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci
+        working-directory: web
+      - run: npm run site
+        working-directory: web
+        env: { GITHUB_TOKEN: "${{ github.token }}" }
+      # Only a pattern for the pages of the gallery.
+      - run: rm web/dist-site/item.html
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: web/dist-site }
+      - id: live
+        uses: actions/deploy-pages@v4

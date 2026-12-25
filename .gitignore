@@ -4,3 +4,5 @@ web/dist/*
 !web/dist/.gitkeep
 src-tauri/gen/
 fedora/out/
+web/dist-site/
+__pycache__/
