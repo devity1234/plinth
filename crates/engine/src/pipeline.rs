@@ -186,7 +186,9 @@ impl Job {
                     s.detail.clear();
                 }
             });
-            match self.attempt(&v, scripted, &feedback).await? {
+            // Supports that are hard to take off are worth another try, but not all of them.
+            let strict = scripted && attempt < tries && attempt <= 2;
+            match self.attempt(&v, scripted, strict, &feedback).await? {
                 None => return self.slice().await,
                 Some(problem) => {
                     self.log(format!("Attempt {attempt}: {}", problem.lines().next().unwrap_or("needs work")));
@@ -203,7 +205,7 @@ impl Job {
     }
 
     /// One pass through design and checks. Some(problem) means it needs another go.
-    async fn attempt(&self, first: &Version, scripted: bool, feedback: &str) -> Result<Option<String>> {
+    async fn attempt(&self, first: &Version, scripted: bool, strict: bool, feedback: &str) -> Result<Option<String>> {
         let dir = self.dir();
         // ---- the model
         if scripted {
@@ -288,7 +290,7 @@ impl Job {
         // Without the slicer's profiles, assume the U1 so the checks still mean something.
         let bed = slicer::load(&self.app).and_then(|p| p.bed(&first.options.machine)).unwrap_or(checks::Bed { size: [264.0, 264.0, 270.0], nozzle: 0.4 });
         let m = mesh.clone();
-        let (list, stats) = tokio::task::spawn_blocking(move || checks::print_checks(&m, bed)).await?;
+        let (list, stats) = tokio::task::spawn_blocking(move || checks::print_checks(&m, bed, strict)).await?;
         self.edit(|v| v.stats = Some(stats.clone()));
         let print_problem = self.judge("print", &list);
         if let Some(p) = mesh_problem.into_iter().chain(print_problem).reduce(|a, b| format!("{a}\n{b}")) {
@@ -659,7 +661,7 @@ impl Job {
                 let whole = Mesh { v: plate.soup.iter().flatten().copied().collect(), t: (0..plate.soup.len() as u32).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect() };
                 whole.save_stl(&to.join("model.stl"))?;
                 // What each part needs, not what the plate as a whole looks like.
-                let each: Vec<_> = plate.parts.iter().map(|m| checks::print_checks(m, bed).1).collect();
+                let each: Vec<_> = plate.parts.iter().map(|m| checks::print_checks(m, bed, false).1).collect();
                 let stats = checks::Stats { size: whole.size(), triangles: whole.t.len(), needs_supports: each.iter().any(|s| s.needs_supports), needs_brim: each.iter().any(|s| s.needs_brim), ..Default::default() };
                 let paint = match &paint {
                     Some(p) => {

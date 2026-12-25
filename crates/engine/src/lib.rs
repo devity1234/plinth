@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod backup;
+pub mod bvh;
 pub mod checks;
 pub mod cloud;
 pub mod connect;

@@ -237,6 +237,64 @@ pub fn fit_options(p: &Profiles, o: &mut SliceOptions) {
     o.quality = nearest(p.fitting("process", &o.machine), &o.quality, "Standard");
 }
 
+/// Print settings that let supports come off by hand. The gap above them is what counts: too small and they fuse with
+/// the model, too large and its underside sags. Soft and sticky plastics need more of it.
+fn easy_supports(plastic: &str, layer: f32, h: &Hang) -> Vec<(&'static str, String)> {
+    let soft = plastic.starts_with("TP");
+    let sticky = ["PET", "PCTG", "PC", "PA"].iter().any(|k| plastic.starts_with(k));
+    // Everything grows with the layers: how far above them the model starts, and how far apart their top lines are.
+    let thick = ((layer - 0.12) / 0.16).clamp(0.0, 1.0);
+    let (gap, lines, side, speed) = if soft {
+        ((layer + 0.1).clamp(0.24, 0.34).max(layer + 0.04), 0.45 + 0.1 * thick, 0.55, [60, 35])
+    } else if sticky {
+        ((layer + 0.08).min(0.32).max(layer + 0.04), 0.35 + 0.1 * thick, 0.45, [100, 50])
+    } else {
+        ((layer + 0.04).min(0.28).max(layer), 0.25 + 0.15 * thick, 0.4, [120, 60])
+    };
+    let mut v = vec![
+        ("support_top_z_distance", format!("{gap:.2}")),
+        ("support_bottom_z_distance", format!("{gap:.2}")),
+        ("support_interface_spacing", format!("{lines:.2}")),
+        ("support_object_xy_distance", format!("{side:.2}")),
+        ("support_interface_top_layers", if soft { "2" } else { "3" }.into()),
+        ("support_interface_bottom_layers", "2".into()),
+        ("support_interface_pattern", "rectilinear".into()),
+        ("support_base_pattern", "rectilinear".into()),
+        ("support_base_pattern_spacing", if soft { "3" } else { "2.5" }.into()),
+        ("support_speed", speed[0].to_string()),
+        ("support_interface_speed", speed[1].to_string()),
+        // Lets the gap be exactly this instead of whole layers.
+        ("independent_support_layer_height", "1".into()),
+        ("support_remove_small_overhang", "1".into()),
+        ("bridge_no_support", "1".into()),
+        ("support_critical_regions_only", "0".into()),
+        ("enforce_support_layers", "0".into()),
+        ("support_on_build_plate_only", if h.area > 0.0 && h.on_model == 0.0 { "1" } else { "0" }.into()),
+    ];
+    // Under a shelf, straight supports peel off in one sheet, in half the time and plastic. Trees suit figures: they
+    // reach around the model and touch it at few points.
+    let share = h.flat / h.area.max(1.0);
+    let (kind, style) = match () {
+        _ if h.shelf >= 150.0 && share >= 0.55 && h.top <= 80.0 => ("normal(auto)", "snug"),
+        _ if h.shelf >= 150.0 && share >= 0.25 => ("tree(auto)", "tree_hybrid"),
+        // The organic kind rounds the gap to whole layers, which is too little for these.
+        _ if soft || sticky => ("tree(auto)", "tree_slim"),
+        _ => ("tree(auto)", "organic"),
+    };
+    v.extend([("support_type", kind.into()), ("support_style", style.into())]);
+    v
+}
+
+/// The kind of plate, which decides how hot it gets. Without one the slicer assumes a cool plate and leaves some
+/// plastics on a cold bed.
+fn plate_kind(machine: &Profile, filament: &Profile) -> String {
+    if let Some(k) = machine.get("default_bed_type").and_then(Value::as_str).filter(|k| !k.is_empty()) {
+        return k.into();
+    }
+    let hot = |key: &str| filament.get(key).and_then(|v| v.as_str().or(v[0].as_str())).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0) > 0.0;
+    [("textured_plate_temp", "Textured PEI Plate"), ("hot_plate_temp", "High Temp Plate"), ("eng_plate_temp", "Engineering Plate")].iter().find(|(k, _)| hot(k)).map_or("Cool Plate", |x| x.1).into()
+}
+
 pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats, paint: Option<&Paint>) -> Result<(Slice, Vec<Check>)> {
     let exe = tools::slicer(app).context("Snapmaker Orca is not installed. Install it in Settings.")?;
     let p = load(app)?;
@@ -255,7 +313,14 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats, paint
     }
     process.insert("enable_support".into(), json!(if supports { "1" } else { "0" }));
     if supports {
-        process.insert("support_type".into(), json!("tree(auto)"));
+        for (k, v) in easy_supports(&kind_of(&p, &o.material), layer_of(&o.quality), &stats.hang) {
+            // A slow machine stays as slow as its maker wants it.
+            let known = process.get(k).and_then(|x| x.as_str().or(x[0].as_str())).and_then(|x| x.parse::<f32>().ok());
+            if k.ends_with("_speed") && known.zip(v.parse().ok()).is_some_and(|(a, b)| a <= b) {
+                continue;
+            }
+            process.insert(k.into(), json!(v));
+        }
     }
     let bed = p.bed(&o.machine)?;
     // From here on there is no room left around it for a brim and the line around that.
@@ -272,14 +337,16 @@ pub async fn slice(app: &App, dir: &Path, o: &SliceOptions, stats: &Stats, paint
         process.insert("wipe_tower_x".into(), json!([(plate_lo[0] + 14.5).to_string()]));
         process.insert("wipe_tower_y".into(), json!([(plate_hi[1] - 51.0).to_string()]));
     }
+    let machine = p.flat("machine", &o.machine)?;
     let mut filament = p.flat("filament", &o.material)?;
+    process.insert("curr_bed_type".into(), json!(plate_kind(&machine, &filament)));
 
     let work = dir.join("slicing");
     if work.exists() {
         std::fs::remove_dir_all(&work)?;
     }
     std::fs::create_dir_all(&work)?;
-    std::fs::write(work.join("machine.json"), serde_json::to_vec(&p.flat("machine", &o.machine)?)?)?;
+    std::fs::write(work.join("machine.json"), serde_json::to_vec(&machine)?)?;
     std::fs::write(work.join("process.json"), serde_json::to_vec(&process)?)?;
     let mut spools = vec![];
     for (i, c) in colours.iter().enumerate() {
@@ -428,6 +495,21 @@ mod tests {
         assert!(paint_check("; filament used [g] = 9.1, 2.0", 2).unwrap().level == Level::Ok);
         assert!(paint_check("; filament used [g] = 9.1, 0.0", 2).unwrap().level == Level::Warn);
         assert!(paint_check("; filament used [g] = 9.1", 3).unwrap().detail.starts_with("2 painted"));
+    }
+
+    #[test]
+    fn supports_suit_the_plastic_and_the_shape() {
+        let get = |k: &str, layer: f32, h: &Hang| easy_supports(k, layer, h).into_iter().collect::<HashMap<_, _>>();
+        let figure = Hang { area: 900.0, flat: 90.0, shelf: 30.0, top: 60.0, on_model: 100.0, ..Default::default() };
+        let shelf = Hang { area: 900.0, flat: 900.0, shelf: 800.0, top: 30.0, ..Default::default() };
+        let a = get("PLA", 0.2, &figure);
+        assert_eq!((&a["support_top_z_distance"][..], &a["support_style"][..], &a["support_on_build_plate_only"][..]), ("0.24", "organic", "0"));
+        let b = get("PETG", 0.2, &shelf);
+        assert_eq!((&b["support_top_z_distance"][..], &b["support_style"][..], &b["support_on_build_plate_only"][..]), ("0.28", "snug", "1"));
+        assert_eq!(get("PETG-CF", 0.2, &figure)["support_style"], "tree_slim");
+        assert_eq!(get("TPU", 0.12, &figure)["support_top_z_distance"], "0.24");
+        // Never closer than a layer, however thick that is.
+        assert!(["PLA", "PETG", "TPU"].iter().all(|k| get(k, 0.4, &shelf)["support_top_z_distance"].parse::<f32>().unwrap() >= 0.4));
     }
 
     #[test]

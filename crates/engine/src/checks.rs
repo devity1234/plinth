@@ -1,7 +1,7 @@
 //! The two measured quality checks: is the mesh sound, and will it print.
 //! Both look only at geometry, so the same model always gets the same answer.
 
-use crate::{mesh::*, split};
+use crate::{bvh::{scatter, Bvh}, mesh::*, split};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -35,6 +35,41 @@ pub struct Stats {
     pub triangles: usize,
     pub needs_supports: bool,
     pub needs_brim: bool,
+    #[serde(default)]
+    pub hang: Hang,
+}
+
+/// What supports would have to hold up, and how well they would come off again. Areas in mm².
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hang {
+    pub area: f32,
+    /// How much of it is level, like the underside of a shelf.
+    pub flat: f32,
+    /// The largest level area at one height.
+    pub shelf: f32,
+    /// How high above the plate the highest of it is, in mm.
+    pub top: f32,
+    /// Under this much, the supports stand on the model instead of on the plate.
+    pub on_model: f32,
+    /// Under this much, no tool gets to the supports.
+    pub trapped: f32,
+    /// This much is on parts so thin that they may break off with the supports.
+    pub thin: f32,
+}
+impl Hang {
+    /// Several parts on one plate share their settings, so the hardest one counts.
+    pub fn with(self, o: Hang) -> Hang {
+        Hang {
+            area: self.area + o.area,
+            flat: self.flat + o.flat,
+            shelf: self.shelf.max(o.shelf),
+            top: self.top.max(o.top),
+            on_model: self.on_model + o.on_model,
+            trapped: self.trapped + o.trapped,
+            thin: self.thin + o.thin,
+        }
+    }
 }
 
 /// Printable box of the chosen printer in mm.
@@ -140,7 +175,8 @@ pub fn fits(size: V3, bed: Bed) -> bool {
     (size[0] <= bed.size[0] && size[1] <= bed.size[1] || size[1] <= bed.size[0] && size[0] <= bed.size[1]) && size[2] <= bed.size[2]
 }
 
-pub fn print_checks(m: &Mesh, bed: Bed) -> (Vec<Check>, Stats) {
+/// `strict` also turns down supports that would be hard to take off. That is for a model the AI can still improve.
+pub fn print_checks(m: &Mesh, bed: Bed, strict: bool) -> (Vec<Check>, Stats) {
     let mut out = vec![];
     let size = m.size();
     let (lo, _) = m.bounds();
@@ -165,8 +201,7 @@ pub fn print_checks(m: &Mesh, bed: Bed) -> (Vec<Check>, Stats) {
         if on_plate && n[2] < -0.9 {
             contact += area;
             feet.extend(tri.iter().map(|p| [p[0], p[1]]));
-        } else if n[2] < -0.73 && tri.iter().map(|p| p[2]).fold(f32::MAX, f32::min) - lo[2] > 0.3 {
-            // Just past 45 degrees, so a plain 45 degree chamfer does not count.
+        } else if hangs(m, t, lo[2]) {
             overhang += area;
         }
     }
@@ -194,8 +229,9 @@ pub fn print_checks(m: &Mesh, bed: Bed) -> (Vec<Check>, Stats) {
     });
 
     // Walls.
-    let thin = thin_share(m, bed.nozzle * 1.05);
-    let weak = thin_share(m, bed.nozzle * 2.0);
+    let bvh = Bvh::new(m);
+    let thin = thin_share(m, &bvh, bed.nozzle * 1.05);
+    let weak = thin_share(m, &bvh, bed.nozzle * 2.0);
     out.push(if thin > 0.03 {
         check("Walls thick enough", Level::Fail, format!("{:.0}% of the surface is thinner than one {} mm line", thin * 100.0, bed.nozzle))
     } else if weak > 0.08 {
@@ -205,12 +241,15 @@ pub fn print_checks(m: &Mesh, bed: Bed) -> (Vec<Check>, Stats) {
     });
 
     let needs_supports = overhang > (surface * 0.004).max(15.0);
-    out.push(if !needs_supports {
-        check("Overhangs", Level::Ok, "Prints without supports")
-    } else if overhang > surface * 0.3 {
-        check("Overhangs", Level::Warn, format!("{:.0} cm² overhangs; it will need a lot of support", overhang / 100.0))
-    } else {
-        check("Overhangs", Level::Warn, format!("{:.1} cm² overhangs; tree supports will be added", overhang / 100.0))
+    let (hang, problem) = if needs_supports { hang(m, &bvh, overhang, strict) } else { Default::default() };
+    out.push(match problem {
+        _ if !needs_supports => check("Supports", Level::Ok, "Prints without supports"),
+        Some(p) => check("Supports", if strict { Level::Fail } else { Level::Warn }, p),
+        None if hang.on_model > overhang * 0.1 => {
+            check("Supports", Level::Warn, format!("{:.0}% of the supports stand on the model and can leave light marks there. The rest stand on the plate", hang.on_model / overhang * 100.0))
+        }
+        None if overhang > surface * 0.3 => check("Supports", Level::Warn, "It needs a lot of support. All of it stands on the plate and comes off by hand"),
+        None => check("Supports", Level::Ok, "It needs some supports. They stand on the plate and come off by hand"),
     });
 
     let stats = Stats {
@@ -219,8 +258,93 @@ pub fn print_checks(m: &Mesh, bed: Bed) -> (Vec<Check>, Stats) {
         triangles: m.t.len(),
         needs_supports,
         needs_brim: contact < 200.0 || lean > 5.0,
+        hang,
     };
     (out, stats)
+}
+
+/// Just past 45 degrees, so a plain 45 degree chamfer does not count.
+fn hangs(m: &Mesh, t: &[u32; 3], floor: f32) -> bool {
+    m.normal(t)[2] < -0.73 && m.tri(t).iter().map(|p| p[2]).fold(f32::MAX, f32::min) - floor > 0.3
+}
+
+/// Measures the supports a model needs, and says what is wrong if they would be hard to take off.
+fn hang(m: &Mesh, bvh: &Bvh, area: f32, strict: bool) -> (Hang, Option<String>) {
+    let (lo, hi) = m.bounds();
+    let mut h = Hang { area, ..Default::default() };
+    // Level areas by height, half a millimetre at a time.
+    let mut shelves: HashMap<i32, f32> = HashMap::new();
+    for t in m.t.iter().filter(|t| hangs(m, t, lo[2])) {
+        let z = m.tri(t).iter().map(|p| p[2]).fold(f32::MIN, f32::max) - lo[2];
+        h.top = h.top.max(z);
+        if m.normal(t)[2] < -0.96 {
+            h.flat += m.area(t);
+            *shelves.entry((z * 2.0).round() as i32).or_default() += m.area(t);
+        }
+    }
+    h.shelf = shelves.into_values().fold(0.0, f32::max);
+
+    let spots = scatter(m, 600, |t| hangs(m, t, lo[2]));
+    let each = area / spots.len().max(1) as f32;
+    let far = dot(sub(hi, lo), sub(hi, lo)).sqrt();
+    // From the middle of a support, is there a straight way out for pliers?
+    let reach = |p: V3| {
+        [0f32, 30., 60., -30.].iter().any(|up| {
+            let (s, c) = up.to_radians().sin_cos();
+            (0..16).any(|i| {
+                let (y, x) = (i as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                // Three lines next to each other are a way 3 mm wide.
+                [0f32, 1.5, -1.5].iter().all(|k| bvh.hit(m, [p[0] - y * k, p[1] + x * k, p[2]], [x * c, y * c, s], far).is_none())
+            })
+        })
+    };
+    let (mut stuck, mut stands, mut frail) = (vec![], vec![], vec![]);
+    for (p, n) in spots {
+        let from = [0, 1, 2].map(|i| p[i] + n[i] * 0.02);
+        // Where solids overlap, one of them has a surface inside the other. Nothing gets printed under that.
+        if bvh.inside(m, from) {
+            continue;
+        }
+        if let Some(d) = bvh.hit(m, from, [0.0, 0.0, -1.0], far) {
+            stands.push(p);
+            if !reach([from[0], from[1], from[2] - d / 2.0]) {
+                stuck.push(p);
+            }
+        }
+        // Thin like a finger or a horn, not like a plate: a plate has something left to hold on to.
+        if bvh.exit_within(m, [0, 1, 2].map(|i| p[i] - n[i] * 0.002), n.map(|x| -x), 1.6) {
+            let core = [0, 1, 2].map(|i| p[i] - n[i] * 0.4);
+            let ends = |a: f32| [1.0, -1.0].iter().all(|k| bvh.exit_within(m, core, [a.cos() * k, a.sin() * k, 0.0], 2.5));
+            if (0..4).any(|i| ends(i as f32 * std::f32::consts::FRAC_PI_4)) {
+                frail.push(p);
+            }
+        }
+    }
+    (h.on_model, h.trapped, h.thin) = (stands.len() as f32 * each, stuck.len() as f32 * each, frail.len() as f32 * each);
+
+    let help = |what: &str| if strict { format!(". {what}") } else { String::new() };
+    let problem = if h.trapped > (area * 0.05).max(25.0) {
+        Some(format!("{:.1} cm² of support sits where no tool gets to it, {}{}", h.trapped / 100.0, place(&stuck, lo, hi), help("Close that space, slope its ceiling to 45 degrees or steeper, open it to one side, or make it a part of its own")))
+    } else if h.thin > (area * 0.25).max(60.0) {
+        Some(format!("Supports hold on to thin features that can break off with them, {}{}", place(&frail, lo, hi), help("Make those at least 2 mm thick, slope them to 45 degrees or steeper, or rest them against the body")))
+    } else if h.on_model > (area * 0.5).max(400.0) {
+        Some(format!("{:.0}% of the supports stand on the model itself and will leave marks, {}{}", h.on_model / area * 100.0, place(&stands, lo, hi), help("Slope those undersides to 45 degrees or steeper, bring them down to the body or the plate, or print that as a part of its own")))
+    } else {
+        None
+    };
+    (h, problem)
+}
+
+/// Says in words where on a model a few points are.
+fn place(points: &[V3], lo: V3, hi: V3) -> String {
+    let mid = [0, 1, 2].map(|i| points.iter().map(|p| p[i]).sum::<f32>() / points.len().max(1) as f32);
+    let word = |i: usize, low: &'static str, high: &'static str| match (mid[i] - lo[i]) / (hi[i] - lo[i]).max(0.01) {
+        x if x < 0.38 => Some(low),
+        x if x > 0.62 => Some(high),
+        _ => None,
+    };
+    let side = [word(1, "front", "back"), word(0, "left", "right")].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    format!("{}about {:.0} mm up", if side.is_empty() { "in the middle, ".into() } else { format!("at the {side}, ") }, mid[2] - lo[2])
 }
 
 /// Convex hull, counter-clockwise (monotone chain).
@@ -262,132 +386,13 @@ fn hull_margin(h: &[[f32; 2]], p: [f32; 2]) -> f32 {
 }
 
 /// Share of the surface (by area) where the material behind it is thinner than `limit`.
-fn thin_share(m: &Mesh, limit: f32) -> f32 {
-    const SAMPLES: usize = 4000;
-    let total: f32 = m.t.iter().map(|t| m.area(t)).sum();
-    if total <= 0.0 {
+fn thin_share(m: &Mesh, bvh: &Bvh, limit: f32) -> f32 {
+    let list = scatter(m, 4000, |_| true);
+    if list.is_empty() {
         return 1.0;
     }
-    let bvh = Bvh::new(m);
-    let (step, mut next, mut run) = (total / SAMPLES as f32, 0.0f32, 0.0f32);
-    let (mut thin, mut seen, mut seed) = (0usize, 0usize, 0x2545_F491u32);
-    // Fixed seed: a check must not change its mind between runs.
-    let mut rnd = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed as f32 / u32::MAX as f32
-    };
-    for t in &m.t {
-        run += m.area(t);
-        while next < run && seen < SAMPLES {
-            next += step;
-            seen += 1;
-            let (mut u, mut v) = (rnd(), rnd());
-            if u + v > 1.0 {
-                (u, v) = (1.0 - u, 1.0 - v);
-            }
-            let ([a, b, c], n) = (m.tri(t), m.normal(t));
-            let p = [0, 1, 2].map(|i| a[i] + u * (b[i] - a[i]) + v * (c[i] - a[i]) - n[i] * 0.002);
-            if bvh.exit_within(m, p, n.map(|x| -x), limit) {
-                thin += 1;
-            }
-        }
-    }
-    thin as f32 / seen.max(1) as f32
-}
-
-struct Bvh {
-    nodes: Vec<Node>,
-    order: Vec<u32>,
-}
-struct Node {
-    lo: V3,
-    hi: V3,
-    /// Leaf: first index and count into `order`. Branch: left child and 0 (right is stored in `right`).
-    first: u32,
-    count: u32,
-    right: u32,
-}
-
-impl Bvh {
-    fn new(m: &Mesh) -> Bvh {
-        let mid: Vec<V3> = m
-            .t
-            .iter()
-            .map(|t| {
-                let [a, b, c] = m.tri(t);
-                [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0)
-            })
-            .collect();
-        let mut b = Bvh { nodes: vec![], order: (0..m.t.len() as u32).collect() };
-        b.build(m, &mid, 0, m.t.len());
-        b
-    }
-    fn build(&mut self, m: &Mesh, mid: &[V3], from: usize, to: usize) -> u32 {
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for &i in &self.order[from..to] {
-            for p in m.tri(&m.t[i as usize]) {
-                for c in 0..3 {
-                    lo[c] = lo[c].min(p[c]);
-                    hi[c] = hi[c].max(p[c]);
-                }
-            }
-        }
-        let id = self.nodes.len() as u32;
-        self.nodes.push(Node { lo, hi, first: from as u32, count: (to - from) as u32, right: 0 });
-        if to - from > 6 {
-            let d = sub(hi, lo);
-            let axis = if d[0] > d[1] && d[0] > d[2] { 0 } else if d[1] > d[2] { 1 } else { 2 };
-            let half = (from + to) / 2;
-            self.order[from..to].select_nth_unstable_by(half - from, |&a, &b| mid[a as usize][axis].total_cmp(&mid[b as usize][axis]));
-            let left = self.build(m, mid, from, half);
-            let right = self.build(m, mid, half, to);
-            let n = &mut self.nodes[id as usize];
-            (n.first, n.count, n.right) = (left, 0, right);
-        }
-        id
-    }
-    /// Does the ray leave the solid within `max`? Only back faces count, so overlapping solids do not look thin.
-    fn exit_within(&self, m: &Mesh, o: V3, d: V3, max: f32) -> bool {
-        let inv = d.map(|x| 1.0 / if x.abs() < 1e-12 { 1e-12 } else { x });
-        let mut stack = vec![0u32];
-        while let Some(i) = stack.pop() {
-            let n = &self.nodes[i as usize];
-            let (mut near, mut far) = (0f32, max);
-            for c in 0..3 {
-                let (a, b) = ((n.lo[c] - o[c]) * inv[c], (n.hi[c] - o[c]) * inv[c]);
-                near = near.max(a.min(b));
-                far = far.min(a.max(b));
-            }
-            if near > far {
-                continue;
-            }
-            if n.count == 0 {
-                stack.extend([n.first, n.right]);
-                continue;
-            }
-            for &k in &self.order[n.first as usize..(n.first + n.count) as usize] {
-                let [a, b, c] = m.tri(&m.t[k as usize]);
-                let (e1, e2) = (sub(b, a), sub(c, a));
-                let p = cross(d, e2);
-                let det = dot(e1, p);
-                // det < 0 is a back face: the ray is coming out of the solid.
-                if det > -1e-10 {
-                    continue;
-                }
-                let s = sub(o, a);
-                let u = dot(s, p) / det;
-                let q = cross(s, e1);
-                let v = dot(d, q) / det;
-                let w = dot(e2, q) / det;
-                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && w > 0.0 && w < max {
-                    return true;
-                }
-            }
-        }
-        false
-    }
+    let thin = list.iter().filter(|(p, n)| bvh.exit_within(m, [0, 1, 2].map(|i| p[i] - n[i] * 0.002), n.map(|x| -x), limit)).count();
+    thin as f32 / list.len() as f32
 }
 
 #[cfg(test)]
@@ -404,7 +409,7 @@ mod tests {
     fn a_plain_box_passes_everything() {
         let m = Mesh::from_soup(&cuboid([0.; 3], [30., 30., 20.]));
         assert!(mesh_checks(&m).iter().all(|c| c.level == Level::Ok), "{:?}", mesh_checks(&m));
-        let (c, s) = print_checks(&m, BED);
+        let (c, s) = print_checks(&m, BED, true);
         assert!(c.iter().all(|c| c.level == Level::Ok), "{c:?}");
         assert!(!s.needs_supports);
     }
@@ -438,14 +443,14 @@ mod tests {
     #[test]
     fn thin_walls_big_parts_and_tippy_parts_fail() {
         let sheet = Mesh::from_soup(&cuboid([0.; 3], [30., 0.3, 20.]));
-        assert_eq!(level(&print_checks(&sheet, BED).0, "Walls thick enough"), Level::Fail);
+        assert_eq!(level(&print_checks(&sheet, BED, true).0, "Walls thick enough"), Level::Fail);
         let big = Mesh::from_soup(&cuboid([0.; 3], [300., 30., 20.]));
-        let list = print_checks(&big, BED).0;
+        let list = print_checks(&big, BED, true).0;
         assert!(list[0].level == Level::Ok && list[0].detail.contains("in parts"), "{list:?}");
         let vast = Mesh::from_soup(&cuboid([0.; 3], [3000., 3000., 3000.]));
-        assert_eq!(level(&print_checks(&vast, BED).0, "Fits the printer"), Level::Fail);
+        assert_eq!(level(&print_checks(&vast, BED, true).0, "Fits the printer"), Level::Fail);
         let pole = Mesh::from_soup(&cuboid([0.; 3], [5., 5., 200.]));
-        assert_eq!(level(&print_checks(&pole, BED).0, "Stays upright"), Level::Fail);
+        assert_eq!(level(&print_checks(&pole, BED, true).0, "Stays upright"), Level::Fail);
     }
 
     #[test]
@@ -466,7 +471,33 @@ mod tests {
         }
         let m = Mesh::from_soup(&soup);
         assert!(!failed(&mesh_checks(&m)), "{:?}", mesh_checks(&m));
-        let (_, s) = print_checks(&m, BED);
+        let (_, s) = print_checks(&m, BED, true);
         assert!(s.needs_supports);
+    }
+
+    #[test]
+    fn tells_easy_supports_from_hard_ones() {
+        // Both are a slab on a foot. The first is open all round, the second is a box with a lid held up inside.
+        let mut open = cuboid([0.; 3], [30., 30., 3.]);
+        open.extend(cuboid([12., 12., 2.5], [18., 18., 20.5]));
+        open.extend(cuboid([0., 0., 20.], [30., 30., 24.]));
+        let (c, s) = print_checks(&Mesh::from_soup(&open), BED, true);
+        assert!(s.needs_supports && s.hang.on_model > s.hang.area * 0.9 && s.hang.trapped < 25.0, "{:?}", s.hang);
+        assert_eq!(level(&c, "Supports"), Level::Fail);
+        assert_eq!(level(&print_checks(&Mesh::from_soup(&open), BED, false).0, "Supports"), Level::Warn);
+
+        let mut shut = cuboid([0.; 3], [40., 40., 40.]);
+        shut.extend(cuboid([3.; 3], [37.; 3]).into_iter().map(|[a, b, c]| [a, c, b]));
+        let (c, s) = print_checks(&Mesh::from_soup(&shut), BED, true);
+        assert!(s.hang.trapped > 1000.0, "{:?}", s.hang);
+        let d = &c.iter().find(|c| c.name == "Supports").unwrap().detail;
+        assert!(d.contains("no tool gets to it, in the middle, about 37 mm up"), "{d}");
+
+        // A plain table: everything stands on the plate.
+        let mut table = cuboid([0., 0., 20.], [40., 40., 24.]);
+        table.extend(cuboid([15., 15., 0.], [25., 25., 20.5]));
+        let (c, s) = print_checks(&Mesh::from_soup(&table), BED, true);
+        assert!(s.hang.on_model == 0.0 && (s.hang.shelf - 1600.0).abs() < 1.0 && s.hang.flat == s.hang.area, "{:?}", s.hang);
+        assert_eq!(level(&c, "Supports"), Level::Warn, "{c:?}");
     }
 }
