@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plinth gallery: 3D prints and the prompts behind them</title>
+  <meta name="description" content="Things people made in Plinth, each with its prompt. Print them, or use the prompt to make your own.">
+  <meta property="og:title" content="Plinth gallery">
+  <meta property="og:description" content="3D prints and the prompts behind them.">
+  <link rel="canonical" href="https://devity1234.github.io/plinth/gallery/">
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="home" href="../"><img src="/icon.svg" alt="">Plinth</a>
+    <nav aria-label="Pages"><a href="./" aria-current="page">Gallery</a><a href="../#download">Download</a><a href="https://github.com/devity1234/plinth">GitHub</a></nav>
+  </header>
+  <main class="gallery">
+    <header>
+      <div><h1>Gallery</h1><p class="soft">Things people made in Plinth, with the prompt behind each one. To add yours, open a design in Plinth and choose Publish to the gallery.</p></div>
+      <a class="button" href="https://github.com/devity1234/plinth/issues/new?template=request.yml">Ask for something</a>
+    </header>
+    <div class="bar">
+      <div class="tabs" role="tablist"><button type="button" role="tab" id="t-things" aria-selected="true" aria-controls="things">Designs</button><button type="button" role="tab" id="t-wishes" aria-selected="false" aria-controls="wishes">Requests</button></div>
+      <input type="search" id="search" placeholder="Search names and prompts" aria-label="Search names and prompts">
+      <select id="order" aria-label="Order"><option value="at">Newest first</option><option value="likes">Most liked</option><option value="minutes">Quickest to print</option></select>
+    </div>
+    <div id="things" role="tabpanel" aria-labelledby="t-things"><ul class="shelf" id="shelf"></ul></div>
+    <div id="wishes" role="tabpanel" aria-labelledby="t-wishes" hidden><ul class="wishes" id="list"></ul></div>
+    <p class="note" id="note" role="status">Opening the gallery</p>
+  </main>
+  <footer><p>Everyone may print, change and share these designs if they name the maker (CC BY 4.0).</p><nav aria-label="More"><a href="https://github.com/devity1234/plinth/issues/new?template=problem.yml">Report a problem</a><a href="https://github.com/devity1234/plinth">Source code</a></nav></footer>
+  <script type="module" src="../shelf.ts"></script>
+</body>
+</html>
