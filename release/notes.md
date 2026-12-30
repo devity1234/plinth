@@ -29,15 +29,11 @@ These apps are not signed by Microsoft or Apple, so your system asks once.
 
 ## What is new
 
-- **Phone cases that fit.** Plinth knows the exact shape of every iPhone from 14 to 18 Pro Max, from Apple's own drawings. It builds the case around that shape, then measures the room around the phone on every side. Print a **fit test** first: only the rim, with little plastic.
-- **Builds in parts.** For something large or complicated, the AI plans named parts that print flat and clean and fit together. Print them plate by plate, and follow the steps in 3D to put them together.
-- **Supports that come off by hand.** Plinth picks the gap, pattern and kind of support for your plastic and your model, and the AI designs so that fewer are needed.
-- **A public gallery.** [See what others made](https://devity1234.github.io/plinth/gallery/), with the prompts, print it or remix it, and send in your own.
-- **It updates itself.** From this version on, one press installs the next one.
-- **Messages.** Your computer, and your phone if you like, tell you when a print is done or waits for you.
-- **An eye on the print.** If you turn it on, your AI looks through the printer's camera now and then, and pauses a print that has clearly gone wrong.
-- **Nothing gets lost.** Save all your designs in one file and bring them back on another computer. Designs also survive a crash or a power cut.
-- **Safer.** "The plate is empty" counts for one print only, and a new pairing code locks out old phones.
+- **1:1 Multi-Sensor 3D Scanner (iPhone & Android).** Scan real physical objects or areas (like an engine bay) directly in the iPhone and Android apps using every available sensor: RealityKit Object Capture, ARKit LiDAR depth/confidence/mesh, TrueDepth close-range macro, ARCore Raw Depth / ToF, CameraX fallback, and 100–200 Hz IMU motion-blur & gravity gating.
+- **Live 3D progress & coverage radar.** Watch what you have scanned so far render live over the camera with a 0–100% completeness bar, hemisphere coverage radar, underside flip pass, and live non-blocking coaching from your connected AI subscription (Antigravity, Claude, or Codex).
+- **Caliper 1:1 scale lock & three scan-to-model modes.** Pick two points on the 3D scan and enter a real caliper measurement in mm to lock exact scale. Send over LAN, Tailscale, or an expiring HTTPS web upload link to Plinth as a **1:1 Exact Cleaned Clone**, **1:1 Smooth CAD Rebuild**, or **Design Around Scan** mating part.
+- **1:1 Metrology Audit & 3D Deviation Heatmap.** Plinth fuses raw depth with TSDF + feature-preserving Taubin cleanup, audits the final STL against the frozen reference scan with bidirectional BVH surface deviation (Mean, P95, Max Hausdorff, ΔX/ΔY/ΔZ, volume Δ, rigid ICP diagnostic), feeds deviations back into the AI repair loop, and renders a toggleable millimeter deviation heatmap right in Studio's 3D viewer.
+- **Phone cases that fit, multi-part builds, public gallery, self-updating, and safer printing** — everything from 0.5.0 included.
 
 **Coming from 0.4.0 or older?** Download it once more from the table above. After that, Plinth does it for you.
 
