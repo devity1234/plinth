@@ -104,7 +104,7 @@ final class TrueDepthSession: NSObject, AVCaptureDataOutputSynchronizerDelegate 
     func cancel() { queue.async { self.stop() } }
 
     func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer,
-                                didOutputSynchronizedDataCollection collection: AVCaptureSynchronizedDataCollection) {
+                                didOutput collection: AVCaptureSynchronizedDataCollection) {
         guard active, let device,
               let color = collection.synchronizedData(for: video) as? AVCaptureSynchronizedSampleBufferData,
               let range = collection.synchronizedData(for: depth) as? AVCaptureSynchronizedDepthData,

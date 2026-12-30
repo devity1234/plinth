@@ -4,6 +4,7 @@ import CoreMotion
 import UIKit
 #if os(iOS) && !targetEnvironment(simulator)
 import RealityKit
+import SwiftUI
 #endif
 
 struct ScanCapabilities {
