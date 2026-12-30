@@ -98,6 +98,9 @@ pub fn restore(app: &App, from: &Path) -> Result<(usize, usize)> {
                 bail!("That file unpacks to far more than a copy of designs ever would, so Plinth stopped");
             }
         }
+        for v in &mut d.versions {
+            crate::scan::validate_restored(&half,v)?;
+        }
         std::fs::rename(&half, app.dir.join("designs").join(id))?;
         app.put_design(d)?;
         came += 1;

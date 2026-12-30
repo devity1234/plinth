@@ -1,6 +1,6 @@
 //! Prompt in, printable file out: design, three quality checks, repair, slice, queue.
 
-use crate::{agents, checks, devices, fit, mesh::Mesh, model::*, paint::Paint, printers, queue, render, slicer, snug, split, store::*, tools};
+use crate::{audit, scan, agents, checks, devices, fit, mesh::Mesh, model::*, paint::Paint, printers, queue, render, slicer, snug, split, store::*, tools};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::{
@@ -17,6 +17,7 @@ const REVIEWER: &str = include_str!("../runtime/reviewer.md");
 
 pub fn blank_version(n: u32, prompt: String, kind: Kind, engine: Engine, pick: Option<Pick>, options: SliceOptions) -> Version {
     Version {
+        scan: None,
         n,
         parent: None,
         prompt,
@@ -58,6 +59,14 @@ pub fn spawn(app: &Shared, design: &str, n: u32, from: From) {
     app.edit_version(&design, n, |v| {
         v.status = Status::Working;
         v.error = None;
+        if let Some(s) = &mut v.scan {
+            if from == From::Start {
+                s.audit_summary = None;
+                s.percent = 15;
+                s.phase = "starting".into();
+                v.auto_print = None;
+            }
+        }
         let first = if from == From::Slice { 4 } else { 0 };
         for s in &mut v.stages[first..] {
             (s.state, s.checks) = (StageState::Idle, vec![]);
@@ -69,7 +78,13 @@ pub fn spawn(app: &Shared, design: &str, n: u32, from: From) {
         v.approved &= from == From::Slice;
     });
     tokio::spawn(async move {
-        let job = Job { app: app.clone(), id: design.clone(), n };
+        let job = Job {
+            app: app.clone(),
+            id: design.clone(),
+            n,
+            stop: stop.clone(),
+        };
+        scan::progress(&app, &design, n, "starting", 15, "Starting scan checks");
         let result = tokio::select! {
             r = job.run(from) => Some(r),
             _ = stop.cancelled() => None,
@@ -83,6 +98,23 @@ pub fn spawn(app: &Shared, design: &str, n: u32, from: From) {
             Some(Ok(())) => {}
             Some(Err(e)) => job.end(Status::Failed, Some(format!("{e:#}"))),
             None => job.end(Status::Cancelled, None),
+        }
+        if let Ok(v) = job.get() {
+            if v.scan.is_some() {
+                let (phase, pct, detail) = match v.status {
+                    Status::Review => ("review", 0, "Owner review required"),
+                    Status::Failed => ("failed", 0, "Processing failed. Check the paired desktop."),
+                    Status::Cancelled => ("cancelled", 0, "Processing cancelled"),
+                    _ => ("done", 100, "Ready for approval"),
+                };
+                job.edit(|v| {
+                    if let Some(s) = &mut v.scan {
+                        s.phase = phase.into();
+                        s.percent = s.percent.max(pct);
+                    }
+                });
+                scan::progress(&app, &design, n, phase, pct, detail);
+            }
         }
     });
 }
@@ -98,6 +130,7 @@ struct Job {
     app: Shared,
     id: String,
     n: u32,
+    stop: CancellationToken,
 }
 
 #[derive(Deserialize)]
@@ -149,7 +182,17 @@ impl Job {
     }
     fn stage(&self, id: &str, state: StageState, detail: impl Into<String>, list: Vec<checks::Check>) {
         let detail = detail.into();
+        let pct = match id {
+            "model" => 56,
+            "mesh" => 65,
+            "print" => 70,
+            "angles" => 82,
+            "slice" => 92,
+            _ => 55,
+        };
+        scan::progress(&self.app, &self.id, self.n, id, pct, "Checking scan model");
         self.edit(|v| {
+            if let Some(s)=&mut v.scan {s.phase=id.into();s.percent=s.percent.max(pct);}
             if let Some(s) = v.stages.iter_mut().find(|s| s.id == id) {
                 (s.state, s.detail, s.checks) = (state, detail, list);
             }
@@ -180,9 +223,23 @@ impl Job {
         if from == From::Slice {
             return self.slice().await;
         }
+        let initial = self.get()?;
+        if !scan::prepare(&self.app, &self.id, &initial, &self.stop).await? {
+            self.edit(|v| {
+                if let Some(s) = &mut v.scan {
+                    s.requires_owner_action = true;
+                }
+            });
+            self.end(
+                Status::Review,
+                Some("Choose a provider and approve processing of this scan revision.".into()),
+            );
+            return Ok(());
+        }
         let v = self.get()?;
         let scripted = matches!(v.kind, Kind::Prompt | Kind::Edit | Kind::Remix);
         let tries = if scripted { self.app.settings().max_attempts.clamp(1, 8) } else { 1 };
+        let mut best = None;
         let mut feedback = String::new();
         for attempt in 1..=tries {
             self.edit(|v| {
@@ -195,13 +252,21 @@ impl Job {
             });
             // Supports that are hard to take off are worth another try, but not all of them.
             let strict = scripted && attempt < tries && attempt <= 2;
-            match self.attempt(&v, scripted, strict, &feedback).await? {
+            let result = self.attempt(&v, scripted, strict, &feedback).await;
+            if result.is_err() && best.is_some() { break; }
+            match result? {
                 None => return self.slice().await,
                 Some(problem) => {
                     self.log(format!("Attempt {attempt}: {}", problem.lines().next().unwrap_or("needs work")));
                     feedback = problem;
+                    if scripted && v.scan.is_some() && scan::Candidate::consider(&mut best, &self.app, &self.id, self.get()?)? {
+                        break;
+                    }
                 }
             }
+        }
+        if let Some(candidate) = best {
+            candidate.restore(&self.app, &self.id)?;
         }
         // A model that was never built has nothing to review.
         if !self.dir().join("model.stl").is_file() {
@@ -259,7 +324,7 @@ impl Job {
         let (d, wish, plan, guests) = (dir.clone(), self.script_colours()?, self.get()?.build, self.get()?.fits.len());
         let sculpted = self.get()?.engine == Engine::Blender;
         let deep = if sculpted { 0.5 } else { 0.05 };
-        let (mesh, painted, plan, guests) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (mesh, painted, plan, guests, off) = tokio::task::spawn_blocking(move || -> Result<_> {
             let path = d.join("model.stl");
             let (mut m, plan) = load_build(&path, plan)?;
             let (lo, hi) = m.bounds();
@@ -282,11 +347,11 @@ impl Job {
             let base = |i: usize| part(i).and_then(|k| wish.parts.get(k)).copied().unwrap_or(0);
             let faces = if wish.colours.is_empty() { Default::default() } else { crate::paint::from_shapes(&m, &shapes, deep, &base) };
             if faces.is_empty() {
-                return Ok((m, None, plan, guests));
+                return Ok((m, None, plan, guests, off));
             }
             let p = Paint { colours: wish.colours, faces, model: crate::paint::fingerprint(&path)? };
             write_atomic(&d.join("paint.json"), &serde_json::to_vec(&p)?)?;
-            Ok((m, Some(p.colours), plan, guests))
+            Ok((m, Some(p.colours), plan, guests, off))
         })
         .await??;
         self.edit(|v| v.build = plan.clone());
@@ -344,6 +409,38 @@ impl Job {
             list.push(checks::check(&format!("Fits the {}", s.name), checks::Level::Fail, format!("Its exact shape is known. Start from case(\"{}\", ...) and decorate that, so that it really fits", s.name)));
         }
         self.edit(|v| (v.stats, v.build, v.fits) = (Some(stats.clone()), plan.clone(), fits));
+        if let Some(s) = &first.scan {
+            let (_, reference) = scan::paths(&self.app, &self.id, s)?;
+            let (m, d, stop) = (mesh.clone(), dir.clone(), self.stop.clone());
+            let url = format!("/api/designs/{}/{}/audit/heatmap", self.id, self.n);
+            let direct = first.kind == Kind::Import;
+            let report = tokio::task::spawn_blocking(move || audit::run(&reference, &d, &m, off, direct, &url, &stop)).await??;
+            let level = match report["verdict"].as_str() {
+                Some("fail") => checks::Level::Fail,
+                Some("pass") => checks::Level::Ok,
+                _ => checks::Level::Warn,
+            };
+            let mut detail = format!(
+                "Agreement with observed scan: {}. Physical accuracy unverified. ",
+                report["scorePct"]
+                    .as_f64()
+                    .map_or_else(|| "see fit or support report".into(), |p| format!("{p:.2}%"))
+            );
+            for issue in report["issues"].as_array().into_iter().flatten().take(6) {
+                detail.push_str(issue["detail"].as_str().unwrap_or_default());
+                detail.push(' ');
+            }
+            let summary = serde_json::json!({"kind":report["kind"],"verdict":report["verdict"],"scorePct":report["scorePct"],"runId":report["runId"],"modelSha256":report["modelSha256"],"detail":detail});
+            self.edit(|v| {
+                if let Some(s) = &mut v.scan {
+                    s.audit_summary = Some(summary);
+                    s.phase = "audit".into();
+                    s.percent = s.percent.max(78);
+                }
+            });
+            scan::progress(&self.app, &self.id, self.n, "audit", 78, "Measured against observed scan");
+            list.push(checks::check("1:1 metrology", level, detail));
+        }
         let print_problem = self.judge("print", &list);
         if let Some(p) = mesh_problem.into_iter().chain(print_problem).reduce(|a, b| format!("{a}\n{b}")) {
             return Ok(Some(p));
@@ -364,7 +461,8 @@ impl Job {
             Ok(sheets)
         })
         .await??;
-        let Some(pick) = self.app.settings().reviewer.or(first.pick.clone()) else {
+        let permitted=first.scan.as_ref().is_none_or(|s|scan::consent(&self.app,&self.id,s).0);
+        let Some(pick) = self.app.settings().reviewer.or(first.pick.clone()).filter(|_|permitted) else {
             self.stage("angles", StageState::Skipped, "Pick an AI to have every angle checked", vec![]);
             return Ok(None);
         };
@@ -519,6 +617,7 @@ impl Job {
         } else {
             q += &format!("\nWhat they want: {}\n\nYour script was run and checked, and this has to be fixed:\n{feedback}\n\nFix the cause. Reply with the whole corrected script.", v.prompt);
         }
+        scan::enrich(&self.app,&self.id,&self.get()?,&mut q,&mut images)?;
         let (app, id, n) = (self.app.clone(), self.id.clone(), self.n);
         let text = agents::ask(&self.app, &pick, DESIGNER, &q, &images, move |t| app.emit("stream", serde_json::json!({ "design": id, "version": n, "text": t }))).await?;
         let mut r = parse_reply(&text)?;
@@ -661,7 +760,7 @@ impl Job {
         for s in story.iter().filter(|s| !s.is_empty()) {
             q += &format!("- {s}\n");
         }
-        if v.kind == Kind::Import {
+        if v.kind == Kind::Import && v.scan.is_none() {
             q += "- (they dropped in their own finished file; only check that nothing is broken)\n";
         }
         let sizes = devices::facts(&story.join("\n"));
@@ -685,6 +784,7 @@ impl Job {
             images.extend(v.images.iter().map(|n| self.dir().join(n)));
             q += "\nThe pictures after the two numbered sheets are the person's references.\n";
         }
+        scan::enrich(&self.app,&self.id,v,&mut q,&mut images)?;
         for again in [false, true] {
             let text = agents::ask(&self.app, pick, REVIEWER, &q, &images, |_| {}).await?;
             match parse_review(&text) {
@@ -699,7 +799,14 @@ impl Job {
     async fn slice(&self) -> Result<()> {
         self.stage("slice", StageState::Running, "Slicing", vec![]);
         let mut v = self.get()?;
+        scan::ensure_printable(&self.app,&self.id,&v)?;
         let stats = v.stats.clone().context("This model has not been measured yet")?;
+        if v.scan.is_some() && tools::slicer(&self.app).is_none() {
+            let why = "The scan and audit are ready. Install the slicer to continue.";
+            self.stage("slice", StageState::Skipped, why, vec![]);
+            self.end(Status::Review, Some(why.into()));
+            return Ok(());
+        }
         slicer::fit_options(&*slicer::load(&self.app)?, &mut v.options);
         let paint = (!v.paint.is_empty()).then(|| crate::paint::load(&self.dir())).flatten();
         if paint.is_none() && !v.paint.is_empty() {
@@ -946,7 +1053,7 @@ fn check_build(m: &Mesh, mut plan: Vec<Component>, bed: checks::Bed, strict: boo
 /// Everything asked for so far, oldest first, following edits back through remixes. And whether it began as a file.
 pub fn history(app: &App, id: &str, v: &Version) -> (Vec<String>, bool) {
     let mut out = vec![v.prompt.clone()];
-    let mut file = v.kind == Kind::Import;
+    let mut file = v.kind == Kind::Import || v.scan.is_some();
     let (mut design, mut at) = (app.design(id), v.parent);
     for _ in 0..40 {
         let Some(d) = &design else { break };
@@ -955,7 +1062,7 @@ pub fn history(app: &App, id: &str, v: &Version) -> (Vec<String>, bool) {
                 if !p.prompt.is_empty() {
                     out.push(p.prompt.clone());
                 }
-                file |= p.kind == Kind::Import;
+                file |= p.kind == Kind::Import || p.scan.is_some();
                 at = p.parent;
             }
             None => match d.remixed_from.clone() {

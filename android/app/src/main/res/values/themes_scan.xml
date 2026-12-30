@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Plinth.Scan" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:colorBackground">@color/scan_bg</item>
+        <item name="android:windowBackground">@color/scan_bg</item>
+        <item name="colorSurface">@color/scan_card</item>
+        <item name="colorOnSurface">@color/scan_text</item>
+        <item name="colorOnSurfaceVariant">@color/scan_muted</item>
+        <item name="colorSurfaceContainerLow">@color/scan_card</item>
+        <item name="colorSurfaceContainer">@color/scan_card</item>
+        <item name="colorSurfaceContainerHigh">@color/scan_card_raised</item>
+        <item name="colorSurfaceContainerHighest">@color/scan_card_raised</item>
+        <item name="colorOutline">@color/scan_line</item>
+        <item name="colorOutlineVariant">@color/scan_line</item>
+        <item name="colorPrimary">@color/scan_red</item>
+        <item name="colorOnPrimary">@android:color/white</item>
+        <item name="colorSecondaryContainer">@color/scan_red_wash</item>
+        <item name="colorOnSecondaryContainer">@color/scan_text</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="ThemeOverlay.Plinth.ScanSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="colorSurface">@color/scan_card</item>
+        <item name="colorOnSurface">@color/scan_text</item>
+        <item name="colorOnSurfaceVariant">@color/scan_muted</item>
+        <item name="colorSurfaceContainerLow">@color/scan_bg</item>
+        <item name="colorOutline">@color/scan_line</item>
+        <item name="colorPrimary">@color/scan_red</item>
+        <item name="colorOnPrimary">@android:color/white</item>
+    </style>
+
+    <style name="Scan" />
+
+    <style name="Scan.Text" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/scan_text</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+
+    <style name="Scan.Text.Title">
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textSize">20sp</item>
+    </style>
+
+    <style name="Scan.Text.Muted">
+        <item name="android:textColor">@color/scan_muted</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+
+    <!-- Small capitals above a group, like the engraving on a measuring instrument. -->
+    <style name="Scan.Text.Label">
+        <item name="android:textColor">@color/scan_muted</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.12</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <!-- Every measurement: digits that all have the same width, so they do not jump while scanning. -->
+    <style name="Scan.Text.Figure">
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+    </style>
+
+    <style name="Scan.Card" parent="">
+        <item name="android:background">@drawable/scan_card</item>
+        <item name="android:padding">16dp</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+
+    <style name="Scan.Chip" parent="Scan.Text">
+        <item name="android:background">@drawable/scan_chip</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:paddingTop">6dp</item>
+        <item name="android:paddingBottom">6dp</item>
+        <item name="android:drawablePadding">6dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:maxLines">1</item>
+    </style>
+
+    <style name="Scan.Segment" parent="Scan.Text">
+        <item name="android:background">@drawable/scan_segment</item>
+        <item name="android:textColor">@color/scan_segment_text</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:minHeight">40dp</item>
+        <item name="android:minWidth">56dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:focusable">true</item>
+        <item name="android:clickable">true</item>
+    </style>
+
+    <style name="Scan.Button" parent="Widget.Material3.Button">
+        <item name="android:layout_height">56dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="cornerRadius">14dp</item>
+    </style>
+
+    <style name="Scan.Button.Secondary" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:layout_height">52dp</item>
+        <item name="android:textColor">@color/scan_text</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="strokeColor">@color/scan_line</item>
+        <item name="cornerRadius">14dp</item>
+    </style>
+
+    <style name="Scan.IconButton" parent="">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@drawable/scan_round</item>
+        <item name="android:scaleType">center</item>
+        <item name="android:focusable">true</item>
+        <item name="android:clickable">true</item>
+    </style>
+
+    <style name="Scan.Nudge" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_margin">2dp</item>
+        <item name="android:textColor">@color/scan_text</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="strokeColor">@color/scan_line</item>
+        <item name="cornerRadius">12dp</item>
+    </style>
+</resources>

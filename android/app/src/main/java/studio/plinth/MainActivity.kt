@@ -36,6 +36,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
+import studio.plinth.scan.ScanActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -81,6 +82,10 @@ class MainActivity : AppCompatActivity() {
         val (request, name) = waiting ?: return@registerForActivityResult
         waiting = null
         if (yes) start(request, name) else say(getString(R.string.download_failed))
+    }
+    private val scanner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val design = result.data?.getStringExtra(ScanActivity.EXTRA_DESIGN_ID) ?: return@registerForActivityResult
+        if (result.resultCode == RESULT_OK) run("plinthLanded(${JSONArray(arrayOf(design))})")
     }
     private val site = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data ?: return@registerForActivityResult
@@ -171,6 +176,8 @@ class MainActivity : AppCompatActivity() {
         pairing.findViewById<View>(R.id.retryButton).setOnClickListener { find() }
         pairing.findViewById<View>(R.id.addButton).setOnClickListener { addComputer() }
         pairing.findViewById<View>(R.id.cancelButton).setOnClickListener { stopAdding() }
+        // Works without a computer: scans stay on the phone until there is somewhere to send them.
+        pairing.findViewById<View>(R.id.openScannerButton).setOnClickListener { scanner.launch(ScanActivity.open(this, home)) }
         pairing.findViewById<View>(R.id.forgetButton).setOnClickListener {
             MaterialAlertDialogBuilder(this).setTitle(R.string.forget_title).setMessage(R.string.forget_text)
                 .setNegativeButton(R.string.cancel, null)
@@ -380,6 +387,10 @@ class MainActivity : AppCompatActivity() {
             val now = home
             if (now != null && url.startsWith("https://")) site.launch(SiteActivity.open(this@MainActivity, url, now))
         }
+
+        /** The 3D scanner, sending to the computer this page came from. */
+        @JavascriptInterface
+        fun scan() = own { home?.let { scanner.launch(ScanActivity.open(this@MainActivity, it)) } }
 
         /** Plinth can be dark while the phone is light, and the other way round. */
         @JavascriptInterface

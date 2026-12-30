@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import type { Ready } from "./model-worker";
+import { colourOf, FLAG, OUTSIDE, SYNTHETIC, UNKNOWN, type Heatmap } from "./lib/heatmap";
+import type { Ask, Ready } from "./model-worker";
 import { Painter, type Hit, type PaintFile } from "./paint";
 import { Print, primer, Toolpath } from "./print-scene";
 
@@ -15,10 +16,14 @@ export type Guide = { items: { from: number; count: number; colour: string }[]; 
 /** Seconds the preview takes from the first line to the last. */
 const PLAY = 24;
 
+/** How a model is read: with what key, and whether its hash is wanted. */
+export type Reading = { headers?: Record<string, string>; digest?: boolean };
+type Model = { geometry: THREE.BufferGeometry; offset: [number, number, number]; sha256: string | null };
+
 /** The model, ready to draw. The page is never blocked while a detailed one is read. */
-function read(url: string, stop: AbortSignal) {
+function read(url: string, stop: AbortSignal, how: Omit<Ask, "url"> = {}) {
   const w = new Worker(new URL("./model-worker.ts", import.meta.url), { type: "module" });
-  return new Promise<THREE.BufferGeometry | null>((ok, no) => {
+  return new Promise<Model | null>((ok, no) => {
     stop.onabort = () => ok(null);
     w.onerror = () => no(new Error("the model reader did not start"));
     w.onmessage = ({ data }: MessageEvent<Ready>) => {
@@ -26,10 +31,10 @@ function read(url: string, stop: AbortSignal) {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(data.position, 3));
       g.setAttribute("normal", new THREE.BufferAttribute(data.normal, 3));
-      ok(g);
+      ok({ geometry: g, offset: data.offset, sha256: data.sha256 });
     };
     // A worker reads addresses from its own file, so it needs the full one.
-    w.postMessage(new URL(url, location.href).href);
+    w.postMessage({ ...how, url: new URL(url, location.href).href } satisfies Ask);
   }).finally(() => w.terminate());
 }
 
@@ -80,6 +85,54 @@ export class Scene {
   private told = { f: 0, at: 0, rate: 0 };
   private before = 0;
   private colour = "#2F6FDE";
+  /** The deviation heatmap that was asked for, and its mesh once it fits the model on screen. */
+  private heat: Heatmap | null = null;
+  private heatMesh: THREE.Mesh | null = null;
+  private heatSkin = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: { synthetic: { value: new THREE.Color(SYNTHETIC) }, pixel: { value: 1 } },
+    // Lit softly and without highlights, so a colour reads as the same distance wherever it is.
+    vertexShader: `attribute vec3 heat; attribute float inferred; varying vec3 c; varying vec3 n; varying float s;
+      void main(){ c = heat; s = inferred; n = normalize(normalMatrix * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
+    fragmentShader: `uniform vec3 synthetic; uniform float pixel; varying vec3 c; varying vec3 n; varying float s;
+      void main(){
+        vec3 m = normalize(n) * (gl_FrontFacing ? 1. : -1.);
+        float light = .62 + .3 * max(dot(m, normalize(vec3(.35, .55, .75))), 0.) + .14 * m.z;
+        // Stripes mark what was filled in and never seen.
+        float stripe = step(.5, fract((gl_FragCoord.x + gl_FragCoord.y) / (9. * pixel))) * step(.5, s);
+        gl_FragColor = vec4(mix(c, synthetic, stripe * .65) * light, 1.);
+        #include <colorspace_fragment>
+      }`,
+  });
+  /** `null` while no heatmap is asked for or the model is not there yet. */
+  onHeat?: (state: "on" | "mismatch" | null) => void;
+  /** Where the model on screen was moved to from where its file has it, and what that file is. */
+  private offset: [number, number, number] | null = null;
+  private sha: string | null = null;
+  /** The raw scan drawn faintly over the model. */
+  private reference = new THREE.Group();
+  private wanted: { url: string; headers?: Record<string, string> } | null = null;
+  private shownRef = "";
+  private readingRef: AbortController | null = null;
+  private refSkin = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+    side: THREE.DoubleSide,
+    uniforms: { ink: { value: new THREE.Color("#06b6d4") } },
+    // Clear where it faces the eye and bright at its edges, so the model stays readable underneath.
+    vertexShader: `varying vec3 n; varying vec3 v;
+      void main(){ vec4 p = modelViewMatrix * vec4(position, 1.); v = -p.xyz; n = normalMatrix * normal; gl_Position = projectionMatrix * p; }`,
+    fragmentShader: `uniform vec3 ink; varying vec3 n; varying vec3 v;
+      void main(){
+        float rim = 1. - abs(dot(normalize(n), normalize(v)));
+        gl_FragColor = vec4(ink, .05 + .55 * rim * rim * rim);
+        #include <colorspace_fragment>
+      }`,
+  });
+  /** A spot the audit points at. */
+  private mark = new THREE.Group();
+  private marked: [number, number, number] | null = null;
   private guide: Guide | null = null;
   /** The parts as their own objects, and when the last step began. */
   private pieces: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>[] = [];
@@ -127,7 +180,15 @@ export class Scene {
     // Nothing lights the underside of a real print, but here people look at its colours.
     const under = new THREE.DirectionalLight(0xffffff, 0.9);
     under.position.set(90, -120, -260);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xc3cbd1, 1.7), this.sun, this.sun.target, rim, front, under, this.model, this.ring, primer(this.ghost.clone()));
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xc3cbd1, 1.7), this.sun, this.sun.target, rim, front, under, this.model, this.ring, this.reference, this.mark, primer(this.ghost.clone()));
+    const target = new THREE.MeshBasicMaterial({ color: "#0ea5e9", depthTest: false, transparent: true, side: THREE.DoubleSide });
+    for (const g of [new THREE.RingGeometry(0.72, 1, 40), new THREE.CircleGeometry(0.22, 24)]) {
+      const m = new THREE.Mesh(g, target);
+      m.renderOrder = 10;
+      this.mark.add(m);
+    }
+    this.mark.visible = false;
+    this.heatSkin.uniforms.pixel.value = this.full;
     this.renderer.shadowMap.needsUpdate = true;
     this.ring.visible = false;
     this.ring.renderOrder = 9;
@@ -322,8 +383,106 @@ export class Scene {
     return t < 1;
   }
 
+  /** Null takes the heatmap off. It shows as soon as the model it was measured on is on screen. */
+  setHeatmap(h: Heatmap | null) {
+    this.heat = h;
+    this.applyHeat();
+  }
+  private applyHeat() {
+    this.dropHeat();
+    const h = this.heat, g = this.bare;
+    if (!h || !g) return void this.onHeat?.(null);
+    // A colour on the wrong corner would be a wrong measurement, so both the count and the file have to be right.
+    if (h.corners !== g.attributes.position.count || h.modelSha !== this.sha) return void this.onHeat?.("mismatch");
+    const colour = new Float32Array(h.corners * 3), inferred = new Float32Array(h.corners);
+    const made = new Map<string, THREE.Color>();
+    for (let i = 0; i < h.corners; i++) {
+      const flags = h.flags[i], mm = h.values[i];
+      // The engine marks repaired surface as unknown too, so "synthetic" has to be asked first.
+      const synthetic = flags & FLAG.synthetic;
+      const unknown = flags & FLAG.unknown || !Number.isFinite(mm) || !(flags & FLAG.observed);
+      const hex = synthetic ? SYNTHETIC : flags & FLAG.outside ? OUTSIDE : unknown ? UNKNOWN : colourOf(mm, h.metric);
+      let c = made.get(hex);
+      if (!c) made.set(hex, (c = new THREE.Color(hex)));
+      c.toArray(colour, i * 3);
+      inferred[i] = synthetic ? 1 : 0;
+    }
+    const view = new THREE.BufferGeometry();
+    for (const name of ["position", "normal"]) view.setAttribute(name, g.attributes[name]);
+    view.setAttribute("heat", new THREE.BufferAttribute(colour, 3));
+    view.setAttribute("inferred", new THREE.BufferAttribute(inferred, 1));
+    this.heatMesh = new THREE.Mesh(view, this.heatSkin);
+    this.heatMesh.castShadow = true;
+    this.model.add(this.heatMesh);
+    this.built = this.goal;
+    this.loaded++;
+    this.onHeat?.("on");
+    this.wake();
+  }
+  private dropHeat() {
+    if (!this.heatMesh) return;
+    this.model.remove(this.heatMesh);
+    // The corners belong to the model; letting go of them first keeps them on the graphics card.
+    this.heatMesh.geometry.deleteAttribute("position");
+    this.heatMesh.geometry.deleteAttribute("normal");
+    this.heatMesh.geometry.dispose();
+    this.heatMesh = null;
+    this.loaded++;
+    this.wake();
+  }
+
+  /** The reference scan over the model, in the same place. Null takes it away. */
+  setReference(url: string | null, headers?: Record<string, string>) {
+    this.wanted = url ? { url, headers } : null;
+    void this.applyReference();
+  }
+  private async applyReference() {
+    const want = this.wanted, offset = this.offset;
+    const key = want && offset ? `${want.url} ${offset.join()}` : "";
+    if (key === this.shownRef) return;
+    this.shownRef = key;
+    this.readingRef?.abort();
+    for (const m of [...this.reference.children] as THREE.Mesh[]) {
+      m.geometry.dispose();
+      this.reference.remove(m);
+    }
+    this.wake();
+    if (!key) return;
+    const stop = (this.readingRef = new AbortController());
+    try {
+      const r = await read(want!.url, stop.signal, { headers: want!.headers, offset: offset! });
+      if (!r || this.shownRef !== key) return void r?.geometry.dispose();
+      const m = new THREE.Mesh(r.geometry, this.refSkin);
+      m.renderOrder = 5;
+      this.reference.add(m);
+      this.wake();
+    } catch {
+      // Without the scan the model is still worth showing.
+      if (this.shownRef === key) this.shownRef = "";
+    }
+  }
+
+  /** Marks a point, given in the model file's millimetres, and turns to it. Null takes the mark away. */
+  setMark(at: [number, number, number] | null) {
+    this.marked = at;
+    this.placeMark(true);
+    this.wake();
+  }
+  private placeMark(turn: boolean) {
+    const at = this.marked, o = this.offset;
+    this.mark.visible = !!at && !!o;
+    if (!at || !o) return;
+    this.mark.position.set(at[0] + o[0], at[1] + o[1], at[2] + o[2]);
+    this.mark.scale.setScalar(this.radius() * 0.055);
+    if (!turn) return;
+    const { x, y, z } = this.mark.position, deg = THREE.MathUtils.radToDeg;
+    const flat = Math.hypot(x, y), up = z - this.box.max.z / 2;
+    this.aim = [flat > 1 ? deg(Math.atan2(x, -y)) : 38, THREE.MathUtils.clamp(deg(Math.atan2(up, flat)) * 0.9 + 12, -50, 70)];
+    this.look(...this.aim);
+  }
+
   private reading: AbortController | null = null;
-  async load(url: string | null) {
+  async load(url: string | null, how: Reading = {}) {
     const turn = ++this.loading;
     this.aim = null;
     // Paint that arrives from here on is for the new model, not for the one still on screen.
@@ -336,14 +495,17 @@ export class Scene {
       return;
     }
     const stop = (this.reading = new AbortController());
-    const g = await read(url, stop.signal);
-    if (!g || turn !== this.loading) return void g?.dispose();
+    const r = await read(url, stop.signal, how);
+    if (!r || turn !== this.loading) return void r?.geometry.dispose();
+    const g = r.geometry;
     g.computeBoundingBox();
     this.clear();
     this.box.copy(g.boundingBox!);
     const solid = new THREE.Mesh(g, this.solid);
     solid.castShadow = solid.receiveShadow = true;
     this.bare = g;
+    this.offset = r.offset;
+    this.sha = r.sha256;
     this.model.add(solid, new THREE.Mesh(g, this.ghost));
     if (this.brush) this.ready();
     this.setPaint(this.paint);
@@ -356,6 +518,9 @@ export class Scene {
       this.arrange();
     }
     this.look(...(this.aim ?? ([38, 27] as [number, number])));
+    this.applyHeat();
+    void this.applyReference();
+    this.placeMark(false);
     this.wake(1600);
   }
 
@@ -505,11 +670,14 @@ export class Scene {
   }
   private clear() {
     this.dropPieces();
+    this.dropHeat();
     for (const m of [...this.model.children] as THREE.Mesh[]) {
       m.geometry.dispose();
       this.model.remove(m);
     }
-    this.painter = this.bare = null;
+    this.painter = this.bare = this.offset = this.sha = null;
+    this.mark.visible = false;
+    void this.applyReference();
     this.loaded++;
     this.wake();
   }
@@ -565,8 +733,13 @@ export class Scene {
     this.below.constant = z;
     this.above.constant = -z;
     // While it grows in for the first time there is nothing to compare with, so no ghost.
-    this.ghost.visible = watching ? this.f < 1 : this.goal < 1;
-    this.solid.visible = this.coat.visible = !watching && !this.guide;
+    const plain = !watching && !this.guide && !this.brush;
+    const heated = !!this.heatMesh && plain && this.goal >= 1;
+    this.ghost.visible = !heated && (watching ? this.f < 1 : this.goal < 1);
+    this.solid.visible = this.coat.visible = !watching && !this.guide && !heated;
+    if (this.heatMesh) this.heatMesh.visible = heated;
+    this.reference.visible = plain;
+    if (this.mark.visible) this.mark.quaternion.copy(this.camera.quaternion);
     const sliding = !!this.guide && this.slide(now);
     if (this.print) this.print.group.visible = watching;
     const late = this.shade(now, watching, sliding);
@@ -633,6 +806,9 @@ export class Scene {
     this.frame = -1;
     this.loading++;
     this.loadingPrint++;
+    this.reading?.abort();
+    this.wanted = null;
+    this.onHeat = undefined;
     this.dropPrint();
     for (const [name, f] of this.pointing) this.host.removeEventListener(name, f, true);
     this.resize.disconnect();
@@ -644,7 +820,7 @@ export class Scene {
       for (const m of [material].flat()) m?.dispose();
       (o as THREE.InstancedMesh).isInstancedMesh && (o as THREE.InstancedMesh).dispose();
     });
-    for (const m of [this.solid, this.ghost, this.coat]) m.dispose();
+    for (const m of [this.solid, this.ghost, this.coat, this.heatSkin, this.refSkin]) m.dispose();
     this.sun.dispose();
     this.renderer.dispose();
     // Browsers only allow a few 3D views at a time and are slow to notice that one is gone.

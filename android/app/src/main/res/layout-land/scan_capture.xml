@@ -1,0 +1,534 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:ignore="UselessParent"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:baselineAligned="false"
+    android:orientation="horizontal"
+    android:padding="10dp">
+
+    <LinearLayout
+        android:layout_width="280dp"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <LinearLayout
+        android:id="@+id/hudProgressCard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="0dp"
+        android:background="@drawable/scan_glass"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="12dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/hudPercent"
+                style="@style/Scan.Text.Figure"
+                android:minWidth="86dp"
+                android:textSize="34sp" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/Scan.Text.Label"
+                    android:text="@string/scan_completeness" />
+
+                <TextView
+                    android:id="@+id/hudCounts"
+                    style="@style/Scan.Text.Muted"
+                    android:fontFeatureSettings="tnum" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <com.google.android.material.progressindicator.LinearProgressIndicator
+            android:id="@+id/hudProgress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:contentDescription="@string/scan_completeness"
+            android:max="100"
+            app:indicatorColor="@color/scan_red"
+            app:trackColor="@color/scan_line"
+            app:indicatorTrackGapSize="0dp"
+            app:trackCornerRadius="3dp"
+            app:trackStopIndicatorSize="0dp"
+            app:trackThickness="6dp" />
+
+        <TextView
+            android:id="@+id/hudDims"
+            style="@style/Scan.Text.Figure"
+            android:layout_marginTop="10dp"
+            android:text="@string/scan_dims_waiting"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+        <TextView
+        android:id="@+id/hudBanner"
+        style="@style/Scan.Text"
+        android:layout_width="match_parent"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/scan_glass"
+        android:padding="12dp"
+        android:textColor="@color/scan_amber"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <LinearLayout
+        android:id="@+id/hudCoach"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:background="@drawable/scan_glass"
+        android:gravity="center_vertical"
+        android:minHeight="52dp"
+        android:orientation="horizontal"
+        android:padding="10dp">
+
+        <TextView
+            android:id="@+id/hudCoachSource"
+            style="@style/Scan.Chip"
+            android:text="@string/scan_coach_local" />
+
+        <TextView
+            android:id="@+id/hudCoachTip"
+            style="@style/Scan.Text"
+            android:layout_width="0dp"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:maxLines="3"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+        <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/chipDepth"
+                style="@style/Scan.Chip"
+                android:layout_marginEnd="6dp"
+                android:text="@string/scan_depth_starting" />
+
+            <TextView
+                android:id="@+id/chipImu"
+                style="@style/Scan.Chip"
+                android:layout_marginEnd="6dp"
+                android:text="@string/scan_imu_waiting" />
+
+            <TextView
+                android:id="@+id/chipLight"
+                style="@style/Scan.Chip"
+                android:layout_marginEnd="6dp"
+                android:text="@string/scan_light_good" />
+
+            <TextView
+                android:id="@+id/chipPass"
+                style="@style/Scan.Chip"
+                android:text="@string/scan_pass_one" />
+        </LinearLayout>
+    </HorizontalScrollView>
+    </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="10dp"
+        android:layout_weight="1">
+
+                <LinearLayout
+            android:id="@+id/hudViews"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="start|top"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/scan_glass"
+            android:orientation="vertical"
+            android:padding="3dp">
+
+            <TextView
+                android:id="@+id/viewRgb"
+                style="@style/Scan.Segment"
+                android:layout_width="96dp"
+                android:text="@string/scan_view_rgb" />
+
+            <TextView
+                android:id="@+id/viewConfidence"
+                style="@style/Scan.Segment"
+                android:layout_width="96dp"
+                android:text="@string/scan_view_confidence" />
+
+            <TextView
+                android:id="@+id/viewClean"
+                style="@style/Scan.Segment"
+                android:layout_width="96dp"
+                android:text="@string/scan_view_clean" />
+        </LinearLayout>
+
+
+        <ImageView
+            android:id="@+id/hudReticle"
+            android:layout_width="96dp"
+            android:layout_height="96dp"
+            android:layout_gravity="center"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_scan_reticle" />
+
+        <LinearLayout
+            android:id="@+id/hudPermission"
+            style="@style/Scan.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:visibility="gone">
+
+            <TextView
+                style="@style/Scan.Text.Title"
+                android:text="@string/scan_permission_title" />
+
+            <TextView
+                style="@style/Scan.Text.Muted"
+                android:layout_marginTop="8dp"
+                android:text="@string/scan_permission_text" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hudAllow"
+                style="@style/Scan.Button"
+                android:layout_width="match_parent"
+                android:layout_marginTop="14dp"
+                android:text="@string/scan_permission_allow" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <ScrollView
+        android:layout_width="304dp"
+        android:layout_height="match_parent"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/hudClose"
+            style="@style/Scan.IconButton"
+            android:contentDescription="@string/scan_back"
+            android:src="@drawable/ic_scan_back" />
+
+        <TextView
+            android:id="@+id/hudTitle"
+            style="@style/Scan.Text"
+            android:layout_width="0dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:maxLines="1"
+            android:shadowColor="@android:color/black"
+            android:shadowRadius="4" />
+
+    </LinearLayout>
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:minHeight="160dp">
+
+                <LinearLayout
+            android:id="@+id/hudRadarBox"
+            android:layout_width="136dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end|top"
+            android:layout_marginTop="8dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <studio.plinth.scan.CoverageRadarView
+                android:id="@+id/hudRadar"
+                android:layout_width="128dp"
+                android:layout_height="128dp" />
+
+            <TextView
+                android:id="@+id/hudGuide"
+                style="@style/Scan.Chip"
+                android:layout_marginTop="4dp"
+                android:gravity="center"
+                android:maxLines="2"
+                android:textSize="11sp" />
+        </LinearLayout>
+            </FrameLayout>
+
+            <LinearLayout
+        android:id="@+id/hudControls"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:baselineAligned="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <ImageButton
+                    android:id="@+id/toolReset"
+                    style="@style/Scan.IconButton"
+                    android:contentDescription="@string/scan_reset"
+                    android:src="@drawable/ic_scan_reset" />
+
+                <TextView
+                    android:id="@+id/toolResetLabel"
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="4dp"
+                    android:importantForAccessibility="no"
+                    android:maxLines="1"
+                    android:text="@string/scan_reset"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <ImageButton
+                    android:id="@+id/toolFlip"
+                    style="@style/Scan.IconButton"
+                    android:contentDescription="@string/scan_flip_description"
+                    android:src="@drawable/ic_scan_flip" />
+
+                <TextView
+                    android:id="@+id/toolFlipLabel"
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="4dp"
+                    android:importantForAccessibility="no"
+                    android:maxLines="1"
+                    android:text="@string/scan_flip"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/hudShutter"
+                android:layout_width="80dp"
+                android:layout_height="80dp"
+                android:layout_marginStart="4dp"
+                android:layout_marginEnd="4dp"
+                android:background="@drawable/scan_shutter"
+                android:contentDescription="@string/scan_start"
+                android:scaleType="center"
+                android:src="@drawable/ic_scan_play" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <ImageButton
+                    android:id="@+id/toolTable"
+                    style="@style/Scan.IconButton"
+                    android:contentDescription="@string/scan_table"
+                    android:src="@drawable/ic_scan_ruler" />
+
+                <TextView
+                    android:id="@+id/toolTableLabel"
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="4dp"
+                    android:importantForAccessibility="no"
+                    android:maxLines="1"
+                    android:text="@string/scan_table"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <ImageButton
+                    android:id="@+id/toolCoach"
+                    style="@style/Scan.IconButton"
+                    android:contentDescription="@string/scan_ai_coach"
+                    android:src="@drawable/ic_scan_coach" />
+
+                <TextView
+                    android:id="@+id/toolCoachLabel"
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="4dp"
+                    android:importantForAccessibility="no"
+                    android:maxLines="1"
+                    android:text="@string/scan_ai_coach"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/hudFinish"
+            style="@style/Scan.Button"
+            android:layout_width="match_parent"
+            android:layout_marginTop="6dp"
+            android:text="@string/scan_finish" />
+    </LinearLayout>
+
+            <FrameLayout
+        android:id="@+id/hudAlign"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/scan_glass"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                style="@style/Scan.Text"
+                android:fontFamily="sans-serif-medium"
+                android:text="@string/scan_align_title" />
+
+            <TextView
+                style="@style/Scan.Text.Muted"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="8dp"
+                android:text="@string/scan_align_text"
+                android:textSize="12sp" />
+
+            <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/alignToward"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_toward" />
+<com.google.android.material.button.MaterialButton
+                android:id="@+id/alignSideways"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_sideways" />
+        </LinearLayout>
+            <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/alignLeft"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_left" />
+<com.google.android.material.button.MaterialButton
+                android:id="@+id/alignNear"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_near" />
+<com.google.android.material.button.MaterialButton
+                android:id="@+id/alignFar"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_far" />
+<com.google.android.material.button.MaterialButton
+                android:id="@+id/alignRight"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_right" />
+        </LinearLayout>
+            <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/alignUp"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_up" />
+<com.google.android.material.button.MaterialButton
+                android:id="@+id/alignDown"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_down" />
+<com.google.android.material.button.MaterialButton
+                android:id="@+id/alignCcw"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_ccw" />
+<com.google.android.material.button.MaterialButton
+                android:id="@+id/alignCw"
+                style="@style/Scan.Nudge"
+                android:text="@string/scan_align_cw" />
+        </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/alignCancel"
+                    style="@style/Scan.Button.Secondary"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:text="@string/cancel" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/alignLock"
+                    style="@style/Scan.Button"
+                    android:layout_width="0dp"
+                    android:layout_height="52dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:text="@string/scan_align_lock" />
+            </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

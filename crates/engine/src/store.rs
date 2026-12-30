@@ -12,6 +12,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 pub struct App {
+    pub scans: crate::scan::ScanRegistry,
     pub dir: PathBuf,
     pub saved: Mutex<Saved>,
     saving: Mutex<()>,
@@ -198,6 +199,7 @@ impl App {
             }
         }
         let app = Arc::new(App {
+            scans: crate::scan::ScanRegistry::open(&dir, &designs),
             cloud: Account::load(dir.join("snapmaker-account.json")),
             dir,
             saved: Mutex::new(saved),
@@ -338,6 +340,9 @@ impl App {
         let _turn = self.writing.lock();
         self.designs.lock().remove(id);
         std::fs::remove_dir_all(self.dir.join("designs").join(id))?;
+        if crate::scan::schema::hex(id,32) {
+            let _ = std::fs::remove_dir_all(self.dir.join("scan-private").join(id));
+        }
         self.emit("removed", id);
         Ok(())
     }

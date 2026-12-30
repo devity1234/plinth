@@ -3,12 +3,16 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Only to scan the pairing code. -->
+    <!-- Requested when scanning a pairing code or capturing a model. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Only Android 8 and 9 need this to put a saved model in Downloads. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
+    <uses-feature android:glEsVersion="0x00030000" android:required="false" />
 
     <!-- To open links in the browser. -->
     <queries>
@@ -28,6 +32,14 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Plinth"
         android:usesCleartextTraffic="true">
+
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <activity
+            android:name=".scan.ScanActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
+            android:exported="false"
+            android:theme="@style/Theme.Plinth.Scan"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MainActivity"

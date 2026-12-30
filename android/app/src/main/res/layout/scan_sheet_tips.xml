@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="22dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="24dp">
+
+        <TextView
+            style="@style/Scan.Text.Title"
+            android:layout_marginBottom="14dp"
+            android:text="@string/scan_tips" />
+
+        <TextView
+            style="@style/Scan.Text"
+            android:layout_marginTop="14dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/scan_tip_matte" />
+
+        <TextView
+            style="@style/Scan.Text.Muted"
+            android:layout_marginTop="4dp"
+            android:lineSpacingExtra="2dp"
+            android:text="@string/scan_tip_matte_note" />
+
+        <TextView
+            style="@style/Scan.Text"
+            android:layout_marginTop="14dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/scan_tip_orbit" />
+
+        <TextView
+            style="@style/Scan.Text.Muted"
+            android:layout_marginTop="4dp"
+            android:lineSpacingExtra="2dp"
+            android:text="@string/scan_tip_orbit_note" />
+
+        <TextView
+            style="@style/Scan.Text"
+            android:layout_marginTop="14dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/scan_tip_light" />
+
+        <TextView
+            style="@style/Scan.Text.Muted"
+            android:layout_marginTop="4dp"
+            android:lineSpacingExtra="2dp"
+            android:text="@string/scan_tip_light_note" />
+
+        <TextView
+            style="@style/Scan.Text"
+            android:layout_marginTop="14dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/scan_tip_scale" />
+
+        <TextView
+            style="@style/Scan.Text.Muted"
+            android:layout_marginTop="4dp"
+            android:lineSpacingExtra="2dp"
+            android:text="@string/scan_tip_scale_note" />
+
+        <TextView
+            style="@style/Scan.Text"
+            android:layout_marginTop="14dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/scan_tip_flip" />
+
+        <TextView
+            style="@style/Scan.Text.Muted"
+            android:layout_marginTop="4dp"
+            android:lineSpacingExtra="2dp"
+            android:text="@string/scan_tip_flip_note" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tipsDone"
+            style="@style/Scan.Button"
+            android:layout_width="match_parent"
+            android:layout_marginTop="20dp"
+            android:text="@string/scan_got_it" />
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

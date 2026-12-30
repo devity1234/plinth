@@ -243,7 +243,29 @@ pub struct Component {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct ScanRef {
+    pub session_id: String,
+    pub goal: String,
+    pub mode: String,
+    pub reference_id: String,
+    pub revision: String,
+    pub phase: String,
+    pub percent: u8,
+    #[serde(default)]
+    pub preview_revision: Option<String>,
+    #[serde(default)]
+    pub audit_summary: Option<Value>,
+    #[serde(default)]
+    pub requires_owner_action: bool,
+    #[serde(default)]
+    pub shared: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct Version {
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub scan: Option<ScanRef>,
     pub n: u32,
     pub parent: Option<u32>,
     /// What the user asked for in this version.
@@ -452,6 +474,10 @@ pub struct Settings {
     pub max_attempts: u32,
     /// Let other devices on this network (iPhone, laptop) connect with the pairing link.
     pub remote: bool,
+    #[serde(default)]
+    pub web_scan_enabled: bool,
+    #[serde(default)]
+    pub web_scan_origin: Option<String>,
     pub price_per_kg: f32,
     pub currency: String,
     pub defaults: SliceOptions,
@@ -473,6 +499,8 @@ impl Default for Settings {
             reviewer: None,
             max_attempts: 4,
             remote: false,
+            web_scan_enabled: false,
+            web_scan_origin: None,
             price_per_kg: 20.0,
             currency: "$".into(),
             defaults: SliceOptions {

@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="22dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="24dp">
+
+        <TextView
+            style="@style/Scan.Text.Title"
+            android:layout_marginBottom="14dp"
+            android:text="@string/scan_mode_title" />
+
+        <LinearLayout
+                android:id="@+id/modeObject"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/scan_choice"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    style="@style/Scan.Text"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/scan_mode_object" />
+
+                <TextView
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/scan_mode_object_note" />
+            </LinearLayout>
+
+        <LinearLayout
+                android:id="@+id/modeArea"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/scan_choice"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    style="@style/Scan.Text"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/scan_mode_area" />
+
+                <TextView
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/scan_mode_area_note" />
+            </LinearLayout>
+
+        <LinearLayout
+                android:id="@+id/modeMacro"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/scan_choice"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    style="@style/Scan.Text"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/scan_mode_macro" />
+
+                <TextView
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/scan_mode_macro_note" />
+            </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/modeTips"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:text="@string/scan_tips" />
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

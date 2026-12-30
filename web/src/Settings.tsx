@@ -2,11 +2,12 @@ import QRCode from "qrcode";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, applyTheme, attempt, backupUrl, install, loadProviders, onThisComputer, parts, toast, type Theme, use } from "./lib/store";
 import { form, SITE } from "./lib/gallery";
-import { phone, shell, tellPhone } from "./lib/links";
+import { openScanner, phone, shell, tellPhone } from "./lib/links";
 import type { Settings as All } from "./lib/types";
 import { copy } from "./lib/utils";
 import { ConnectButton, ConnectStatus } from "./Connect";
 import { ModelPicker, ProviderIcon } from "./ModelPicker";
+import { ShareLink } from "./ScanShareModal";
 import { Slicing } from "./Slicing";
 import { Button, Input, Modal, Segments, Select, Switch } from "./ui/kit";
 import { UpdateButton } from "./Update";
@@ -63,6 +64,7 @@ export function Settings() {
       </Group>
 
       <Phone on={s.remote} />
+      <Scanner s={s} />
       <Group title="While you are away">
         <Messages topic={s.phoneMessages} />
         <Line label="Watch my prints" about="After 5 minutes and then every 12, your AI looks at the print through the camera. If it has clearly gone wrong, Plinth pauses it and tells you. Works with printers on your own network and uses some of your AI subscription.">
@@ -142,6 +144,37 @@ function Pairing({ on }: { on: boolean }) {
           </div>
         </div>
       )}
+    </Group>
+  );
+}
+
+/** Scanning with a phone, and the one-time links that let any browser hand in a scan. */
+function Scanner({ s }: { s: All }) {
+  const on = !!s.webScanEnabled;
+  // The engine takes changes to these from this computer only, and needs the address before it turns uploads on.
+  const here = onThisComputer();
+  return (
+    <Group title="3D Scanner & Web Uploads" about="Scan a real object and get it back 1:1. The Plinth phone apps scan with their own sensors; a link takes a scan from a browser.">
+      <Line label="Scan an object" about={phone ? "Opens the scanner on this phone." : "From a phone, or from a scan bundle on this computer."}><Button small onClick={openScanner}>Scan 3D</Button></Line>
+      {here && (
+        <>
+          <Line label="Address for the links" about={<>An https address, from a tunnel or your own domain, that forwards to <span className="whitespace-nowrap">http://127.0.0.1:7338</span> on this computer and keeps the host name.</>}>
+            <Text label="Address for the links" value={s.webScanOrigin ?? ""} className="w-72 max-sm:w-full" placeholder="https://scan.example.com" onSave={(v) => {
+              if (!v.trim()) return void save({ webScanOrigin: null, webScanEnabled: false });
+              const u = URL.canParse(v.trim()) ? new URL(v.trim()) : null;
+              // Only the address of a host: the engine compares it with where a request says it comes from.
+              if (u?.protocol === "https:" && u.pathname === "/" && !u.search && !u.hash && !u.username) void save({ webScanOrigin: u.origin });
+              else toast("Type an https address without a path, like https://scan.example.com", true);
+            }} />
+          </Line>
+          <Line label="Web scan uploads" about={s.webScanOrigin ? "Lets a one-time link send one scan. It can't see your designs or printers. Needs “Let other devices connect”." : "Add the address for the links first."}>
+            <span className={s.webScanOrigin ? undefined : "pointer-events-none opacity-55"} inert={!s.webScanOrigin}>
+              <Switch label="Web scan uploads" on={on} onChange={(webScanEnabled) => save(webScanEnabled ? { webScanEnabled, remote: true } : { webScanEnabled })} />
+            </span>
+          </Line>
+        </>
+      )}
+      {on && s.remote && <div className="py-4"><ShareLink /></div>}
     </Group>
   );
 }
@@ -234,10 +267,10 @@ function Help() {
   );
 }
 
-function Text({ label, value, onSave, className }: { label: string; value: string; onSave: (v: string) => void; className?: string }) {
+function Text({ label, value, onSave, className, placeholder }: { label: string; value: string; onSave: (v: string) => void; className?: string; placeholder?: string }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  return <Input aria-label={label} className={className} value={text} onChange={(e) => setText(e.target.value)} onBlur={() => text !== value && onSave(text)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />;
+  return <Input aria-label={label} placeholder={placeholder} className={className} value={text} onChange={(e) => setText(e.target.value)} onBlur={() => text !== value && onSave(text)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />;
 }
 function Group({ title, about, children }: { title: string; about?: string; children: ReactNode }) {
   return (

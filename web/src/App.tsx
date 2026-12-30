@@ -1,13 +1,16 @@
 import { AskPlate } from "./Camera";
-import { BoxesIcon, CompassIcon, LayersIcon, PlusIcon, PrinterIcon, SlidersHorizontalIcon, type LucideIcon } from "lucide-react";
+import { BoxesIcon, CompassIcon, LayersIcon, PlusIcon, PrinterIcon, ScanLineIcon, SlidersHorizontalIcon, type LucideIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useRef, useState, type CSSProperties } from "react";
 import { attempt, busy, focusComposer, go, newest, pair, pictured, takeFiles, parts, use, wants, type View } from "./lib/store";
+import { openScanner } from "./lib/links";
 import { cn } from "./lib/utils";
 import { Find } from "./Find";
 import { Library } from "./Library";
 import { Printers } from "./Printers";
 import { describe, Queue } from "./Queue";
+import { ScanActivity } from "./ScanActivity";
+import { ScanModal } from "./ScanShareModal";
 import { Settings } from "./Settings";
 import { Beads, Studio, Thumb } from "./Studio";
 import { NewVersion } from "./Update";
@@ -46,9 +49,11 @@ export function App() {
         {view.name === "settings" && <Settings />}
         {link !== "open" && <p role="status" className="absolute inset-x-0 top-0 z-30 bg-warn py-1.5 text-center text-[13px] font-medium text-background">Connection lost. Trying again.</p>}
       </main>
+      <ScanActivity floating />
       <Tabs view={view} />
       <Drop />
       <Upload />
+      <ScanModal />
       <AskPlate />
       <Toasts />
     </div>
@@ -83,6 +88,11 @@ function Side({ view }: { view: View }) {
           );
         })}
       </div>
+      <div className="px-2.5 pt-2.5">
+        <button type="button" onClick={openScanner} className="flex h-9 w-full items-center gap-2.5 rounded-[9px] border bg-card px-2.5 text-left font-medium transition-colors duration-150 hover:bg-[color-mix(in_srgb,var(--card),var(--foreground)_6%)]">
+          <ScanLineIcon className="size-4" />Scan 3D<span className="ml-auto text-[11px] font-medium text-muted-foreground">1:1</span>
+        </button>
+      </div>
       <div className="scroll mt-5 min-h-0 flex-1 px-2.5 pb-3">
         {recent.length > 0 && <p className="px-2.5 pb-1.5 text-[13px] text-muted-foreground">Recent</p>}
         {recent.map((d) => {
@@ -98,6 +108,7 @@ function Side({ view }: { view: View }) {
           );
         })}
       </div>
+      <ScanActivity />
       <NewVersion />
       <NowPrinting />
     </nav>
@@ -130,10 +141,19 @@ function Tabs({ view }: { view: View }) {
   return (
     <nav aria-label="Main" className="flex shrink-0 border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden">
       {PLACES.map(([name, label, Icon]) => (
-        <button key={name} type="button" aria-current={here(view, name) ? "page" : undefined} onClick={() => go({ name } as View)} className={cn("relative grid h-14 flex-1 place-items-center content-center gap-0.5 text-[11px] font-medium text-muted-foreground", here(view, name) && "text-foreground")}>
-          <span className="relative"><Icon className="size-5" />{name === "queue" && waiting > 0 && <span className="absolute -top-1 left-3.5 rounded-full bg-ink px-1.5 text-[11px] leading-4 text-ink-foreground">{waiting}</span>}</span>
-          {name === "studio" ? "New" : name === "find" ? "Find" : label}
-        </button>
+        <Fragment key={name}>
+          <button type="button" aria-current={here(view, name) ? "page" : undefined} onClick={() => go({ name } as View)} className={cn("relative grid h-14 min-w-0 flex-1 place-items-center content-center gap-0.5 text-[11px] font-medium text-muted-foreground", here(view, name) && "text-foreground")}>
+            <span className="relative"><Icon className="size-5" />{name === "queue" && waiting > 0 && <span className="absolute -top-1 left-3.5 rounded-full bg-ink px-1.5 text-[11px] leading-4 text-ink-foreground">{waiting}</span>}</span>
+            {name === "studio" ? "New" : name === "find" ? "Find" : label}
+          </button>
+          {/* Next to “New”: the other way to start a design. */}
+          {name === "studio" && (
+            <button type="button" onClick={openScanner} className="grid h-14 min-w-0 flex-1 place-items-center content-center gap-0.5 text-[11px] font-semibold whitespace-nowrap text-foreground">
+              <span className="grid h-5 w-9 place-items-center rounded-full bg-ink text-ink-foreground"><ScanLineIcon className="size-3.5" /></span>
+              Scan 3D
+            </button>
+          )}
+        </Fragment>
       ))}
     </nav>
   );
@@ -157,7 +177,8 @@ function Drop() {
   const depth = useRef(0);
   useEffect(() => {
     const files = (e: DragEvent) => e.dataTransfer?.types.includes("Files");
-    const enter = (e: DragEvent) => { if (files(e)) { depth.current++; setOver(true); } };
+    // The scan window takes its own files.
+    const enter = (e: DragEvent) => { if (files(e) && !use.getState().scanOpen) { depth.current++; setOver(true); } };
     const leave = (e: DragEvent) => { if (files(e) && --depth.current <= 0) { depth.current = 0; setOver(false); } };
     const move = (e: DragEvent) => { if (files(e)) e.preventDefault(); };
     const drop = (e: DragEvent) => {
@@ -165,7 +186,7 @@ function Drop() {
       e.preventDefault();
       depth.current = 0;
       setOver(false);
-      void takeFiles([...e.dataTransfer!.files]);
+      if (!use.getState().scanOpen) void takeFiles([...e.dataTransfer!.files]);
     };
     addEventListener("dragenter", enter); addEventListener("dragleave", leave); addEventListener("dragover", move); addEventListener("drop", drop);
     return () => { removeEventListener("dragenter", enter); removeEventListener("dragleave", leave); removeEventListener("dragover", move); removeEventListener("drop", drop); };

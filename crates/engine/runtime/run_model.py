@@ -421,7 +421,12 @@ def main():
     source = open(SCRIPT, encoding="utf8").read()
     tree = ast.parse(source, "model.py")
     guard(tree)
-    scope = {"__name__": "model", "params": params, "piece": piece, "device": device, "case": case, "back_area": back_area}
+    def scan_profile(index):
+        with open("scan_profiles.json", encoding="utf8") as file:
+            profiles = json.load(file)
+        return next(p["points"] for p in profiles if p["id"] == index)
+
+    scope = {"scan_profile": scan_profile, "__name__": "model", "params": params, "piece": piece, "device": device, "case": case, "back_area": back_area}
     if IN_BLENDER:
         clear_blender()
         if BASE:

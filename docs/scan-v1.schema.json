@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plinth scan.json v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "captureId", "capturedAt", "device", "sensors", "mode", "buildGoal", "prompt", "world", "gravity", "bounds", "caliper", "coverage", "keyframes", "meshes", "files"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "captureId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+    "capturedAt": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$" },
+    "device": {
+      "type": "object", "additionalProperties": false,
+      "required": ["platform", "model", "osVersion"],
+      "properties": {
+        "platform": { "enum": ["ios", "android"] },
+        "model": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "osVersion": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "sensors": { "type": "array", "uniqueItems": true, "items": { "enum": ["lidar", "object_capture", "true_depth", "arcore_raw_depth", "imu", "barometer", "rgb"] } },
+    "mode": { "enum": ["object", "area", "macro"] },
+    "buildGoal": { "enum": ["clone_mesh", "clone_cad", "build_around"] },
+    "prompt": { "type": "string", "maxLength": 8192 },
+    "world": { "const": "right_handed_m" },
+    "gravity": { "oneOf": [{ "$ref": "#/$defs/v3" }, { "type": "null" }] },
+    "bounds": { "$ref": "#/$defs/box" },
+    "caliper": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["pointA", "pointB", "knownMm"],
+          "properties": {
+            "pointA": { "$ref": "#/$defs/v3" }, "pointB": { "$ref": "#/$defs/v3" },
+            "knownMm": { "$ref": "#/$defs/positive" },
+            "uncertaintyMm": { "$ref": "#/$defs/positive" }
+          }
+        }
+      ]
+    },
+    "coverage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["azimuthBins", "elevationBins", "hits", "validDepthFraction", "trackingFraction"],
+      "properties": {
+        "azimuthBins": { "type": "integer", "minimum": 1, "maximum": 72 },
+        "elevationBins": { "type": "integer", "minimum": 1, "maximum": 36 },
+        "hits": { "type": "array", "minItems": 1, "maxItems": 2592, "items": { "type": "integer", "minimum": 0, "maximum": 65535 } },
+        "validDepthFraction": { "oneOf": [{ "$ref": "#/$defs/fraction" }, { "type": "null" }] },
+        "trackingFraction": { "oneOf": [{ "$ref": "#/$defs/fraction" }, { "type": "null" }] }
+      }
+    },
+    "keyframes": { "type": "array", "maxItems": 2048, "items": { "$ref": "#/$defs/frame" } },
+    "meshes": { "type": "array", "maxItems": 4, "items": { "$ref": "#/$defs/mesh" } },
+    "files": { "type": "array", "minItems": 1, "maxItems": 6148, "items": { "$ref": "#/$defs/file" } },
+    "fit": {
+      "type": "object", "additionalProperties": false, "required": ["regions", "clearanceMm", "toleranceMm", "insertionDirection"],
+      "properties": {
+        "regions": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/box" } },
+        "clearanceMm": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "toleranceMm": { "$ref": "#/$defs/positive" },
+        "insertionDirection": { "oneOf": [{ "$ref": "#/$defs/v3" }, { "type": "null" }] }
+      }
+    }
+  },
+  "allOf": [
+    { "anyOf": [
+      { "properties": { "meshes": { "minItems": 1 } } },
+      { "properties": { "keyframes": { "contains": { "required": ["depth", "cameraToWorld", "tracking"], "properties": { "tracking": { "const": "normal" } } } } } }
+    ] },
+    { "if": { "properties": { "buildGoal": { "const": "build_around" } } }, "then": { "required": ["fit"] }, "else": { "not": { "required": ["fit"] } } }
+  ],
+  "$defs": {
+    "positive": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000000 },
+    "fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+    "v3": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -1000000, "maximum": 1000000 } },
+    "box": {
+      "type": "object", "additionalProperties": false, "required": ["min", "max"],
+      "properties": { "min": { "$ref": "#/$defs/v3" }, "max": { "$ref": "#/$defs/v3" } }
+    },
+    "pose": {
+      "type": "object", "additionalProperties": false, "required": ["translationM", "quaternionXyzw"],
+      "properties": {
+        "translationM": { "$ref": "#/$defs/v3" },
+        "quaternionXyzw": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number", "minimum": -1, "maximum": 1 } }
+      }
+    },
+    "path": { "type": "string", "pattern": "^f[0-9]{6}\\.(jpg|png|d16|c8|stl|obj|ply|usdz)$" },
+    "file": {
+      "type": "object", "additionalProperties": false, "required": ["path", "bytes", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/path" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 536870912 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
+    "intrinsics": {
+      "type": "object", "additionalProperties": false, "required": ["width", "height", "fx", "fy", "cx", "cy"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1, "maximum": 8192 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 8192 },
+        "fx": { "$ref": "#/$defs/positive" }, "fy": { "$ref": "#/$defs/positive" },
+        "cx": { "type": "number", "minimum": -8192, "maximum": 16384 },
+        "cy": { "type": "number", "minimum": -8192, "maximum": 16384 }
+      }
+    },
+    "time": { "type": "integer", "minimum": 0, "maximum": 86400000000 },
+    "frame": {
+      "type": "object", "additionalProperties": false, "required": ["timeUs", "tracking"],
+      "properties": {
+        "timeUs": { "$ref": "#/$defs/time" },
+        "tracking": { "enum": ["normal", "limited", "lost", "unposed"] },
+        "cameraToWorld": { "$ref": "#/$defs/pose" },
+        "depth": {
+          "type": "object", "additionalProperties": false,
+          "required": ["path", "timeUs", "source", "intrinsics", "encoding", "unitMm"],
+          "properties": {
+            "path": { "type": "string", "pattern": "^f[0-9]{6}\\.d16$" },
+            "timeUs": { "$ref": "#/$defs/time" },
+            "source": { "enum": ["lidar", "true_depth", "arcore_raw_depth"] },
+            "encoding": { "const": "u16le_z" },
+            "unitMm": { "$ref": "#/$defs/positive" },
+            "intrinsics": { "$ref": "#/$defs/intrinsics" },
+            "confidence": {
+              "type": "object", "additionalProperties": false, "required": ["path", "encoding"],
+              "properties": {
+                "path": { "type": "string", "pattern": "^f[0-9]{6}\\.c8$" },
+                "encoding": { "enum": ["arkit_012", "u8_255"] }
+              }
+            }
+          }
+        },
+        "rgb": {
+          "type": "object", "additionalProperties": false, "required": ["path", "timeUs"],
+          "properties": {
+            "path": { "type": "string", "pattern": "^f[0-9]{6}\\.(jpg|png)$" },
+            "timeUs": { "$ref": "#/$defs/time" },
+            "intrinsics": { "$ref": "#/$defs/intrinsics" },
+            "rgbToWorld": { "$ref": "#/$defs/pose" }
+          },
+          "dependentRequired": { "intrinsics": ["rgbToWorld"], "rgbToWorld": ["intrinsics"] }
+        },
+        "gravity": { "$ref": "#/$defs/v3" },
+        "angularSpeedRadS": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "pressurePa": { "type": "number", "exclusiveMinimum": 0, "maximum": 200000 }
+      },
+      "anyOf": [{ "required": ["depth", "cameraToWorld"] }, { "required": ["rgb"] }],
+      "dependentRequired": { "depth": ["cameraToWorld"] }
+    },
+    "mesh": {
+      "type": "object", "additionalProperties": false, "required": ["path", "meshToWorld", "metersPerUnit"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^f[0-9]{6}\\.(stl|obj|ply|usdz)$" },
+        "meshToWorld": { "$ref": "#/$defs/pose" },
+        "metersPerUnit": { "oneOf": [{ "$ref": "#/$defs/positive" }, { "type": "null" }] }
+      },
+      "if": { "properties": { "path": { "pattern": "\\.usdz$" } } },
+      "then": { "properties": { "metersPerUnit": { "type": "null" } } },
+      "else": { "properties": { "metersPerUnit": { "$ref": "#/$defs/positive" } } }
+    }
+  }
+}

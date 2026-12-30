@@ -70,7 +70,8 @@ impl Mesh {
     pub fn read(bytes: &[u8], ext: &str) -> Result<Mesh> {
         let mesh = match ext {
             "stl" => load_stl(bytes)?,
-            "obj" => load_obj(&String::from_utf8_lossy(bytes))?,
+            "obj" => from_obj_exact(std::str::from_utf8(bytes)?)?,
+            "ply" => from_ply(bytes)?,
             _ => bail!("{ext} files are not supported here"),
         };
         if mesh.t.is_empty() {
@@ -217,34 +218,8 @@ pub fn stl_soup(b: &[u8]) -> Result<Vec<[V3; 3]>> {
     Ok(pts.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
 
-fn load_obj(text: &str) -> Result<Mesh> {
-    let (mut v, mut soup): (Vec<V3>, Vec<[V3; 3]>) = (vec![], vec![]);
-    for line in text.lines() {
-        let mut w = line.split_whitespace();
-        match w.next() {
-            Some("v") => {
-                let c: Vec<f32> = w.take(3).filter_map(|x| x.parse().ok()).collect();
-                if c.len() != 3 {
-                    bail!("this OBJ file has a broken point in it");
-                }
-                v.push([c[0], c[1], c[2]]);
-            }
-            Some("f") => {
-                let mut ids = vec![];
-                for x in w {
-                    let i: i64 = x.split('/').next().unwrap_or("").parse().context("this OBJ file has a broken face in it")?;
-                    let i = if i < 0 { v.len() as i64 + i } else { i - 1 };
-                    ids.push(*v.get(i as usize).context("this OBJ file points at a missing corner")?);
-                }
-                for k in 1..ids.len().saturating_sub(1) {
-                    soup.push([ids[0], ids[k], ids[k + 1]]);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(Mesh::from_soup(&soup))
-}
+mod exchange;
+pub use exchange::{from_obj_exact, from_ply, transform_f64};
 
 type M34 = [f32; 12];
 const IDENTITY: M34 = [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.];

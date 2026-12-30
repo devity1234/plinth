@@ -8,6 +8,7 @@ use std::time::Duration;
 pub fn add(app: &App, design: &str, n: u32, printer: &str, copies: u32, only: Option<u32>) -> Result<()> {
     let d = app.design(design).context("That design is gone")?;
     let v = d.versions.iter().find(|v| v.n == n).context("That version is gone")?;
+    crate::scan::ensure_printable(app,design,v)?;
     if !v.approved {
         bail!("Look at the model and approve it first");
     }
@@ -241,6 +242,7 @@ async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
     app.sending.lock().insert(job.id.clone(), stop.clone());
     let r = async {
         let v = app.version(&job.design, job.version).context("That design is gone")?;
+        crate::scan::ensure_printable(app,&job.design,&v)?;
         let cut = v.slice.context("The sliced file is gone. Slice it again.")?.options;
         // The person may have changed what kind of printer this is after it was queued.
         if cut.machine != p.machine {
@@ -275,6 +277,7 @@ async fn send(app: &Shared, p: &Printer, live: &Live, job: Job) {
         if let Some(why) = printers::wrong_filament(p, &now, &material) {
             bail!("{why}");
         }
+        crate::scan::ensure_printable(app,&job.design,&app.version(&job.design,job.version).context("That design is gone")?)?;
         if app.change(|s| claim(s, &p.id, &job.id, &name)) {
             printers::start(app, p, &name, &tools).await?;
         }

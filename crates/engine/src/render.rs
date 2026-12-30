@@ -46,11 +46,16 @@ pub fn render(m: &Mesh, turn: f32, tilt: f32, px: u32, colour: [u8; 3], backgrou
 
 /// `of` says which of the colours each triangle has; triangles past its end have the first.
 fn render_painted(m: &Mesh, of: &[u8], turn: f32, tilt: f32, px: u32, colours: &[[u8; 3]], background: Option<[u8; 3]>) -> RgbaImage {
-    let n = px * SS;
+
     let (a, e) = (turn.to_radians(), tilt.to_radians());
     // Camera axes: right, up, and toward the viewer. Turn 0 looks along +y (from the front).
     let right = [a.cos(), a.sin(), 0.0];
     let toward = [a.sin() * e.cos(), -a.cos() * e.cos(), e.sin()];
+    project_view(m,of,px,colours,background,right,toward)
+}
+
+fn project_view(m:&Mesh,of:&[u8],px:u32,colours:&[[u8;3]],background:Option<[u8;3]>,right:V3,toward:V3)->RgbaImage{
+    let n=px*SS;
     let up = cross(toward, right);
     let (lo, hi) = m.bounds();
     let mid = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
@@ -302,4 +307,121 @@ mod tests {
         assert_eq!(sheets.len(), 2);
         assert!(dir.path().join("view18.png").exists());
     }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrthoMeta {
+    pub view: String,
+    pub right: V3,
+    pub up: V3,
+    pub toward: V3,
+    pub origin_mm: V3,
+    pub pixels_per_mm: f32,
+    pub width: u32,
+    pub height: u32,
+    pub grid_mm: f32,
+    pub bar_mm: f32,
+}
+
+/// All six exposures share the same scale and center. Pixel coordinates are
+/// measured from the upper left edge (centers at half-integers).
+pub fn write_ortho_views(mesh: &Mesh, dir: &Path) -> Result<Vec<OrthoMeta>> {
+    const PX: u32 = 640;
+    std::fs::create_dir_all(dir)?;
+    let (lo, hi) = mesh.bounds();
+    let origin_mm = [0, 1, 2].map(|i| (lo[i] + hi[i]) * 0.5);
+    let k = PX as f32 * 0.47 / (dot(mesh.size(), mesh.size()).sqrt() * 0.5).max(1e-3);
+    let mut grid = 1.;
+    while k * grid < 14. {
+        grid *= 2.;
+    }
+    while k * grid > 90. {
+        grid *= 0.5;
+    }
+    let mut all = vec![];
+    for (axis, name) in ["x", "y", "z"].iter().enumerate() {
+        for sign in [1., -1.] {
+            let mut toward = [0.; 3];
+            toward[axis] = sign;
+            let right = if axis == 2 {
+                [1., 0., 0.]
+            } else {
+                cross([0., 0., 1.], toward)
+            };
+            let view = format!("{}{name}", if sign > 0. { "pos" } else { "neg" });
+            let mut img = project_view(mesh, &[], PX, &[[144, 185, 219]], None, right, toward);
+            image::GrayImage::from_fn(PX, PX, |x, y| image::Luma([img[(x, y)][3]]))
+                .save(dir.join(format!("{view}-mask.png")))?;
+            for (x, y, p) in img.enumerate_pixels_mut() {
+                if p[3] == 0 {
+                    *p = Rgba([249, 251, 253, 255]);
+                }
+                let line = |x: u32| {
+                    let d = x.abs_diff(PX / 2) as f32;
+                    (d - (d / (grid * k)).round() * grid * k).abs() <= 0.5
+                };
+                if x == PX / 2 || y == PX / 2 {
+                    *p = Rgba([180, 70, 50, 255])
+                } else if line(x) || line(y) {
+                    for i in 0..3 {
+                        p[i] = ((3 * p[i] as u16 + 75) / 4) as u8;
+                    }
+                }
+                p[3] = 255;
+            }
+            let bar = grid * 4.;
+            let end = 20 + (bar * k).round() as u32;
+            for x in 20..=end {
+                let tick = if x == 20 || x == end { 8 } else { 2 };
+                for y in PX - 20 - tick..=PX - 20 + tick {
+                    img[(x, y)] = Rgba([20, 31, 45, 255]);
+                }
+            }
+            let (mut digits, mut decimals) = (bar, 0);
+            while digits.fract() != 0. && decimals < 8 {
+                digits *= 10.;
+                decimals += 1;
+            }
+            let label = format!("{bar:.decimals$}");
+            let mut x = end + 12;
+            for c in label.bytes() {
+                if c == b'.' {
+                    for i in 0..5 {
+                        for j in 0..5 {
+                            img[(x + i, PX - 10 + j)] = Rgba([200, 30, 30, 255]);
+                        }
+                    }
+                    x += 9;
+                } else {
+                    number(&mut img, (c - b'0') as u32, x, PX - 35);
+                    x += 24;
+                }
+            }
+            for at in [x, x + 18] {
+                for i in 0..15 {
+                    for j in 0..14 {
+                        if j < 3 || i % 6 < 3 {
+                            img[(at + i, PX - 19 + j)] = Rgba([200, 30, 30, 255]);
+                        }
+                    }
+                }
+            }
+            img.save(dir.join(format!("{view}.png")))?;
+            all.push(OrthoMeta {
+                view,
+                right,
+                up: cross(toward, right),
+                toward,
+                origin_mm,
+                pixels_per_mm: k,
+                width: PX,
+                height: PX,
+                grid_mm: grid,
+                bar_mm: bar,
+            });
+        }
+    }
+    crate::store::write_atomic(&dir.join("views.json"), &serde_json::to_vec(&all)?)?;
+    Ok(all)
 }

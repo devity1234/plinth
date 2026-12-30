@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/Scan.Card"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="10dp"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:orientation="horizontal">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/itemDims"
+            style="@style/Scan.Text.Figure"
+            android:textSize="17sp" />
+
+        <TextView
+            android:id="@+id/itemDetail"
+            style="@style/Scan.Text.Muted"
+            android:layout_marginTop="4dp"
+            android:fontFeatureSettings="tnum" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/itemSent"
+        style="@style/Scan.Chip"
+        android:layout_marginStart="10dp"
+        android:text="@string/scan_saved_sent" />
+
+    <ImageView
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_marginStart="6dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_scan_chevron" />
+</LinearLayout>

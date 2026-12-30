@@ -1141,3 +1141,18 @@
                 When GitHub does not answer, the run fails and the site stays as it was.
                 On the site, publishing and "Use this prompt" show up by themselves once 0.5.0 is the newest release.
 ──────────────────────────────────────────
+
+──────────────────────────────────────────
+[SYSTEM]        3D scanner screens on iPhone and iPad (added in 0.5.0)
+[FILE]          ios/Plinth/Scanner/ (ScanView.swift, ScanHomeView.swift, ScanSheets.swift, ScanCaptureView.swift, ScanCoverageRadar.swift, ScanCameraPreview.swift, ScanInspectView.swift, ScanFinishView.swift, ScanTheme.swift, ScanEmblem.swift)
+[TYPE]          UI Component
+[PURPOSE]       The screens for scanning a real part: start, capture, inspect and calibrate, then send it to Plinth.
+[DEPENDENCIES]  SwiftUI, SceneKit and AVFoundation from iOS, ModelIO for saved previews, and ScanCoordinator, which does all the work
+[BRIDGES]       N/A
+[DATA KEYS]     scanUnitInches : Bool : false : show sizes in inches instead of millimetres
+[PUBLIC API]    ScanView(coordinator) : the whole scanner. The phase of the coordinator decides which screen shows
+[NOTES]         Build goal and instructions are chosen before the scan, because the coordinator writes them into the scan when the camera starts. The inspect screen only shows them.
+                Pins can only be moved while calibrating. Moving a pin drops the locked scale.
+                There is no pause while capturing. The coordinator has no way to pause.
+                Scans without a mesh cannot be calibrated, because pins need a surface.
+──────────────────────────────────────────

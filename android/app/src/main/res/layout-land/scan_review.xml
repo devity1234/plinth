@@ -1,0 +1,427 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:ignore="NestedWeights"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:baselineAligned="false"
+    android:orientation="horizontal">
+
+    <FrameLayout
+        android:id="@+id/reviewViewport"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1">
+
+        <!-- The 3D view goes in here, under the controls. -->
+        <FrameLayout
+            android:id="@+id/reviewModel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <TextView
+            android:id="@+id/reviewStatus"
+            style="@style/Scan.Text.Muted"
+            android:layout_gravity="center"
+            android:text="@string/scan_review_loading" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="12dp">
+
+            <ImageButton
+                android:id="@+id/reviewBack"
+                style="@style/Scan.IconButton"
+                android:contentDescription="@string/scan_back"
+                android:src="@drawable/ic_scan_back" />
+
+            <TextView
+                style="@style/Scan.Text.Title"
+                android:layout_width="0dp"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:text="@string/scan_review_title" />
+
+            <ImageButton
+                android:id="@+id/reviewDelete"
+                style="@style/Scan.IconButton"
+                android:contentDescription="@string/scan_delete"
+                android:src="@drawable/ic_scan_trash" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_margin="10dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/reviewViews"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/scan_chip"
+                android:orientation="horizontal"
+                android:padding="3dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/viewRgb"
+                    style="@style/Scan.Segment"
+                    android:text="@string/scan_view_rgb" />
+
+                <TextView
+                    android:id="@+id/viewConfidence"
+                    style="@style/Scan.Segment"
+                    android:text="@string/scan_view_confidence" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/reviewHint"
+                style="@style/Scan.Chip"
+                android:accessibilityLiveRegion="polite"
+                android:gravity="center"
+                android:maxLines="2"
+                android:text="@string/scan_review_gestures"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <LinearLayout
+        android:layout_width="380dp"
+        android:layout_height="match_parent"
+        android:layout_weight="0"
+        android:background="@drawable/scan_panel"
+        android:orientation="vertical">
+
+        <ScrollView
+            android:id="@+id/reviewScroll"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="18dp"
+                android:paddingTop="16dp"
+                android:paddingEnd="18dp"
+                android:paddingBottom="16dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:baselineAligned="false"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/Scan.Text.Label"
+                        android:text="@string/scan_length" />
+
+                    <TextView
+                        android:id="@+id/dimLength"
+                        style="@style/Scan.Text.Figure"
+                        android:layout_marginTop="2dp"
+                        android:textSize="24sp" />
+                </LinearLayout>
+
+                    <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/Scan.Text.Label"
+                        android:text="@string/scan_width" />
+
+                    <TextView
+                        android:id="@+id/dimWidth"
+                        style="@style/Scan.Text.Figure"
+                        android:layout_marginTop="2dp"
+                        android:textSize="24sp" />
+                </LinearLayout>
+
+                    <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/Scan.Text.Label"
+                        android:text="@string/scan_height" />
+
+                    <TextView
+                        android:id="@+id/dimHeight"
+                        style="@style/Scan.Text.Figure"
+                        android:layout_marginTop="2dp"
+                        android:textSize="24sp" />
+                </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/scan_chip"
+                        android:orientation="horizontal"
+                        android:padding="2dp">
+
+                        <TextView
+                            android:id="@+id/unitMm"
+                            style="@style/Scan.Segment"
+                            android:minWidth="44dp"
+                            android:text="@string/scan_unit_mm" />
+
+                        <TextView
+                            android:id="@+id/unitIn"
+                            style="@style/Scan.Segment"
+                            android:minWidth="44dp"
+                            android:text="@string/scan_unit_in" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/scaleStatus"
+                        style="@style/Scan.Chip"
+                        android:text="@string/scan_scale_none" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="0dp"
+                        android:layout_weight="1" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/calibrateStart"
+                        style="@style/Scan.Button.Secondary"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:text="@string/scan_calibrate" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/calibrateCard"
+                    style="@style/Scan.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        style="@style/Scan.Text.Muted"
+                        android:text="@string/scan_calibrate_note" />
+
+                    <TextView
+                        android:id="@+id/calibrateMeasured"
+                        style="@style/Scan.Text.Figure"
+                        android:layout_marginTop="8dp"
+                        android:textColor="@color/scan_red" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/calibrateField"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:hint="@string/scan_calibrate_mm">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/calibrateInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="numberDecimal" android:imeOptions="actionDone" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/calibrateCancel"
+                            style="@style/Scan.Button.Secondary"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:text="@string/cancel" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/calibrateApply"
+                            style="@style/Scan.Button"
+                            android:layout_width="0dp"
+                            android:layout_height="52dp"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/scan_calibrate_apply" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/calibrateClear"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:text="@string/scan_calibrate_clear" />
+                </LinearLayout>
+
+                <TextView
+            style="@style/Scan.Text.Label"
+            android:layout_marginTop="20dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/scan_goal" />
+
+                <LinearLayout
+                android:id="@+id/goalMesh"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/scan_choice"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    style="@style/Scan.Text"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/scan_goal_mesh" />
+
+                <TextView
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/scan_goal_mesh_note" />
+            </LinearLayout>
+
+                <LinearLayout
+                android:id="@+id/goalCad"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/scan_choice"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    style="@style/Scan.Text"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/scan_goal_cad" />
+
+                <TextView
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/scan_goal_cad_note" />
+            </LinearLayout>
+
+                <LinearLayout
+                android:id="@+id/goalAround"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/scan_choice"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    style="@style/Scan.Text"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/scan_goal_around" />
+
+                <TextView
+                    style="@style/Scan.Text.Muted"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/scan_goal_around_note" />
+            </LinearLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/clearanceField"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:hint="@string/scan_clearance">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/clearanceInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="numberDecimal" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/promptField"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:hint="@string/scan_prompt_optional">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/promptInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="textCapSentences|textMultiLine" android:maxLength="2000" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+                <LinearLayout
+                    android:id="@+id/reviewTarget"
+                    style="@style/Scan.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:id="@+id/targetIcon"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_scan_computer" />
+
+                    <TextView
+                        android:id="@+id/targetName"
+                        style="@style/Scan.Text"
+                        android:layout_width="0dp"
+                        android:layout_marginStart="14dp"
+                        android:layout_weight="1"
+                        android:text="@string/scan_target_none" />
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_scan_chevron" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/reviewSend"
+            style="@style/Scan.Button"
+            android:layout_width="match_parent"
+            android:layout_marginStart="18dp"
+            android:layout_marginTop="6dp"
+            android:layout_marginEnd="18dp"
+            android:layout_marginBottom="12dp"
+            android:text="@string/scan_send" />
+    </LinearLayout>
+</LinearLayout>

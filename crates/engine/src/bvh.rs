@@ -2,6 +2,14 @@
 
 use crate::mesh::*;
 
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub dist: f32,
+    pub point: V3,
+    pub tri: u32,
+    pub normal: V3,
+}
+
 pub struct Bvh {
     nodes: Vec<Node>,
     order: Vec<u32>,
@@ -153,6 +161,61 @@ impl Bvh {
         });
         out > 0
     }
+    /// Closest non-degenerate face, with a strict distance cutoff. Lower IDs win ties.
+    pub fn nearest_hit(&self, m: &Mesh, p: V3, max: f32) -> Option<Hit> {
+        if self.order.is_empty() || !(max > 0.) {
+            return None;
+        }
+        let gap = |id: u32| {
+            let n = &self.nodes[id as usize];
+            (0..3)
+                .map(|i| ((n.lo[i] as f64 - p[i] as f64).max(p[i] as f64 - n.hi[i] as f64).max(0.)).powi(2))
+                .sum::<f64>()
+        };
+        // Median splits halve a u32-sized range on every level.
+        let mut stack = [(0u32, 0.0); 34];
+        let mut len = 1;
+        let mut best = (max as f64).powi(2);
+        let mut found: Option<Hit> = None;
+        while len > 0 {
+            len -= 1;
+            let (id, lower) = stack[len];
+            if lower > best {
+                continue;
+            }
+            let n = &self.nodes[id as usize];
+            if n.count == 0 {
+                let (a, b) = ((n.first, gap(n.first)), (n.right, gap(n.right)));
+                for child in if a.1 <= b.1 { [b, a] } else { [a, b] } {
+                    if child.1 <= best {
+                        stack[len] = child;
+                        len += 1;
+                    }
+                }
+                continue;
+            }
+            for &tri in &self.order[n.first as usize..(n.first + n.count) as usize] {
+                let t = &m.t[tri as usize];
+                let [a, b, c] = m.tri(t);
+                let normal = norm(cross(sub(b, a), sub(c, a)));
+                if normal == [0.; 3] {
+                    continue;
+                }
+                let q = closest64(p, [a, b, c]);
+                let d = (0..3).map(|i| (p[i] as f64 - q[i]).powi(2)).sum::<f64>();
+                if d < best || (d == best && found.is_some_and(|h| tri < h.tri)) {
+                    found = Some(Hit {
+                        dist: d.sqrt() as f32,
+                        point: q.map(|x| x as f32),
+                        tri,
+                        normal,
+                    });
+                    best = d;
+                }
+            }
+        }
+        found
+    }
     /// Distance to the nearest surface, if that is less than `max`.
     pub fn nearest(&self, m: &Mesh, p: V3, max: f32) -> Option<f32> {
         if self.order.is_empty() {
@@ -216,6 +279,42 @@ fn closest(p: V3, [a, b, c]: [V3; 3]) -> V3 {
     on(on(a, ab, vb * k), ac, vc * k)
 }
 
+fn closest64(p: V3, [a, b, c]: [V3; 3]) -> [f64; 3] {
+    type D = [f64; 3];
+    let [a, b, c, p] = [a, b, c, p].map(|v| v.map(f64::from));
+    let sub = |x: D, y: D| [0, 1, 2].map(|i| x[i] - y[i]);
+    let dot = |x: D, y: D| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let on = |a: D, d: D, t: f64| [0, 1, 2].map(|i| a[i] + d[i] * t);
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return on(a, ab, d1 / (d1 - d3));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return on(a, ac, d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return on(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let k = 1.0 / (va + vb + vc);
+    on(on(a, ab, vb * k), ac, vc * k)
+}
 /// Points spread evenly by area over the triangles that `wanted` picks, with the way the surface faces there.
 /// Always the same ones for the same model: a check must not change its mind between runs.
 pub fn scatter(m: &Mesh, count: usize, wanted: impl Fn(&[u32; 3]) -> bool) -> Vec<(V3, V3)> {
@@ -268,11 +367,68 @@ mod tests {
     }
 
     #[test]
+    fn projections_ties_and_cutoffs() {
+        let m = Mesh::from_soup(&cuboid([0.; 3], [2.; 3]));
+        let b = Bvh::new(&m);
+        let h = b.nearest_hit(&m, [1.; 3], 2.).unwrap();
+        assert_eq!((h.tri, h.point, h.normal), (0, [1., 1., 0.], [0., 0., -1.]));
+        assert!(b.nearest_hit(&m, [1.; 3], 1.).is_none());
+        assert_eq!(b.nearest_hit(&m, [3., 4., 1.], 9.).unwrap().point, [2., 2., 1.]);
+        let m = Mesh {
+            v: vec![[0.; 3]],
+            t: vec![[0; 3]],
+        };
+        assert!(Bvh::new(&m).nearest_hit(&m, [0.; 3], 9.).is_none());
+    }
+    #[test]
     fn scatters_by_area() {
         let m = Mesh::from_soup(&cuboid([0.; 3], [30., 10., 10.]));
         let p = scatter(&m, 1400, |_| true);
         assert_eq!(p.len(), 1400);
         let top = p.iter().filter(|x| x.1[2] > 0.9).count();
         assert!((295..=305).contains(&top), "{top}");
+    }
+}
+
+pub(crate) fn project(p: V3, tri: [V3; 3]) -> V3 {
+    closest64(p, tri).map(|x| x as f32)
+}
+
+/// Enumerate possible contacts without a quadratic triangle scan. The visitor
+/// can stop early once it has a witness, or when an assessment budget is spent.
+impl Bvh {
+    pub(crate) fn overlaps(&self, other: &Self, mut visit: impl FnMut(usize, usize) -> bool) -> bool {
+        if self.order.is_empty() || other.order.is_empty() {
+            return false;
+        }
+        let same = std::ptr::eq(self, other);
+        let mut stack = vec![(0u32, 0u32)];
+        while let Some((i, j)) = stack.pop() {
+            if same && i > j {
+                continue;
+            }
+            let (a, b) = (&self.nodes[i as usize], &other.nodes[j as usize]);
+            if (0..3).any(|d| a.lo[d] > b.hi[d] || a.hi[d] < b.lo[d]) {
+                continue;
+            }
+            if a.count == 0 {
+                if same && i == j {
+                    stack.extend([(a.first, a.first), (a.first, a.right), (a.right, a.right)]);
+                } else {
+                    stack.extend([(a.first, j), (a.right, j)]);
+                }
+            } else if b.count == 0 {
+                stack.extend([(i, b.first), (i, b.right)]);
+            } else {
+                for &u in &self.order[a.first as usize..(a.first + a.count) as usize] {
+                    for &v in &other.order[b.first as usize..(b.first + b.count) as usize] {
+                        if !(same && (i == j && u >= v || u == v)) && visit(u as usize, v as usize) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 }

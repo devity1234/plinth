@@ -5,13 +5,16 @@ import WebKit
 struct HomeView: View {
     let home: Home
     @ObservedObject var computer: Computer
+    @ObservedObject var scanner: ScanCoordinator
     @StateObject private var bridge = Bridge()
 
     var body: some View {
-        PlinthPage(home: home, bridge: bridge, computer: computer)
+        PlinthPage(home: home, bridge: bridge, computer: computer, scanner: scanner)
             // Not the keyboard: the page makes room for that.
             .ignoresSafeArea(.container)
             .background(Color("Background").ignoresSafeArea())
+            .onAppear { deliverScan() }
+            .onChange(of: scanner.landedDesignId) { _ in deliverScan() }
             .fullScreenCover(item: $bridge.site) { site in
                 SiteBrowser(home: home, start: site.url) { bridge.landed($0) }
             }
@@ -24,6 +27,13 @@ struct HomeView: View {
             .alert("That did not work", isPresented: Binding(get: { bridge.problem != nil }, set: { if !$0 { bridge.problem = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(bridge.problem ?? "") }
+    }
+
+    private func deliverScan() {
+        guard let designId = scanner.landedDesignId, scanner.canLand(in: home) else { return }
+        bridge.landed(.designs([designId]))
+        scanner.landedDesignId = nil
+        scanner.isPresented = false
     }
 }
 
@@ -77,6 +87,7 @@ private struct PlinthPage: UIViewRepresentable {
     let home: Home
     let bridge: Bridge
     let computer: Computer
+    let scanner: ScanCoordinator
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -114,7 +125,9 @@ private struct PlinthPage: UIViewRepresentable {
             let from = message.frameInfo.securityOrigin, base = view.home.base
             guard message.frameInfo.isMainFrame, from.protocol == base.scheme, from.host == base.host, from.port == (base.port ?? 0),
                   let body = message.body as? [String: Any] else { return }
-            if let text = body["browse"] as? String, let url = URL(string: text), url.scheme == "https" {
+            if body["scan"] as? Bool == true {
+                view.scanner.isPresented = true
+            } else if let text = body["browse"] as? String, let url = URL(string: text), url.scheme == "https" {
                 view.bridge.site = Bridge.Site(url: url)
             } else if body["add"] != nil {
                 view.computer.adding = true

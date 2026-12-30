@@ -1,7 +1,8 @@
 import { api, attempt, go, toast, use, type View } from "./store";
 import type { Page } from "./types";
 
-type Native = { __PLINTH__?: { shell?: "desktop" | "ios" }; webkit?: { messageHandlers?: { plinth?: { postMessage(m: unknown): void } } }; PlinthAndroid?: { add?(): void; lost?(): void; browse?(url: string): void } };
+type Told = { scan: true } | Record<string, unknown>;
+type Native = { __PLINTH__?: { shell?: "desktop" | "ios" }; webkit?: { messageHandlers?: { plinth?: { postMessage(m: Told): void } } }; PlinthAndroid?: { add?(): void; lost?(): void; browse?(url: string): void; scan?(): void } };
 const native = window as Native;
 /** Whether a model site can open inside Plinth, where the site's own buttons are caught. */
 export const shell = native.PlinthAndroid?.browse ? "android" : native.__PLINTH__?.shell === "desktop" || native.__PLINTH__?.shell === "ios" ? native.__PLINTH__.shell : undefined;
@@ -11,6 +12,13 @@ export const phone = shell === "ios" || !!native.PlinthAndroid;
 export function tellPhone(what: "add" | "lost") {
   if (native.PlinthAndroid) native.PlinthAndroid[what]?.();
   else if (shell === "ios") native.webkit?.messageHandlers?.plinth?.postMessage({ [what]: true });
+}
+
+/** The phone apps scan with their own sensors. Everywhere else a window opens that takes a scan from a phone or a file. */
+export function openScanner() {
+  if (native.PlinthAndroid?.scan) native.PlinthAndroid.scan();
+  else if (shell === "ios") native.webkit?.messageHandlers?.plinth?.postMessage({ scan: true });
+  else use.setState({ scanOpen: true });
 }
 
 // Said again at every failed try: the other computer may only wake up later.

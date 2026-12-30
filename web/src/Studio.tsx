@@ -1,14 +1,17 @@
-import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CopyPlusIcon, DownloadIcon, EllipsisIcon, GlobeIcon, PaintbrushIcon, PrinterIcon, PuzzleIcon, RotateCcwIcon, StarIcon, Trash2Icon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CopyPlusIcon, DownloadIcon, EllipsisIcon, GlobeIcon, PaintbrushIcon, PrinterIcon, PuzzleIcon, RotateCcwIcon, ScanLineIcon, StarIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { Composer } from "./Composer";
 import { ConnectButton, ConnectStatus } from "./Connect";
-import { api, attempt, busy, fileUrl, focusComposer, go, inkOf, install, loadChoices, modelUrl, newest, paintUrl, pathUrl, startRemix, togetherUrl, use } from "./lib/store";
-import type { Check, Design, Fitted, Job, Options, Parts, Stage, StageState, Version } from "./lib/types";
+import { openScanner } from "./lib/links";
+import { scanPreviewUrl } from "./lib/scans";
+import { api, attempt, authHeaders, busy, fileUrl, focusComposer, go, inkOf, install, loadChoices, modelUrl, newest, paintUrl, pathUrl, startRemix, togetherUrl, use } from "./lib/store";
+import type { Check, Design, Fitted, Job, Options, Parts, Stage, StageState, Vec3, Version } from "./lib/types";
 import { ago, cn, duration, num, plain, plateOf } from "./lib/utils";
 import { effortName, ProviderIcon } from "./ModelPicker";
 import { PaintBar, Spools } from "./PaintBar";
 import { PrintDialog } from "./PrintDialog";
 import { Publish } from "./Publish";
+import { HeatLegend, ScanAudit, useAudit, useHeatmap } from "./ScanAuditPanel";
 import { Colour, GOALS, Slicing, useLoaded } from "./Slicing";
 import { Button, IconButton, Menu, MenuItem, Modal, Select, Slider } from "./ui/kit";
 import type { Brush, Guide, Moment, Scene } from "./studio-scene";
@@ -57,13 +60,21 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   const stopPainting = useCallback(() => { setPainting(false); setBrush(null); }, []);
   const tick = useRef<Play | null>(null);
   const onPlay = useCallback<Play>((...x) => tick.current?.(...x), []);
+  // Of a scan: the deviation colours, the raw scan drawn over the model, and the spot the audit points at.
+  const [heatOn, setHeatOn] = useState(false);
+  const [ghostOn, setGhostOn] = useState(false);
+  const [mark, setMark] = useState<Vec3 | null>(null);
+  const [heatState, setHeatState] = useState<"on" | "mismatch" | null>(null);
+  const scan = version?.scan;
+  const audit = useAudit(design, version);
+  const scanRev = use((s) => (scan ? s.activeScans[scan.sessionId]?.previewRevision : undefined)) ?? scan?.previewRevision;
 
   useEffect(() => {
     const o = new ResizeObserver(() => setLift(foot.current?.offsetHeight ?? 150));
     if (foot.current) o.observe(foot.current);
     return () => o.disconnect();
   }, [!design]);
-  useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); setChosen(undefined); setStep(null); stopPainting(); }, [id, n]);
+  useEffect(() => { setAngle(null); setColour(null); setPreview(null); setChanging(false); setChosen(undefined); setStep(null); setHeatOn(false); setGhostOn(false); setMark(null); setHeatState(null); stopPainting(); }, [id, n]);
   // Someone else, on a phone perhaps, may start work on this version meanwhile.
   useEffect(() => { if (version?.status === "working") stopPainting(); }, [version?.status]);
 
@@ -99,7 +110,27 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
   // An edit shows what it started from, faintly, until its own model is there.
   const before = !hasModel && version?.status === "working" ? design!.versions.find((v) => v.n === version.parent && v.stages[0].state === "passed") : undefined;
   const source = hasModel ? version : before;
-  const url = guide ? togetherUrl(design!, version!) : source ? modelUrl(design!, source, plate) : null;
+  // Until there is a model, the reconstruction of the scan is what there is to look at.
+  const scanOnly = !hasModel && !!scan && scanRev != null;
+  const url = guide ? togetherUrl(design!, version!) : scanOnly ? scanPreviewUrl(design!.id, version!.n, scanRev) : source ? modelUrl(design!, source, plate) : null;
+  // Heatmap and ghost are measured on the whole model as it is, so they step aside for everything that changes it.
+  const unfit = !hasModel ? "Needs a model first" : painting ? "Not while painting" : onIt ? "Not while it prints" : null;
+  const whole = !unfit && !plate && !guide && !preview;
+  const heatData = useHeatmap(audit.report, heatOn && !unfit);
+  const heated = heatOn && whole;
+  const showWhole = () => { setPreview(null); setStep(null); setChosen(null); };
+  const reference = ghostOn && whole && scan ? { url: scanPreviewUrl(design!.id, version!.n, scanRev ?? scan.revision), headers: authHeaders() } : null;
+  const scanCard = version?.scan && (
+    <ScanAudit
+      design={design!}
+      version={version}
+      audit={audit}
+      heat={{ ...heatData, on: heatOn, shown: heated && heatState === "on", mismatch: heated && heatState === "mismatch", blocked: unfit, toggle: (on) => { if (on) showWhole(); setHeatOn(on); } }}
+      ghost={{ on: ghostOn && whole, blocked: unfit, toggle: (on) => { if (on) showWhole(); setGhostOn(on); } }}
+      marked={mark}
+      onMark={(at) => { if (at) { showWhole(); stopPainting(); } setMark(at); }}
+    />
+  );
   const options = version?.options ?? defaults;
   // A plate that is all one colour prints from one spool, whatever the rest of the model has.
   const ink = !guide && version ? inkOf(version, plate) : null;
@@ -110,10 +141,17 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
     <div className="flex h-full min-h-0 max-lg:flex-col" style={{ "--filament": shown } as CSSProperties}>
       <section className="relative min-w-0 flex-1 bg-bench max-lg:h-[42dvh] max-lg:flex-none data-painting:max-lg:h-auto data-painting:max-lg:flex-1" data-painting={painting || undefined} style={design ? undefined : { height: "100%" }}>
         <Suspense>
-          <Viewer url={url} colour={shown} plate={plateOf(options?.machine ?? "")} built={before ? 0 : built} print={lines} tools={paint && [shown, ...paint.colours]} moment={moment} onPlay={onPlay} angle={angle} lift={design ? lift : 0} paint={paint} brush={brush} scene={scene} guide={guide} />
+          <Viewer url={url} colour={shown} plate={plateOf(options?.machine ?? "")} built={scanOnly ? 1 : before ? 0 : built} print={lines} tools={paint && [shown, ...paint.colours]} moment={moment} onPlay={onPlay} angle={angle} lift={design ? lift : 0} paint={scanOnly ? null : paint} brush={brush} scene={scene} guide={guide} headers={scanOnly ? authHeaders() : undefined} digest={!!scan && !scanOnly} heatmap={heated ? heatData.data : null} onHeat={setHeatState} reference={reference} mark={whole ? mark : null} />
         </Suspense>
         {design && version && !painting && <Versions design={design} version={version} />}
         {!design && <Welcome />}
+        {scanOnly && <p className="pointer-events-none absolute top-[4.25rem] left-3 flex items-center gap-2 rounded-full border bg-card/90 px-3 py-1 text-[12px] font-medium shadow-sm"><ScanLineIcon className="size-3.5" />Scan preview, not the model yet</p>}
+        {heated && heatState === "on" && audit.report?.heatmap && (
+          <div className="pointer-events-none absolute top-[4.25rem] right-3 w-52 rounded-xl border bg-card/90 p-2.5 shadow-sm max-lg:w-48">
+            <p className="mb-1.5 text-[11px] font-semibold">Distance to the scan, mm</p>
+            <HeatLegend metric={audit.report.heatmap.metric} data={heatData.data} className="max-lg:[&>div+div]:hidden" />
+          </div>
+        )}
         {design && (
           <div ref={foot} className="pointer-events-none absolute inset-x-0 bottom-0 px-4 pt-3 pb-4 max-lg:px-3 max-lg:pb-3">
             {painting && version ? <PaintBar v={version} base={`/designs/${design.id}/${version.n}`} scene={scene} onBrush={setBrush} onClose={stopPainting} /> : <>
@@ -133,7 +171,7 @@ export function Studio({ id, n }: { id?: string; n?: number }) {
       </section>
       {design && version && (
         <>
-          <Panel key={`${design.id}/${version.n}`} wide={wide} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} painting={painting} onPaint={() => { setPreview(null); setChosen(null); setStep(null); setPainting(true); }} onTogether={() => { setPreview(null); setStep(0); }} />
+          <Panel key={`${design.id}/${version.n}`} scanCard={scanCard} wide={wide} design={design} version={version} job={job} onAngle={(i) => setAngle({ ...ANGLES[i] })} onColour={setColour} painting={painting} onPaint={() => { setPreview(null); setChosen(null); setStep(null); setPainting(true); }} onTogether={() => { setPreview(null); setStep(0); }} />
           {!wide && <div className={cn("shrink-0 border-t bg-background", painting && "hidden")}>
             {version.status === "approve" && version.slice && !changing ? <Approve key={version.slice.options.machine} v={version} base={`/designs/${design.id}/${version.n}`} onChange={() => { setChanging(true); focusComposer(); }} /> : <div className="p-2.5"><Composer design={design} version={version} /></div>}
           </div>}
@@ -204,6 +242,9 @@ function Welcome() {
       <h1 className="mb-5 text-center text-[clamp(1.7rem,4vw,2.5rem)] leading-tight font-semibold">What are we printing?</h1>
       <Setup />
       <div className="pointer-events-auto w-full"><Composer /></div>
+      <button type="button" onClick={openScanner} className="pointer-events-auto mt-3.5 flex min-h-10 max-w-full items-center gap-2 rounded-full border bg-card py-1.5 pr-4 pl-3.5 shadow-sm transition-[background,transform] hover:bg-[color-mix(in_srgb,var(--card),var(--foreground)_5%)] active:scale-[0.98] pointer-coarse:min-h-11">
+        <ScanLineIcon className="size-4 shrink-0" /><span className="font-semibold whitespace-nowrap">Scan 3D</span><span className="truncate text-[13px] text-muted-foreground">Copy a real object 1:1</span>
+      </button>
       <div className="pointer-events-auto mt-3.5 flex max-w-(--chat-content-max-width) flex-wrap justify-center gap-1.5 max-sm:hidden">
         {IDEAS.map((t) => (
           <button key={t} type="button" onClick={() => { use.setState({ draft: t }); focusComposer(); }} className="rounded-full border bg-card/80 px-3 py-1.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground">{t}</button>
@@ -254,10 +295,10 @@ function Versions({ design, version }: { design: Design; version: Version }) {
   return (
     <div className="absolute inset-x-0 top-0 flex gap-1.5 overflow-x-auto p-3 pr-6 [scrollbar-width:none]" role="tablist" aria-label="Versions">
       {design.versions.map((v) => (
-        <button key={v.n} type="button" role="tab" aria-selected={v.n === version.n} title={v.prompt || "Dropped in"} onClick={() => go({ name: "studio", design: design.id, version: v.n })} className={cn("flex h-11 shrink-0 items-center gap-2 rounded-xl border bg-card/70 pr-3 pl-1.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-card", v.n === version.n && "bg-card text-foreground shadow-sm")}>
+        <button key={v.n} type="button" role="tab" aria-selected={v.n === version.n} title={v.prompt || (v.scan ? "Scanned" : "Dropped in")} onClick={() => go({ name: "studio", design: design.id, version: v.n })} className={cn("flex h-11 shrink-0 items-center gap-2 rounded-xl border bg-card/70 pr-3 pl-1.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-card", v.n === version.n && "bg-card text-foreground shadow-sm")}>
           <Thumb design={design} version={v} className="size-8 rounded-lg" />
           <span className="max-w-36 truncate">
-            <span className="font-medium">{v.n}</span> {v.kind === "import" ? "Dropped in" : v.kind === "prompt" ? "First version" : v.prompt}
+            <span className="font-medium">{v.n}</span> {v.scan && (v.kind === "import" || v.kind === "prompt") ? "Scanned" : v.kind === "import" ? "Dropped in" : v.kind === "prompt" ? "First version" : v.prompt}
           </span>
         </button>
       ))}
@@ -269,7 +310,7 @@ export function Thumb({ design, version, className }: { design: Design; version:
   const done = version.stages[0].state === "passed";
   return (
     <span className={cn("grid shrink-0 place-items-center overflow-hidden bg-bench", className)}>
-      {done ? <img src={fileUrl(design.id, version.n, "thumb.png", `&a=${version.attempt}${version.stages[1].state}${version.options.colour.slice(1)}${version.paint.length ? version.paint.map((c) => c.slice(1)).join("") + (version.slice?.grams ?? "") : ""}`)} alt="" loading="lazy" className="size-full object-contain" onError={(e) => (e.currentTarget.style.visibility = "hidden")} onLoad={(e) => (e.currentTarget.style.visibility = "")} /> : <Beads version={version} className="w-1/2" />}
+      {done ? <img src={fileUrl(design.id, version.n, "thumb.png", `&a=${version.attempt}${version.scan?.revision ?? ""}${version.stages[1].state}${version.options.colour.slice(1)}${version.paint.length ? version.paint.map((c) => c.slice(1)).join("") + (version.slice?.grams ?? "") : ""}`)} alt="" loading="lazy" className="size-full object-contain" onError={(e) => (e.currentTarget.style.visibility = "hidden")} onLoad={(e) => (e.currentTarget.style.visibility = "")} /> : <Beads version={version} className="w-1/2" />}
     </span>
   );
 }
@@ -293,10 +334,11 @@ function Bead({ state, thin, fill }: { state: StageState; thin?: boolean; fill?:
   );
 }
 
-function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onPaint, onTogether }: { wide: boolean; design: Design; version: Version; job?: Job; onAngle: (i: number) => void; onColour: (c: string | null) => void; painting: boolean; onPaint: () => void; onTogether: () => void }) {
+function Panel({ scanCard, wide, design, version: v, job, onAngle, onColour, painting, onPaint, onTogether }: { scanCard: ReactNode; wide: boolean; design: Design; version: Version; job?: Job; onAngle: (i: number) => void; onColour: (c: string | null) => void; painting: boolean; onPaint: () => void; onTogether: () => void }) {
   const [print, setPrint] = useState(false);
   const [remove, setRemove] = useState(false);
   const [publish, setPublish] = useState(false);
+  const [anyway, setAnyway] = useState(false);
   const live = use((s) => (job ? s.live[job.printer] : undefined));
   const sent = use((s) => (job ? s.sending[job.id] : 0));
   const slicer = use((s) => s.tools.find((t) => t.id === "slicer")?.path);
@@ -355,6 +397,7 @@ function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onP
           </p>
         </header>
 
+        {scanCard}
         {!wide && printBar}
         <ol className="grid grid-cols-1 gap-3.5">
           {[...v.stages, okStage, printStage].map((s) => (
@@ -362,10 +405,10 @@ function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onP
           ))}
         </ol>
 
-        {v.status === "review" && (
-          <Notice title="A check still fails" text={`Plinth tried ${v.attempt} ${v.attempt === 1 ? "time" : "times"}. Look at the model, then decide. It won't print unless you approve it.`}>
+        {v.status === "review" && !v.scan?.requiresOwnerAction && (
+          <Notice title="A check still fails" text={`Plinth tried ${v.attempt} ${v.attempt === 1 ? "time" : "times"}. Look at the model${v.scan ? " and the scan audit" : ""}, then decide. It won't print unless you approve it.`}>
             <Button small look="solid" onClick={fix}>Describe a fix</Button>
-            <Button small onClick={() => attempt(() => api(`${base}/approve`, "POST", {}), "Approved. Slicing it now.")}>Approve it anyway</Button>
+            <Button small onClick={() => (v.scan ? setAnyway(true) : attempt(() => api(`${base}/approve`, "POST", {}), "Approved. Slicing it now."))}>Approve it anyway</Button>
           </Notice>
         )}
         {(v.status === "failed" || v.status === "cancelled") && (
@@ -393,6 +436,13 @@ function Panel({ wide, design, version: v, job, onAngle, onColour, painting, onP
       {!painting && wide && (approve || printBar)}
       <PrintDialog design={design} version={v} open={print} onClose={() => setPrint(false)} />
       <Publish design={design} version={v} open={publish} onClose={() => setPublish(false)} />
+      <Modal open={anyway} onClose={() => setAnyway(false)} title="Approve a model that misses the scan?">
+        <p className="mb-5 text-muted-foreground">It did not pass as a 1:1 copy. A part that has to fit something may not. The audit stays with this version.</p>
+        <div className="flex justify-end gap-2">
+          <Button onClick={() => setAnyway(false)}>Go back</Button>
+          <Button look="danger" onClick={() => { setAnyway(false); void attempt(() => api(`${base}/approve`, "POST", {}), "Approved. Slicing it now."); }}>Approve anyway</Button>
+        </div>
+      </Modal>
       <Modal open={remove} onClose={() => setRemove(false)} title={`Delete ${design.title}?`}>
         <p className="mb-5 text-muted-foreground">This deletes {design.versions.length === 1 ? "the model" : `all ${design.versions.length} versions`} and the files on this computer. It can't be undone.</p>
         <div className="flex justify-end gap-2">

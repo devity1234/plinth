@@ -8,4 +8,18 @@
     <color name="plinth_on_accent">#FFFFFF</color>
     <color name="plinth_error">#C62828</color>
     <color name="ic_launcher_bg">#181D21</color>
+
+    <!-- The scanner is always dark, like the inside of an optical comparator. -->
+    <color name="scan_bg">#0C0E12</color>
+    <color name="scan_card">#161922</color>
+    <color name="scan_card_raised">#1E2230</color>
+    <color name="scan_line">#262B38</color>
+    <color name="scan_text">#F2F4F8</color>
+    <color name="scan_muted">#8E97AB</color>
+    <color name="scan_red">#FF3B30</color>
+    <color name="scan_red_deep">#C1222F</color>
+    <color name="scan_red_wash">#33E63946</color>
+    <color name="scan_green">#10B981</color>
+    <color name="scan_amber">#F59E0B</color>
+    <color name="scan_glass">#E60C0E12</color>
 </resources>

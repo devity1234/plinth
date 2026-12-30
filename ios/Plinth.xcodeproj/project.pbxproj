@@ -174,7 +174,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Plinth;
-				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code on your computer.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan pairing codes and capture photos and depth to build 3D models of parts and spaces.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "Measure camera motion, gravity and air pressure to reject blurry scans and align 3D measurements.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To reach Plinth on your computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -198,7 +199,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Plinth;
-				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code on your computer.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan pairing codes and capture photos and depth to build 3D models of parts and spaces.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "Measure camera motion, gravity and air pressure to reject blurry scans and align 3D measurements.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To reach Plinth on your computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

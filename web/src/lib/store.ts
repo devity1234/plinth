@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import type { Choices, Connecting, Design, Job, Live, Page, Pick, Printer, Provider, Release, Settings, Tool, Totals, Version } from "./types";
+import type { Choices, Connecting, Design, Job, Live, Page, Pick, Printer, Provider, Release, ScanProgressEvent, Settings, Tool, Totals, Version } from "./types";
+import { isScanBundle } from "./zip";
 
 // ---- connection: where the engine is and the key to it
 
@@ -59,14 +60,21 @@ export async function api<T = unknown>(path: string, method = "GET", body?: unkn
   return data;
 }
 
+/** For requests that carry the key in a header and never in the address. */
+export const apiBase = () => home?.base ?? "";
+export const authHeaders = (): Record<string, string> => (home ? { Authorization: `Bearer ${home.token}` } : {});
+export const apiToken = () => home?.token ?? "";
+
 /** False on a phone or another computer, where a sign-in page could not reach Plinth. */
 export const onThisComputer = () => /^https?:\/\/(127\.0\.0\.1|localhost)\b/.test(home?.base ?? "");
 
 export const fileUrl = (d: string, n: number, name: string, extra = "") => `${home?.base}/api/files/${d}/${n}/${name}?token=${home?.token}${extra}`;
 /** Changes whenever a version is sliced again, so the browser never shows a file from before. */
-const cut = (v: Version) => `&a=${v.attempt}-${v.slice?.minutes}-${v.slice?.grams}-${v.slice?.layers}`;
+// A scan is reconstructed again without the attempt number having to move.
+const rebuilt = (v: Version) => (v.scan ? `&r=${encodeURIComponent(v.scan.revision)}` : "");
+const cut = (v: Version) => `&a=${v.attempt}-${v.slice?.minutes}-${v.slice?.grams}-${v.slice?.layers}${rebuilt(v)}`;
 /** The model, or one plate of a model in parts. */
-export const modelUrl = (d: Design, v: Version, plate?: number | null) => (plate ? fileUrl(d.id, v.n, `plates/${plate}/model.stl`, cut(v)) : fileUrl(d.id, v.n, "model.stl", `&a=${v.attempt}`));
+export const modelUrl = (d: Design, v: Version, plate?: number | null) => (plate ? fileUrl(d.id, v.n, `plates/${plate}/model.stl`, cut(v)) : fileUrl(d.id, v.n, "model.stl", `&a=${v.attempt}${rebuilt(v)}`));
 /** The painted areas. Slicing follows every change to them, so its result tells old paint from new. */
 export const paintUrl = (d: Design, v: Version, plate?: number | null) => fileUrl(d.id, v.n, plate ? `plates/${plate}/paint.json` : "paint.json", cut(v));
 /** The lines of a sliced version, or of whatever a printer is printing right now. */
@@ -130,6 +138,11 @@ type State = {
   installs: boolean;
   updating: { text?: string; error?: string };
   totals: Totals;
+  /** The latest progress of every scan heard of since loading, by scan session. */
+  activeScans: Record<string, ScanProgressEvent>;
+  /** Whether the window for sending a scan is open, and a bundle that was dropped onto Plinth. */
+  scanOpen: boolean;
+  scanFile: File | null;
 };
 
 const saved = <T,>(k: string): T | null => {
@@ -173,6 +186,9 @@ export const use = create<State>(() => ({
   installs: false,
   updating: {},
   totals: { prints: 0, minutes: 0, grams: 0 },
+  activeScans: {},
+  scanOpen: false,
+  scanFile: null,
 }));
 /** Several parts of the state at once; a screen that asks for these is not redrawn when anything else changes. */
 export const parts = <K extends keyof State>(...keys: K[]) => use(useShallow((s) => Object.fromEntries(keys.map((k) => [k, s[k]])) as { [P in K]: State[P] }));
@@ -233,7 +249,7 @@ type App = { settings: Settings; printers: Printer[]; queue: Job[]; totals: Tota
 
 async function load() {
   const s = await api<{ app: App; designs: Design[]; live: Record<string, Live>; tools: Tool[]; connecting: Connecting[]; views: string[]; computer: string; version: string; release: Release | null; installs: boolean }>("/state");
-  use.setState({ ...s.app, designs: Object.fromEntries(s.designs.map((d) => [d.id, d])), live: s.live, tools: s.tools, connecting: Object.fromEntries(s.connecting.map((c) => [c.id, c])), views: s.views, computer: s.computer, version: s.version, release: s.release, installs: s.installs, link: "open", sending: {}, installing: {}, choices: {}, fetching: false });
+  use.setState({ ...s.app, designs: Object.fromEntries(s.designs.map((d) => [d.id, d])), live: s.live, tools: s.tools, connecting: Object.fromEntries(s.connecting.map((c) => [c.id, c])), views: s.views, computer: s.computer, version: s.version, release: s.release, installs: s.installs, link: "open", sending: {}, installing: {}, choices: {}, fetching: false, activeScans: {} });
   // After an update the engine is a newer one than this page was made for.
   if (loaded && loaded !== s.version) location.reload();
   loaded = s.version;
@@ -314,7 +330,16 @@ function on(e: { type: string; data: any }) {
     case "removed":
       return use.setState((s) => {
         const { [d as string]: _, ...designs } = s.designs;
-        return { designs, view: s.view.name === "studio" && s.view.design === d ? { name: "studio" } : s.view };
+        const activeScans = Object.fromEntries(Object.entries(s.activeScans).filter(([, x]) => x.designId !== d));
+        return { designs, activeScans, view: s.view.name === "studio" && s.view.design === d ? { name: "studio" } : s.view };
+      });
+    case "scanProgress":
+      return use.setState((s) => {
+        const next = d as ScanProgressEvent, was = s.activeScans[next.id];
+        const same = was && was.runId === next.runId;
+        if (same && next.seq <= was.seq) return s;
+        // Within one run the bar never goes back.
+        return { activeScans: { ...s.activeScans, [next.id]: { ...next, percent: same ? Math.max(was.percent, next.percent) : next.percent, previewRevision: next.previewRevision ?? (same ? was.previewRevision : null) } } };
       });
     case "live":
       return use.setState((s) => ({ live: { ...s.live, [d.id]: d.live } }));
@@ -395,6 +420,9 @@ export async function takeFiles(files: File[]) {
       const v = use.getState().view;
       if (v.name !== "studio") go({ name: "studio" });
       focusComposer();
+    } else if (/\.zip$/i.test(f.name) && (await isScanBundle(f))) {
+      // A scan goes through its own door, which checks it as a scan.
+      use.setState({ scanOpen: true, scanFile: f });
     } else if (/\.(stl|obj|3mf|zip)$/i.test(f.name)) {
       const form = new FormData();
       const { pick } = use.getState();

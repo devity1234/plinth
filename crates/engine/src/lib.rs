@@ -1,6 +1,8 @@
 //! Plinth's engine: everything except the window.
 
 pub mod agents;
+pub mod audit;
+pub mod scan;
 pub mod backup;
 pub mod bvh;
 pub mod checks;
@@ -80,6 +82,7 @@ pub async fn start(dir: PathBuf, port: u16) -> Result<Running> {
     tokio::spawn(async move { leaving.run_until_cancelled(async { axum::serve(local, r).await }).await });
     let (leaving, doors) = (app.leaving.clone(), remote(app.clone(), router, port));
     tokio::spawn(async move { leaving.run_until_cancelled(doors).await });
+    tokio::spawn(scan_listener(app.clone()));
     tokio::spawn(queue::run(app.clone()));
     tokio::spawn(updates::run(app.clone()));
     tokio::spawn(notify::run(app.clone()));
@@ -156,5 +159,36 @@ async fn remote(app: store::Shared, router: Router, port: u16) {
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+/// Loopback upstream for a TLS terminator preserving the configured HTTPS Host.
+/// Never forward the desktop listener or trust proxy-supplied identity headers.
+pub async fn scan_listener(app: store::Shared) {
+    let port = std::env::var("PLINTH_SCAN_PORT")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(7338);
+    let mut task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut sweep = tokio::time::interval(std::time::Duration::from_secs(60));
+    loop {
+        let s = app.settings();
+        if s.remote && s.web_scan_enabled && scan::http::origin(&s).is_some() {
+            if task.as_ref().is_none_or(|t| t.is_finished()) {
+                if let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    let router = scan::http::router(app.clone(), true).into_make_service_with_connect_info::<SocketAddr>();
+                    task = Some(tokio::spawn(async move {
+                        let _ = axum::serve(listener, router).await;
+                    }));
+                }
+            }
+        } else if let Some(t) = task.take() {
+            t.abort();
+        }
+        tokio::select! {
+            _=app.leaving.cancelled()=>{if let Some(t)=task{t.abort();}return}
+            _=sweep.tick()=>app.scans.prune(&app),
+            _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}
+        }
     }
 }

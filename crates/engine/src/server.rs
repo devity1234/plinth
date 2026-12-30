@@ -95,7 +95,8 @@ pub fn router(app: Shared) -> Router {
         .nest("/api", api)
         .fallback(ui)
         .layer(DefaultBodyLimit::max(512 << 20))
-        .with_state(app)
+        .with_state(app.clone())
+        .merge(crate::scan::http::router(app,false))
 }
 
 /// Every call needs the token. Pictures, downloads and the event stream cannot send headers, so they carry it in the
@@ -120,7 +121,7 @@ fn welcome(app: &App, from: std::net::SocketAddr) -> bool {
     from.ip().is_loopback() || app.settings().remote
 }
 
-async fn ui(uri: Uri) -> Response {
+pub(crate) async fn ui(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let (name, f) = match Ui::get(path) {
         Some(f) => (path, Some(f)),
@@ -195,12 +196,14 @@ async fn settings(State(app): S, ConnectInfo(from): ConnectInfo<std::net::Socket
     let mut now = serde_json::to_value(app.settings())?;
     for (k, v) in change.as_object().context("expected settings")? {
         // These name programs that Plinth will run here, so only someone sitting here gets to say which.
-        if k.ends_with("Path") && now[k] != *v && !from.ip().is_loopback() {
+        if (k.ends_with("Path") || k.starts_with("webScan")) && now[k] != *v && !from.ip().is_loopback() {
             bail_with("Change this on the computer itself")?;
         }
         now[k] = v.clone();
     }
     let new: Settings = serde_json::from_value(now).context("That setting is not valid")?;
+    if new.web_scan_enabled && crate::scan::http::origin(&new).is_none() { bail_with("Set a valid HTTPS scan origin first")?; }
+    if !new.remote || !new.web_scan_enabled || new.web_scan_origin != app.settings().web_scan_origin { app.scans.revoke(); }
     let started = new.autostart;
     if app.change(|a| std::mem::replace(&mut a.settings, new)).autostart != started {
         app.emit("autostart", started);
@@ -226,6 +229,7 @@ async fn pair_anew(State(app): S, ConnectInfo(from): ConnectInfo<std::net::Socke
     }
     app.change(|a| a.phone_token = uuid::Uuid::new_v4().simple().to_string());
     // Wakes up every connection, so the old ones notice.
+    app.scans.revoke();
     app.emit("paired-anew", ());
     done()
 }
@@ -411,7 +415,21 @@ async fn create(State(app): S, Json(c): Json<Create>) -> Answer {
             let options = starting_options(&app, c.print_on.as_deref(), c.options, Some(&old.options));
             let mut v = pipeline::blank_version(n, prompt, if f.remix { Kind::Remix } else { Kind::Edit }, engine, Some(c.pick), options);
             v.images = save_images(&app, &id, n, &c.images)?;
-            v.auto_print = c.print_on;
+            v.scan = old.scan.clone();
+            if let Some(s) = &mut v.scan {
+                if s.requires_owner_action {
+                    bail_with("Approve this scan before editing")?;
+                }
+                s.audit_summary = None;
+                if f.remix {
+                    crate::scan::copy_reference(&app, &src.id, &id, s)?;
+                    // An explicit paired remix has its own authorization and no private capture files.
+                    s.session_id = uuid::Uuid::new_v4().simple().to_string();
+                    s.shared = false;
+                }
+            } else {
+                v.auto_print = c.print_on;
+            }
             pipeline::inherit(&app, (&src.id, old.n), (&id, n))?;
             if f.remix {
                 let origin = Origin { design: src.id.clone(), version: old.n, title: src.title.clone() };
@@ -497,6 +515,7 @@ struct Approve {
 /// The user has seen the model and wants it. Nothing gets into a queue without passing here once.
 async fn approve(State(app): S, Path((id, n)): Path<(String, u32)>, Json(a): Json<Approve>) -> Answer {
     let v = idle(&app, &id, n)?;
+    crate::scan::ensure_printable(&app,&id,&v)?;
     if v.stats.is_none() || !app.folder(&id, n).join("model.stl").is_file() {
         bail_with("There is no finished model to approve")?;
     }
@@ -581,6 +600,8 @@ async fn resize(State(app): S, Path((id, n)): Path<(String, u32)>, Json(values):
 /// The same script once more, for something other than its words. The caller changes what is different.
 fn rebuilt(old: &Version, why: String) -> Version {
     let mut v = pipeline::blank_version(0, why, Kind::Resize, old.engine, old.pick.clone(), old.options.clone());
+    v.scan = old.scan.clone();
+    if let Some(s) = &mut v.scan { s.audit_summary = None; }
     (v.parent, v.notes, v.params) = (Some(old.n), old.notes.clone(), old.params.clone());
     v
 }
@@ -620,6 +641,7 @@ fn idle(app: &App, id: &str, n: u32) -> Result<Version> {
 
 /// Slices again with other settings. An unapproved model stays unapproved.
 async fn reslice(State(app): S, Path((id, n)): Path<(String, u32)>, Json(o): Json<Option<SliceOptions>>) -> Answer {
+    crate::scan::ensure_printable(&app,&id,&idle(&app,&id,n)?)?;
     if !app.folder(&id, n).join("model.stl").is_file() || idle(&app, &id, n)?.stats.is_none() {
         bail_with("There is no finished model to slice")?;
     }

@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:ignore="Overdraw"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/scan_bg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+        <studio.plinth.scan.PrecisionCubeView
+            android:id="@+id/finishCube"
+            android:layout_width="200dp"
+            android:layout_height="200dp"
+            android:contentDescription="@string/scan_cube" />
+
+        <TextView
+            android:id="@+id/finishTitle"
+            style="@style/Scan.Text.Title"
+            android:layout_width="match_parent"
+            android:layout_marginTop="12dp"
+            android:accessibilityLiveRegion="polite"
+            android:gravity="center"
+            android:text="@string/scan_finishing" />
+
+        <TextView
+            android:id="@+id/finishPercent"
+            style="@style/Scan.Text.Figure"
+            android:layout_marginTop="10dp"
+            android:textSize="52sp" />
+
+        <com.google.android.material.progressindicator.LinearProgressIndicator
+            android:id="@+id/finishProgress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:contentDescription="@string/scan_finishing"
+            android:max="100"
+            app:indicatorColor="@color/scan_red"
+            app:trackColor="@color/scan_line"
+            app:indicatorTrackGapSize="0dp"
+            app:trackCornerRadius="3dp"
+            app:trackStopIndicatorSize="0dp"
+            app:trackThickness="6dp" />
+
+        <TextView
+            android:id="@+id/finishDetail"
+            style="@style/Scan.Text.Muted"
+            android:layout_width="match_parent"
+            android:layout_marginTop="10dp"
+            android:fontFeatureSettings="tnum"
+            android:gravity="center"
+            android:maxLines="3" />
+
+        <LinearLayout
+            style="@style/Scan.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp">
+
+            <TextView
+                android:id="@+id/phaseBundle"
+                style="@style/Scan.Text"
+                android:layout_width="match_parent"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
+                android:drawablePadding="12dp"
+                android:text="@string/scan_phase_bundle" />
+
+            <TextView
+                android:id="@+id/phaseUpload"
+                style="@style/Scan.Text"
+                android:layout_width="match_parent"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
+                android:drawablePadding="12dp"
+                android:text="@string/scan_phase_upload" />
+
+            <TextView
+                android:id="@+id/phaseFusion"
+                style="@style/Scan.Text"
+                android:layout_width="match_parent"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
+                android:drawablePadding="12dp"
+                android:text="@string/scan_phase_fusion" />
+
+            <TextView
+                android:id="@+id/phaseCleanup"
+                style="@style/Scan.Text"
+                android:layout_width="match_parent"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
+                android:drawablePadding="12dp"
+                android:text="@string/scan_phase_cleanup" />
+
+            <TextView
+                android:id="@+id/phaseAudit"
+                style="@style/Scan.Text"
+                android:layout_width="match_parent"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
+                android:drawablePadding="12dp"
+                android:text="@string/scan_phase_audit" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/finishError"
+            style="@style/Scan.Text"
+            android:layout_width="match_parent"
+            android:layout_marginTop="14dp"
+            android:gravity="center"
+            android:textColor="@color/scan_amber"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/finishOpen"
+            style="@style/Scan.Button"
+            android:layout_width="match_parent"
+            android:layout_marginTop="18dp"
+            android:text="@string/scan_open_plinth"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/finishRetry"
+            style="@style/Scan.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_marginTop="10dp"
+            android:text="@string/scan_retry"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/finishDone"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="6dp"
+            android:text="@string/scan_done"
+            android:textColor="@color/scan_muted" />
+    </LinearLayout>
+</ScrollView>

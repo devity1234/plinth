@@ -116,7 +116,7 @@ export function Select({ value, options, onChange, label, format = (x) => x, cla
 
 export function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
-    <Sw.Root checked={on} onCheckedChange={onChange} aria-label={label} className="relative h-[22px] w-9 shrink-0 rounded-full bg-[color-mix(in_srgb,var(--foreground)_24%,transparent)] transition-colors duration-200 data-checked:bg-good">
+    <Sw.Root checked={on} onCheckedChange={onChange} aria-label={label} className="relative inline-block h-[22px] w-9 shrink-0 align-middle rounded-full bg-[color-mix(in_srgb,var(--foreground)_24%,transparent)] transition-colors duration-200 data-checked:bg-good">
       <Sw.Thumb className="block size-[18px] translate-x-0.5 rounded-full bg-white shadow transition-transform duration-200 ease-drawer data-checked:translate-x-4" />
     </Sw.Root>
   );

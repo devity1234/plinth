@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { Heatmap } from "./lib/heatmap";
 import { use } from "./lib/store";
 import type { PaintFile } from "./paint";
 import { Scene, type Brush, type Guide, type Moment } from "./studio-scene";
@@ -24,9 +25,19 @@ type Props = {
   brush?: Brush | null;
   scene?: RefObject<Scene | null>;
   guide?: Guide | null;
+  /** How the model file is fetched, for a scan preview that takes the key in a header. */
+  headers?: Record<string, string>;
+  /** Work out the hash of the model, which a heatmap is matched by. */
+  digest?: boolean;
+  heatmap?: Heatmap | null;
+  onHeat?: (state: "on" | "mismatch" | null) => void;
+  /** The raw scan to draw over the model. */
+  reference?: { url: string; headers?: Record<string, string> } | null;
+  /** A point the audit points at, in the model file's millimetres. */
+  mark?: [number, number, number] | null;
 };
 
-export default function Viewer({ url, colour, plate, built = 1, print = null, tools = null, moment = null, onPlay, angle = null, lift = 0, paint = null, brush = null, scene: given, guide = null }: Props) {
+export default function Viewer({ url, colour, plate, built = 1, print = null, tools = null, moment = null, onPlay, angle = null, lift = 0, paint = null, brush = null, scene: given, guide = null, headers, digest, heatmap = null, onHeat, reference = null, mark = null }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const own = useRef<Scene | null>(null);
   /** The model whose paint is on screen. */
@@ -54,9 +65,14 @@ export default function Viewer({ url, colour, plate, built = 1, print = null, to
   useEffect(() => {
     let current = true;
     setProblem("");
-    scene.current?.load(url).catch(() => current && setProblem("The model could not be loaded"));
+    scene.current?.load(url, { headers, digest }).catch(() => current && setProblem("The model could not be loaded"));
     return () => void (current = false);
-  }, [url]);
+  }, [url, digest]);
+  // Ahead of the heatmap, so the first answer is heard.
+  useEffect(() => void (scene.current && (scene.current.onHeat = onHeat)), [onHeat]);
+  useEffect(() => scene.current?.setHeatmap(heatmap), [heatmap]);
+  useEffect(() => scene.current?.setReference(reference?.url ?? null, reference?.headers), [reference?.url]);
+  useEffect(() => scene.current?.setMark(mark), [mark]);
   useEffect(() => {
     let current = true;
     // Paint of another model never shows on this one. The same model sliced again keeps its paint until the new one is here.
