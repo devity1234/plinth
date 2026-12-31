@@ -47,6 +47,8 @@ struct ScanView: View {
             sendAfterSave = false
             if phase == .saved { coordinator.upload() }
         }
+        // A failed build waits for the user, so the screen may sleep again.
+        .onChange(of: coordinator.canRetryReconstruction) { _ in stayAwake(coordinator.phase) }
     }
 
     @ViewBuilder private var screen: some View {
@@ -78,10 +80,13 @@ struct ScanView: View {
     @ViewBuilder private func page(_ sheet: ScanSheet) -> some View {
         switch sheet {
         case .modes:
-            ScanModeSheet(coordinator: coordinator) {
-                afterSheet = { coordinator.start() }
+            ScanStartSheet(coordinator: coordinator, pick: { mode in
+                afterSheet = { coordinator.startQuick(mode: mode) }
                 self.sheet = nil
-            }
+            }, tips: {
+                afterSheet = { self.sheet = .tips }
+                self.sheet = nil
+            })
         case .tips:
             ScanSheetPage(title: "Scanning tips") { ScanTipsView() }
         case .destination:
@@ -131,6 +136,7 @@ struct ScanView: View {
     }
 
     private func stayAwake(_ phase: ScanCoordinator.Phase) {
-        UIApplication.shared.isIdleTimerDisabled = [.capturing, .reconstructing, .saving, .uploading, .processing].contains(phase)
+        UIApplication.shared.isIdleTimerDisabled = !coordinator.canRetryReconstruction
+            && [.capturing, .reconstructing, .saving, .uploading, .processing].contains(phase)
     }
 }

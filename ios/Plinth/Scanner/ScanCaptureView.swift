@@ -1,34 +1,49 @@
+import ARKit
+import SceneKit
 import SwiftUI
 
-/// The live camera with everything that helps to get a complete scan.
+/// The live camera, full screen. Only the top bar and the bottom controls take touches, so
+/// Object Capture's box handles and dial work everywhere else.
 struct ScanCaptureView: View {
     @ObservedObject var coordinator: ScanCoordinator
     let close: () -> Void
     let reset: () -> Void
     @State private var flipping = false
+    /// Guided capture only: look at what has been scanned so far.
+    @State private var showCloud = false
+    /// Live LiDAR only: points instead of the mesh.
+    @State private var showPoints = false
 
     /// Object Capture brings its own camera view and its own steps.
     private var guided: Bool { coordinator.guidedPreview != nil }
+    private var state: String { coordinator.guidedState }
     private var telemetry: SensorTelemetry { coordinator.telemetry }
     private var percent: Int { Int(coordinator.coveragePct) }
+    private var canShowCloud: Bool { guided && state == "capturing" && coordinator.pointCloudPreview != nil }
+    private var liveMesh: Bool { !guided && coordinator.macroSession == nil && coordinator.arSession != nil }
 
     var body: some View {
         ZStack {
             viewport.ignoresSafeArea()
+            if showCloud && canShowCloud, let cloud = coordinator.pointCloudPreview {
+                cloud.background(Color.black).ignoresSafeArea()
+            }
             VStack(spacing: 8) {
-                top
+                topBar
+                if liveMesh { surfaceToggle }
                 Spacer(minLength: 0)
-                aids
-                sensors
-                coach
-                controls
+                hintPill
+                controls.frame(maxWidth: 420)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .frame(maxWidth: 640)
         }
         .alert("Flip the part", isPresented: $flipping) {
-            Button("It is flipped") { coordinator.beginNewScanPass(afterFlip: true) }
+            Button("It is flipped") {
+                showCloud = false
+                coordinator.beginNewScanPass(afterFlip: true)
+            }
             Button("Not yet", role: .cancel) {}
         } message: {
             Text("Turn it over on the same stable spot so the underside faces up.")
@@ -41,253 +56,271 @@ struct ScanCaptureView: View {
         } else if let macro = coordinator.macroSession {
             ScanCameraPreview(session: macro)
         } else {
-            PointCloudRenderer(surface: coordinator.surface, display: coordinator.display, session: coordinator.arSession)
+            ZStack {
+                PointCloudRenderer(surface: coordinator.surface, display: .wireframe, session: coordinator.arSession)
+                // Laid over the mesh view, so the mesh is still complete on the way back.
+                if showPoints, let session = coordinator.arSession {
+                    ScanLivePoints(session: session)
+                }
+            }
         }
     }
 
-    // MARK: Progress
+    // MARK: Top bar
 
-    private var top: some View {
-        VStack(spacing: 8) {
-            ScanHeader(title: "\(coordinator.mode.scanShort) · \(coordinator.flipped ? "Flipped, pass 2" : "Pass 1")", close: close) {
+    private var topBar: some View {
+        HStack(alignment: .top, spacing: 8) {
+            HStack(spacing: 8) {
+                ScanIconButton(icon: "xmark", label: "Close", action: close)
                 ScanIconButton(icon: "arrow.counterclockwise", label: "Start over", action: reset)
             }
-            VStack(spacing: 8) {
-                HStack(alignment: .firstTextBaseline) {
+            .frame(width: 96, alignment: .leading)
+            progressPill
+                .frame(maxWidth: .infinity)
+                .allowsHitTesting(false)
+            // Same width as the left side, so the pill stays in the middle.
+            ZStack(alignment: .trailing) {
+                Color.clear.frame(height: 44)
+                if canShowCloud { cloudButton }
+            }
+            .frame(width: 96)
+        }
+    }
+
+    private var cloudButton: some View {
+        Button { showCloud.toggle() } label: {
+            Text("3D")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(showCloud ? .white : ScanTheme.text)
+                .frame(width: 44, height: 44)
+                .background(showCloud ? ScanTheme.accent : Color.clear, in: Circle())
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(ScanTheme.line))
+        }
+        .buttonStyle(ScanPressStyle())
+        .accessibilityLabel(showCloud ? "Back to the camera" : "Show what you scanned so far")
+        .accessibilityAddTraits(showCloud ? .isSelected : [])
+    }
+
+    private var progressPill: some View {
+        VStack(spacing: 4) {
+            // A macro scan is a single view, so it has no percentage.
+            if coordinator.mode != .macro {
+                HStack(spacing: 8) {
                     Text("\(percent)%")
-                        .font(.system(size: 30, weight: .bold).monospacedDigit())
+                        .font(.headline.monospacedDigit())
                         .foregroundColor(ScanTheme.text)
-                    Text("complete").font(.caption).foregroundColor(ScanTheme.muted)
-                    Spacer()
-                    Text(counter)
-                        .font(.caption.monospacedDigit())
-                        .foregroundColor(ScanTheme.muted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-                ScanProgressBar(value: coordinator.coveragePct, color: percent >= 90 ? ScanTheme.emerald : ScanTheme.accent)
-                if guided {
-                    Text("Size is measured when the model is built.")
-                        .font(.caption2)
-                        .foregroundColor(ScanTheme.muted)
-                } else {
-                    ScanDimensions(size: coordinator.dimensionsMm, mode: coordinator.mode)
+                    ScanProgressBar(value: coordinator.coveragePct,
+                                    color: percent >= 90 ? ScanTheme.emerald : ScanTheme.accent, height: 5)
+                        .frame(maxWidth: 110)
                 }
             }
-            .padding(12)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(ScanTheme.line))
-            if !guided { styles }
+            Text(subtitle)
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(ScanTheme.muted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .frame(minHeight: 44)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(ScanTheme.line))
     }
 
-    private var counter: String {
+    private var subtitle: String {
         let shots = ScanTheme.count(telemetry.acceptedKeyframes)
-        return guided ? "\(shots) photos" : "\(shots) keyframes · \(ScanTheme.count(telemetry.pointCount)) pts"
+        if guided { return "\(shots) photos" }
+        if coordinator.mode == .macro { return telemetry.acceptedKeyframes > 0 ? "Sharp frame saved" : "Macro scan" }
+        return String(format: "%.2f m²", coordinator.scannedAreaSqM) + " · \(shots) frames"
     }
 
-    private var styles: some View {
+    private var surfaceToggle: some View {
         HStack(spacing: 2) {
-            style("RGB Points", .rgb)
-            style("Confidence", .confidence)
-            style("Mesh", .wireframe)
+            surfaceChoice("Mesh", points: false)
+            surfaceChoice("Points", points: true)
         }
-        .padding(3)
+        .padding(2)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(ScanTheme.line))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("What you scanned so far")
     }
 
-    private func style(_ name: String, _ value: ScanDisplay) -> some View {
-        let selected = coordinator.display == value
-        return Button { coordinator.display = value } label: {
+    private func surfaceChoice(_ name: String, points: Bool) -> some View {
+        let selected = showPoints == points
+        return Button { showPoints = points } label: {
             Text(name)
-                .font(.caption.weight(.semibold))
-                .foregroundColor(selected ? .white : ScanTheme.muted)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(selected ? ScanTheme.text : ScanTheme.muted)
                 .padding(.horizontal, 12)
-                .frame(minHeight: 30)
-                .background(selected ? ScanTheme.accent : Color.clear, in: Capsule())
+                .frame(minHeight: 28)
+                .background(selected ? ScanTheme.line : Color.clear, in: Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(ScanPressStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    // MARK: Aids
+    // MARK: Hint
 
-    private var aids: some View {
-        HStack(alignment: .bottom) {
-            // A macro scan is one view, so there is nothing to go round. Guided capture only
-            // reports camera positions on newer systems, so its radar waits for the first one.
-            if coordinator.mode != .macro && (!guided || coordinator.coverage.guidance != nil) {
-                ScanCoverageRadar(coverage: coordinator.coverage)
+    private var hintPill: some View {
+        Text(hint)
+            .font(.footnote.weight(.semibold))
+            .foregroundColor(ScanTheme.text)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 36)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(ScanTheme.line))
+            .allowsHitTesting(false)
+    }
+
+    private var hot: Bool { telemetry.thermalState == .serious || telemetry.thermalState == .critical }
+
+    private var hint: String {
+        if guided { return guidedHint }
+        if let warning = coordinator.coach.warnings.first { return short(warning) }
+        if hot { return "Phone is hot. Finish soon" }
+        if coordinator.mode == .macro {
+            return telemetry.acceptedKeyframes > 0 ? "Got it. Tap Finish scan" : "Hold 175–300 mm from the part"
+        }
+        if let direction = coordinator.coverage.guidance?.direction { return direction }
+        return coordinator.mode == .area ? "Sweep slowly across the area" : "Walk slowly around the part"
+    }
+
+    private var guidedHint: String {
+        switch state {
+        case "ready": return warning ?? "Point at the part, then tap Detect"
+        case "detecting": return warning ?? "Adjust box, then tap Start"
+        case "capturing":
+            if coordinator.passComplete {
+                return coordinator.canFlip ? "Pass complete. Finish or Flip" : "Pass complete. Finish or scan again"
             }
-            Spacer(minLength: 0)
-            if coordinator.macroSession != nil {
-                VStack(spacing: 4) {
-                    ScanCaption("Scanned so far")
-                    PointCloudRenderer(surface: coordinator.surface, display: coordinator.display)
-                        .frame(width: 136, height: 136)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .padding(8)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ScanTheme.line))
-            }
+            if let warning = warning { return warning }
+            if hot { return "Phone is hot. Finish soon" }
+            return "Walk slowly around the part"
+        case "finishing", "completed": return "Finishing capture"
+        default: return state.hasPrefix("failed") ? "Camera stopped. Start over" : "Starting the camera"
         }
     }
 
-    private var sensors: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                depthPill
-                motionPill
-                lightPill
-                heatPill
-                trackingPill
-                ScanPill(icon: "arrow.triangle.2.circlepath", text: coordinator.flipped ? "Pass 2" : "Pass 1",
-                         color: coordinator.flipped ? ScanTheme.emerald : ScanTheme.muted)
-            }
-        }
+    /// Object Capture reports its hints as short code names, in no particular order.
+    private var warning: String? {
+        let known: [(String, String)] = [
+            ("movingTooFast", "Move more slowly"),
+            ("environmentTooDark", "Add more light"),
+            ("environmentLowLight", "Add more light"),
+            ("objectTooClose", "Move farther away"),
+            ("objectTooFar", "Move closer"),
+            ("outOfFieldOfView", "Keep the part in view"),
+        ]
+        return known.first { coordinator.coach.warnings.contains($0.0) }?.1
     }
 
-    private var started: Bool { telemetry.timeUs > 0 || telemetry.acceptedKeyframes > 0 }
-
-    private func warns(_ names: String...) -> Bool {
-        names.contains { coordinator.coach.warnings.contains($0) }
-    }
-
-    private var depthPill: ScanPill {
-        let distance = telemetry.depthMedianMm.map { " \(Int($0)) mm" } ?? ""
-        if guided {
-            return ScanPill(icon: "cube.transparent", text: "Object Capture",
-                            color: coordinator.guidedState == "capturing" ? ScanTheme.emerald : ScanTheme.muted)
-        }
-        if coordinator.mode == .macro && coordinator.macroSession != nil {
-            return ScanPill(icon: "faceid", text: "TrueDepth" + distance, color: started ? ScanTheme.emerald : ScanTheme.muted)
-        }
-        #if targetEnvironment(simulator)
-        return ScanPill(icon: "dot.radiowaves.left.and.right", text: "Demo depth", color: ScanTheme.emerald)
-        #else
-        return ScanPill(icon: "dot.radiowaves.left.and.right", text: telemetry.lidarActive ? "LiDAR" + distance : "No depth",
-                        color: telemetry.lidarActive ? ScanTheme.emerald : ScanTheme.amber)
-        #endif
-    }
-
-    private var motionPill: ScanPill {
-        if !started { return ScanPill(icon: "gyroscope", text: "Motion —") }
-        let steady = guided ? !warns("movingTooFast") : telemetry.stable
-        return ScanPill(icon: "gyroscope", text: steady ? "Steady" : "Slow down", color: steady ? ScanTheme.emerald : ScanTheme.amber)
-    }
-
-    private var lightPill: ScanPill {
-        if telemetry.glare { return ScanPill(icon: "sun.max", text: "Glare", color: ScanTheme.amber) }
-        // ARKit reports about 1000 in a well lit room.
-        if warns("environmentLowLight", "environmentTooDark") || (telemetry.lightIntensity ?? 1000) < 300 {
-            return ScanPill(icon: "lightbulb", text: "Low light", color: ScanTheme.amber)
-        }
-        return ScanPill(icon: "sun.max", text: "Light OK", color: started ? ScanTheme.emerald : ScanTheme.muted)
-    }
-
-    private var heatPill: ScanPill {
-        let icon = "thermometer.medium"
-        switch telemetry.thermalState {
-        case .nominal: return ScanPill(icon: icon, text: "Cool", color: ScanTheme.emerald)
-        case .fair: return ScanPill(icon: icon, text: "Warm")
-        case .serious: return ScanPill(icon: icon, text: "Hot", color: ScanTheme.amber)
-        case .critical: return ScanPill(icon: icon, text: "Overheating", color: ScanTheme.accent)
-        @unknown default: return ScanPill(icon: icon, text: "Heat unknown")
-        }
-    }
-
-    private var trackingPill: ScanPill {
-        if !started { return ScanPill(icon: "scope", text: "Starting") }
-        switch telemetry.tracking {
-        case .normal: return ScanPill(icon: "scope", text: "Tracking", color: ScanTheme.emerald)
-        case .limited: return ScanPill(icon: "scope", text: "Limited", color: ScanTheme.amber)
-        case .lost: return ScanPill(icon: "scope", text: "Lost", color: ScanTheme.accent)
-        case .unposed: return ScanPill(icon: "scope", text: "Single view")
-        }
-    }
-
-    // MARK: Coach
-
-    private var tip: String {
-        if guided {
-            if coordinator.guidedState == "ready" { return "Point at the part, then tap Detect part." }
-            if coordinator.guidedState == "detecting" { return "Fit the box around the part, then start the capture." }
-        }
-        return coordinator.coach.coachingTip
-    }
-
-    /// Object Capture reports its hints as short code names.
-    private func readable(_ warning: String) -> String {
-        switch warning {
-        case "objectTooClose": return "Move farther away."
-        case "objectTooFar": return "Move closer."
-        case "movingTooFast": return "Move more slowly."
-        case "environmentLowLight", "environmentTooDark": return "Add more light."
-        case "outOfFieldOfView": return "Keep the part in view."
-        case "objectNotFlippable": return "This part has too little detail to flip."
-        case "objectNotDetected": return "No part found yet."
-        case "overCapturing": return "Enough photos here. Move on."
-        default: return warning
-        }
-    }
-
-    private var coach: some View {
-        let ai = coordinator.coach.source != "local"
-        return HStack(alignment: .top, spacing: 10) {
-            Label(ai ? "AI" : "Local", systemImage: ai ? "sparkles" : "scope")
-                .font(.caption2.weight(.bold))
-                .padding(.horizontal, 8)
-                .frame(minHeight: 22)
-                .background((ai ? ScanTheme.accent : ScanTheme.line), in: Capsule())
-                .foregroundColor(.white)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(tip).font(.footnote.weight(.medium)).foregroundColor(ScanTheme.text)
-                if let warning = coordinator.coach.warnings.first {
-                    Text(readable(warning)).font(.caption).foregroundColor(ScanTheme.amber)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ScanTheme.line))
+    private func short(_ warning: String) -> String {
+        warning.hasSuffix(".") ? String(warning.dropLast()) : warning
     }
 
     // MARK: Controls
 
     @ViewBuilder private var controls: some View {
         if guided {
-            switch coordinator.guidedState {
+            switch state {
             case "ready":
                 Button("Detect part") { coordinator.startDetecting() }.buttonStyle(ScanButtonStyle())
             case "detecting":
-                Button("Start capture") { coordinator.startCapturing() }.buttonStyle(ScanButtonStyle())
-            case "capturing", "finishing", "completed":
                 HStack(spacing: 8) {
-                    Button("Next pass") { coordinator.beginNewScanPass() }
-                        .buttonStyle(ScanButtonStyle(primary: false))
-                        .disabled(!coordinator.passComplete)
-                    Button { flipping = true } label: { Label("Flip Object", systemImage: "arrow.triangle.2.circlepath") }
-                        .buttonStyle(ScanButtonStyle(primary: false))
-                        .disabled(!coordinator.passComplete || !coordinator.canFlip)
+                    Button("Reset box") { coordinator.resetDetection() }.buttonStyle(ScanChipStyle())
+                    Button("Start capture") { coordinator.startCapturing() }.buttonStyle(ScanButtonStyle())
                 }
-                finish(ready: true)
+            case "capturing":
+                VStack(spacing: 8) {
+                    if coordinator.passComplete { passButtons }
+                    Button("Finish") { coordinator.finish() }
+                        .buttonStyle(ScanButtonStyle())
+                        .disabled(!coordinator.canFinish)
+                }
+            case "finishing", "completed":
+                Button("Finishing…") {}.buttonStyle(ScanButtonStyle()).disabled(true)
             default:
-                Button("Starting the camera…") {}.buttonStyle(ScanButtonStyle()).disabled(true)
+                if state.hasPrefix("failed") {
+                    Button("Start over", action: reset).buttonStyle(ScanButtonStyle())
+                } else {
+                    Button("Starting the camera…") {}.buttonStyle(ScanButtonStyle()).disabled(true)
+                }
             }
         } else {
-            finish(ready: telemetry.acceptedKeyframes > 0 || !coordinator.surface.triangles.isEmpty)
+            Button("Finish scan") { coordinator.finish() }
+                .buttonStyle(ScanButtonStyle())
+                .disabled(!coordinator.canFinish)
         }
     }
 
-    private func finish(ready: Bool) -> some View {
-        Button("Finish Scan") { coordinator.finish() }
-            .buttonStyle(ScanButtonStyle())
-            .disabled(!ready)
+    private var passButtons: some View {
+        HStack(spacing: 8) {
+            if coordinator.canFlip {
+                Button { flipping = true } label: { Label("Flip", systemImage: "arrow.triangle.2.circlepath") }
+                    .buttonStyle(ScanChipStyle())
+            }
+            Button {
+                showCloud = false
+                coordinator.beginNewScanPass()
+            } label: {
+                Label("Next pass", systemImage: "arrow.forward")
+            }
+            .buttonStyle(ScanChipStyle())
+        }
+    }
+}
+
+/// The live LiDAR surface drawn as its measured points over the camera.
+/// The shared renderer only draws the live surface as a mesh.
+struct ScanLivePoints: UIViewRepresentable {
+    let session: ARSession
+
+    func makeCoordinator() -> ScanPointDelegate { ScanPointDelegate() }
+
+    func makeUIView(context: Context) -> ARSCNView {
+        let view = ARSCNView(frame: .zero)
+        view.delegate = context.coordinator
+        view.session = session
+        view.automaticallyUpdatesLighting = false
+        view.preferredFramesPerSecond = 30
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: ARSCNView, context: Context) {}
+}
+
+/// SceneKit calls this on its own thread. It only touches the node it is given.
+final class ScanPointDelegate: NSObject, ARSCNViewDelegate {
+    func renderer(_ renderer: SCNSceneRenderer, didAdd node: SCNNode, for anchor: ARAnchor) {
+        draw(anchor, on: node)
+    }
+
+    func renderer(_ renderer: SCNSceneRenderer, didUpdate node: SCNNode, for anchor: ARAnchor) {
+        draw(anchor, on: node)
+    }
+
+    private func draw(_ anchor: ARAnchor, on node: SCNNode) {
+        guard let mesh = anchor as? ARMeshAnchor else { return }
+        let data = mesh.geometry.vertices
+        guard data.count > 0 else {
+            node.geometry = nil
+            return
+        }
+        let vertices = SCNGeometrySource(buffer: data.buffer, vertexFormat: data.format, semantic: .vertex,
+                                         vertexCount: data.count, dataOffset: data.offset, dataStride: data.stride)
+        let dots = SCNGeometryElement(indices: Array(UInt32(0)..<UInt32(data.count)), primitiveType: .point)
+        dots.pointSize = 0.004
+        dots.minimumPointScreenSpaceRadius = 1.5
+        dots.maximumPointScreenSpaceRadius = 5
+        let geometry = SCNGeometry(sources: [vertices], elements: [dots])
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = UIColor(red: 0.36, green: 1, blue: 0.9, alpha: 1)
+        geometry.materials = [material]
+        node.geometry = geometry
     }
 }

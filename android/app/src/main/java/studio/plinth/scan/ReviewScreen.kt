@@ -104,7 +104,7 @@ internal class ReviewScreen(
         if (!resumed) model.onPause()
 
         fun click(id: Int, act: () -> Unit) = root.findViewById<View>(id).setOnClickListener { act() }
-        click(R.id.reviewBack) { activity.show(HomeScreen(activity)) }
+        click(R.id.reviewBack) { back() }
         click(R.id.reviewDelete) { delete() }
         click(R.id.viewRgb) { colors(false) }
         click(R.id.viewConfidence) { colors(true) }
@@ -156,6 +156,8 @@ internal class ReviewScreen(
     override fun targetChanged() {
         if (view == null) return
         activity.showTarget(find(R.id.targetIcon), find(R.id.targetName))
+        find<MaterialButton>(R.id.reviewSend).setText(
+            if (activity.target == null) R.string.scan_choose_target else R.string.scan_send)
     }
 
     private fun colors(on: Boolean) {
@@ -237,6 +239,7 @@ internal class ReviewScreen(
 
     private fun send() {
         val current = scan ?: return
+        val target = activity.target ?: return activity.chooseTarget()
         var fit: Fit? = null
         if (goal == BuildGoal.BUILD_AROUND) {
             if (prompt.isBlank()) {
@@ -250,7 +253,6 @@ internal class ReviewScreen(
             }
             fit = Fit(listOf(current.bounds), gap, FIT_TOLERANCE_MM)
         }
-        val target = activity.target ?: return activity.chooseTarget()
         val words = if (goal == BuildGoal.CLONE_MESH) "" else prompt.trim()
         val request = SendRequest(id, goal, words, caliper, fit, target)
         activity.show(FinishScreen(activity, ScanSend(activity.library, request)))
@@ -315,7 +317,10 @@ internal class ReviewScreen(
                 else R.string.scan_prompt_optional)
             showIf(goal != BuildGoal.CLONE_MESH)
         }
-        find<View>(R.id.reviewSend).isEnabled = loaded
+        find<View>(R.id.reviewSend).apply {
+            isEnabled = loaded
+            showIf(!calibrating)
+        }
     }
 
     private companion object {

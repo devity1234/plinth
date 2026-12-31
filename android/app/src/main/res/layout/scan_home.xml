@@ -85,6 +85,13 @@
                 android:src="@drawable/ic_scan_cube" />
         </LinearLayout>
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/homeModes"
+            style="@style/Scan.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_marginTop="8dp"
+            android:text="@string/scan_other_modes" />
+
         <com.google.android.material.chip.ChipGroup
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

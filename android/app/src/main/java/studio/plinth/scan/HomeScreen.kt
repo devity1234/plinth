@@ -29,7 +29,8 @@ internal class HomeScreen(private val activity: ScanActivity) : ScanScreen {
         view = root
         root.findViewById<View>(R.id.homeClose).setOnClickListener { activity.finish() }
         root.findViewById<View>(R.id.homeTips).setOnClickListener { activity.tips() }
-        root.findViewById<View>(R.id.homeNew).setOnClickListener { pickMode() }
+        root.findViewById<View>(R.id.homeNew).setOnClickListener { activity.show(CaptureScreen(activity, ScanMode.OBJECT)) }
+        root.findViewById<View>(R.id.homeModes).setOnClickListener { pickMode() }
         root.findViewById<View>(R.id.homeTarget).setOnClickListener { activity.chooseTarget() }
         root.findViewById<View>(R.id.homePrivacy).setOnClickListener {
             activity.openWeb(activity.getString(R.string.scan_privacy_url))

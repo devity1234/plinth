@@ -48,14 +48,16 @@ private struct ScanScroll<Content: View>: View {
     }
 }
 
-/// What to scan and what to build from it. Both are fixed once the camera starts.
-struct ScanModeSheet: View {
+/// One tap picks what to scan and starts the camera. Everything else is chosen afterwards.
+struct ScanStartSheet: View {
     @ObservedObject var coordinator: ScanCoordinator
-    let start: () -> Void
+    let pick: (ScanMode) -> Void
+    let tips: () -> Void
 
     private var has: ScanCapabilities { coordinator.capabilities }
     private var canGuide: Bool { has.guidedObject && has.reconstruction }
 
+    /// The same test the coordinator makes, so a tap never leads to an error.
     private func supports(_ mode: ScanMode) -> Bool {
         #if targetEnvironment(simulator)
         return true
@@ -68,103 +70,66 @@ struct ScanModeSheet: View {
         #endif
     }
 
-    /// The same test the coordinator makes, so the button never leads to an error.
-    private var ready: Bool {
-        guard supports(coordinator.mode) else { return false }
-        #if targetEnvironment(simulator)
-        return true
-        #else
-        if coordinator.mode != .object { return true }
-        return (coordinator.preferGuided && canGuide) || has.lidar || has.meshReconstruction
-        #endif
+    private func detail(_ mode: ScanMode) -> String {
+        if !supports(mode) { return "Not available on this device." }
+        if mode == .object && !canGuide { return ScanMode.area.scanDetail }
+        return mode.scanDetail
+    }
+
+    private func title(_ mode: ScanMode) -> String {
+        mode == .macro ? "Small part (TrueDepth macro)" : mode.title
     }
 
     var body: some View {
-        ScanSheetPage(title: "What are you scanning?") {
-            ScanScroll {
-                ForEach(ScanMode.allCases) { mode in
-                    choice(title: mode.title, detail: supports(mode) ? mode.scanDetail : "Not available on this device.",
-                           icon: mode.scanIcon, selected: coordinator.mode == mode) { coordinator.mode = mode }
-                        .disabled(!supports(mode))
-                        .opacity(supports(mode) ? 1 : 0.45)
-                }
-                if coordinator.mode == .object && canGuide {
-                    Toggle("Guided capture", isOn: $coordinator.preferGuided)
-                        .foregroundColor(ScanTheme.text)
-                        .scanCard(14)
-                }
-                NavigationLink {
-                    ScanTipsView()
-                } label: {
-                    Label("Tips for a good 1:1 scan", systemImage: "lightbulb")
+        ScrollView {
+            VStack(spacing: 10) {
+                Text("What are you scanning?")
+                    .font(.title3.weight(.bold))
+                    .foregroundColor(ScanTheme.text)
+                    .padding(.bottom, 4)
+                ForEach(ScanMode.allCases) { mode in choice(mode) }
+                Button(action: tips) {
+                    Label("Tips for a good scan", systemImage: "lightbulb")
                         .font(.subheadline.weight(.medium))
-                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                goals
-                options
             }
-            .safeAreaInset(edge: .bottom) {
-                Button("Start scan", action: start)
-                    .buttonStyle(ScanButtonStyle())
-                    .disabled(!ready)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial)
-            }
+            .padding(.horizontal, 18)
+            .padding(.top, 24)
+            .padding(.bottom, 8)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
         }
-        .onAppear {
-            if !supports(coordinator.mode), let first = ScanMode.allCases.first(where: supports) { coordinator.mode = first }
-        }
+        .background(ScanTheme.canvas.ignoresSafeArea())
+        .presentationDetents([.height(400), .large])
+        .presentationDragIndicator(.visible)
+        .tint(ScanTheme.accent)
+        .preferredColorScheme(.dark)
     }
 
-    @ViewBuilder private var goals: some View {
-        ScanCaption("Build goal").padding(.top, 8)
-        ForEach(BuildGoal.allCases) { goal in
-            choice(title: goal.scanTitle, detail: goal.scanDetail, icon: goal.scanIcon,
-                   selected: coordinator.goal == goal) { coordinator.goal = goal }
-        }
-        TextField(coordinator.goal == .buildAround ? "What should Plinth make? e.g. Air intake duct flange" : "Instructions for Plinth (optional)",
-                  text: $coordinator.prompt, axis: .vertical)
-            .lineLimit(1...4)
-            .padding(.vertical, 8)
-            .scanField()
-    }
-
-    @ViewBuilder private var options: some View {
-        TextField("Name (optional)", text: $coordinator.title).scanField()
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("Live AI coach", isOn: $coordinator.allowCoach)
-                .foregroundColor(ScanTheme.text)
-                .disabled(coordinator.targetURL == nil)
-            Text(coordinator.targetURL == nil
-                 ? "Connect a computer to get AI advice. On-phone guidance always works."
-                 : "Sends a small snapshot to your computer about every 12 seconds, where your AI subscription looks at it.")
-                .font(.caption)
-                .foregroundColor(ScanTheme.muted)
-        }
-        .scanCard(14)
-    }
-
-    private func choice(title: String, detail: String, icon: String, selected: Bool, pick: @escaping () -> Void) -> some View {
-        Button(action: pick) {
+    private func choice(_ mode: ScanMode) -> some View {
+        Button { pick(mode) } label: {
             HStack(spacing: 14) {
-                Image(systemName: icon)
-                    .font(.title3)
-                    .foregroundColor(selected ? ScanTheme.accent : ScanTheme.muted)
-                    .frame(width: 32)
+                Image(systemName: mode.scanIcon)
+                    .font(.title2)
+                    .foregroundColor(ScanTheme.accent)
+                    .frame(width: 36)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.subheadline.weight(.semibold)).foregroundColor(ScanTheme.text)
-                    Text(detail).font(.caption).foregroundColor(ScanTheme.muted)
+                    Text(title(mode)).font(.subheadline.weight(.semibold)).foregroundColor(ScanTheme.text)
+                    Text(detail(mode)).font(.caption).foregroundColor(ScanTheme.muted)
                 }
                 .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundColor(selected ? ScanTheme.accent : ScanTheme.line)
+                Image(systemName: "chevron.right").foregroundColor(ScanTheme.muted)
             }
-            .scanCard(14, edge: selected ? ScanTheme.accent : ScanTheme.line)
+            .frame(minHeight: 44)
+            .scanCard(14)
+            .contentShape(Rectangle())
         }
         .buttonStyle(ScanPressStyle())
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(!supports(mode))
+        .opacity(supports(mode) ? 1 : 0.45)
     }
 }
 
@@ -175,7 +140,7 @@ struct ScanTipsView: View {
         ("sun.max", "Even, soft light", "Daylight by a window or two lamps work well. Avoid hard reflections and deep shadows."),
         ("square.stack.3d.up", "Stable, patterned surface", "Put the part on something that stays still. Newspaper helps the phone keep track."),
         ("arrow.triangle.2.circlepath", "Get the underside", "In guided mode, flip the part after a full pass."),
-        ("ruler", "Lock the scale", "Measure one long distance with calipers, then use Calibrate after the scan."),
+        ("ruler", "Lock the scale", "Measure one long distance with calipers, then use Calibrate (1:1) after the scan."),
     ]
 
     var body: some View {
@@ -291,9 +256,7 @@ struct ScanSavedSheet: View {
                 }
                 .scanCard()
                 VStack(spacing: 8) {
-                    fact("Coverage", "\(Int(item.coveragePct))%")
-                    fact("Keyframes", ScanTheme.count(item.keyframeCount))
-                    fact("Mode", item.mode.title)
+                    fact("Photos", ScanTheme.count(item.keyframeCount))
                     fact("Build goal", item.goal.scanTitle)
                     fact("Captured", item.date.formatted(date: .abbreviated, time: .shortened))
                     fact("Status", item.status.capitalized)
@@ -315,7 +278,7 @@ struct ScanSavedSheet: View {
 
     @ViewBuilder private var preview: some View {
         if let surface = surface {
-            InspectSceneView(surface: surface, pins: .constant([]))
+            InspectSceneView(surface: surface, pins: .constant([]), display: surface.usdzURL == nil ? .shaded : .rgb)
         } else if item.previewMeshURL == nil || unreadable {
             Text("No 3D preview for this scan.").font(.footnote).foregroundColor(ScanTheme.muted)
         } else {
@@ -328,7 +291,13 @@ struct ScanSavedSheet: View {
         let faces = await Task.detached(priority: .userInitiated) {
             try? BinarySTLWriter.triangles(MDLAsset(url: url))
         }.value
-        if let faces { surface = ScanSurface(triangles: faces) } else { unreadable = true }
+        guard let faces else {
+            unreadable = true
+            return
+        }
+        var loaded = ScanSurface(triangles: faces, usdzURL: url.pathExtension.lowercased() == "usdz" ? url : nil)
+        loaded.modelBounds = ScaleCalibration.bounds(loaded)
+        surface = loaded
     }
 
     private func fact(_ name: String, _ value: String) -> some View {

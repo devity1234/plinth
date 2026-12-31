@@ -3,36 +3,67 @@ package studio.plinth.scan
 import kotlin.math.*
 
 class CoverageTracker {
-    data class Target(val azimuth: Double, val elevation: Double, val flipped: Boolean)
-    /** [bins] holds 73 views per pass, first the upright pass and then the underside, in the order of [BANDS]. */
+    data class Target(val azimuth: Double, val elevation: Double, val flipped: Boolean, val ring: Int)
+    /** Percent is the active pass's viewpoint coverage. Confirmation is the live fraction of reobserved voxels. */
     data class Status(val percent: Int, val covered: Int, val required: Int, val confirmed: Double, val next: Target?,
-                      val bins: List<Boolean> = emptyList())
+                      val bins: List<Boolean>, val overallPercent: Int)
     companion object {
-        /** Views around each elevation ring, from eye level up to straight above. */
-        val BANDS = listOf(36, 24, 12, 1)
-        const val VIEWS = 73
+        // A second view at a different height covers a wider sector of the top of the part.
+        private const val ORBIT = 36
+        private const val SECOND = 18
+        private const val HEIGHT_CHANGE = 15.0
+        private const val MAX_ELEVATION = 80.0
+        val BANDS = listOf(ORBIT, SECOND)
+        const val VIEWS = ORBIT + SECOND
 
         /** Azimuth and elevation in degrees of a viewing direction. Gravity alignment maps (X,Y,Z) to (X,-Z,Y). */
         fun angles(direction: Vec3): Pair<Double, Double> =
             ((Math.toDegrees(atan2(-direction.z, direction.x)) % 360 + 360) % 360) to
                 Math.toDegrees(atan2(direction.y, hypot(direction.x, direction.z)))
     }
-    private val bands = BANDS.toIntArray()
-    private val starts = intArrayOf(0, 36, 60, 72)
-    private val views = Array(2) { BooleanArray(73) }
+    private class Pass {
+        val views = BooleanArray(VIEWS)
+        val lowest = DoubleArray(SECOND) { 90.0 }
+        val highest = DoubleArray(SECOND) { -90.0 }
+        var azimuth = 0.0
+        var elevation = 35.0
+
+        fun record(az: Double, el: Double) {
+            azimuth = az
+            elevation = el
+            // A near-vertical view has no reliable azimuth. Do not fill an orbit by turning in place.
+            if (el !in 0.0..MAX_ELEVATION) return
+            views[(az * ORBIT / 360).toInt()] = true
+            val sector = (az * SECOND / 360).toInt()
+            lowest[sector] = min(lowest[sector], el)
+            highest[sector] = max(highest[sector], el)
+            if (highest[sector] - lowest[sector] >= HEIGHT_CHANGE) views[ORBIT + sector] = true
+        }
+
+        fun next(flipped: Boolean): Target? {
+            // Finish the current orbit before asking the user to change height.
+            val ring = if ((0 until ORBIT).any { !views[it] }) 0 else 1
+            val start = if (ring == 0) 0 else ORBIT
+            val width = 360.0 / BANDS[ring]
+            val i = (0 until BANDS[ring]).filter { !views[start + it] }.minByOrNull {
+                abs(((it + .5) * width - azimuth + 540) % 360 - 180)
+            } ?: return null
+            val el = when {
+                ring == 0 -> elevation.coerceIn(0.0, 60.0)
+                lowest[i] + 20 <= MAX_ELEVATION -> lowest[i] + 20
+                else -> highest[i] - 20
+            }
+            return Target((i + .5) * width, el, flipped, ring)
+        }
+    }
+    private val passes = Array(2) { Pass() }
     private val hits = IntArray(72)
-    private var azimuth = 0.0
-    private var elevation = 0.0
-    private var underside = false
 
     fun record(az: Double, el: Double, flipped: Boolean = false) {
         require(az.isFinite() && el in -90.0..90.0)
-        azimuth = ((az % 360) + 360) % 360
-        elevation = abs(el)
-        underside = flipped
-        val band = min(3, (elevation / 25).toInt())
-        val pass = if (flipped) 1 else 0
-        if (flipped || el >= 0) views[pass][starts[band] + (azimuth * bands[band] / 360).toInt()] = true
+        val azimuth = ((az % 360) + 360) % 360
+        passes[if (flipped) 1 else 0].record(azimuth, if (flipped) abs(el) else el)
+        // The bundle and coach use a fixed 24 x 3 grid, independent of the live radar.
         val e = if (flipped) -abs(el) else el
         val index = min(2, ((e + 90) / 60).toInt()) * 24 + (azimuth / 15).toInt()
         hits[index] = min(65535, hits[index] + 1)
@@ -46,28 +77,13 @@ class CoverageTracker {
 
     fun status(confirmed: Double, requireFlipped: Boolean = false): Status {
         require(confirmed in 0.0..1.0)
-        val passes = if (requireFlipped) 2 else 1
-        var best = Double.POSITIVE_INFINITY
-        var next: Target? = null
-        var covered = 0
-        for (pass in 0 until passes) for (b in bands.indices) for (i in 0 until bands[b]) {
-            if (views[pass][starts[b] + i]) {
-                covered++
-                continue
-            }
-            val az = (i + .5) * 360 / bands[b]
-            val el = if (b == 3) 82.5 else 12.5 + 25 * b
-            val distance = hypot(if (b == 3) 0.0 else abs((az - azimuth + 540) % 360 - 180), el - elevation) +
-                if ((pass == 1) == underside) 0 else 360
-            if (distance < best) {
-                next = Target(az, el, pass == 1)
-                best = distance
-            }
-        }
-        val n = passes * 73
-        val progress = floor(100 * (.75 * covered / n + .25 * confirmed)).toInt()
-        return Status(if (covered == n && confirmed >= .90) 100 else min(99, progress), covered, n, confirmed, next,
-            views[0].toList() + views[1].toList())
+        val active = passes[if (requireFlipped) 1 else 0]
+        // Each bit is latched for this pass. Adding new, as-yet unconfirmed points cannot erase a view.
+        val covered = active.views.count { it }
+        val percent = covered * 100 / VIEWS
+        val bins = passes[0].views.toList() + passes[1].views.toList()
+        val overall = if (requireFlipped) bins.count { it } * 100 / (2 * VIEWS) else percent
+        return Status(percent, covered, VIEWS, confirmed, active.next(requireFlipped), bins, overall)
     }
 
     fun export(depthFraction: Double?, trackingFraction: Double?) = Coverage(hits.toList(), depthFraction, trackingFraction)

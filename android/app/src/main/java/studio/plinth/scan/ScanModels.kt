@@ -67,7 +67,7 @@ data class SensorTelemetry(
     val pressurePa: Double? = null, val acceleration: Vec3? = null, val magneticField: Vec3? = null,
     val rotationXyzw: List<Float>? = null, val gameRotationXyzw: List<Float>? = null
 ) {
-    val stable get() = angularSpeedRadS?.let { it < .20 } == true
+    val stable get() = angularSpeedRadS?.let { it <= FrameSelector.SPEED_WARNING } == true
 }
 
 data class CoachFeedback(

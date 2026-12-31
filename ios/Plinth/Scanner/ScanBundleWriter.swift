@@ -1,4 +1,7 @@
+#if os(iOS)
 import ARKit
+#endif
+import SceneKit
 import CryptoKit
 import Foundation
 import ModelIO
@@ -40,6 +43,7 @@ enum BinarySTLWriter {
         try file.write(contentsOf: data)
     }
 
+    #if os(iOS)
     static func triangles(_ anchor: ARMeshAnchor) -> [ScanTriangle] {
         let vertices = anchor.geometry.vertices, faces = anchor.geometry.faces
         guard faces.indexCountPerPrimitive == 3, faces.bytesPerIndex == 4 else { return [] }
@@ -47,38 +51,96 @@ enum BinarySTLWriter {
         return extract(count: faces.count * 3, indices: indices, vertices: vertices.buffer.contents() + vertices.offset,
                        stride: vertices.stride, vertexCount: vertices.count, transform: anchor.transform)
     }
+    #endif
 
     static func triangles(_ asset: MDLAsset) throws -> [ScanTriangle] {
         var result: [ScanTriangle] = []
-        for case let mesh as MDLMesh in asset.childObjects(of: MDLMesh.self) {
-            guard let positions = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributePosition, as: .float3),
-                  let parts = mesh.submeshes as? [MDLSubmesh] else { throw ScanError("Missing model geometry.") }
-            var world = matrix_identity_float4x4
-            var parent: MDLObject? = mesh
-            while let node = parent {
-                if let transform = node.transform {
-                    world = transform.matrix * world
-                    if transform.resetsTransform { break }
+        func visit(_ object: MDLObject, parent: simd_float4x4) {
+            let local = object.transform?.matrix ?? matrix_identity_float4x4
+            let world = object.transform?.resetsTransform == true ? local : parent * local
+            if let mesh = object as? MDLMesh,
+               let positions = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributePosition, as: .float3),
+               let parts = mesh.submeshes as? [MDLSubmesh] {
+                for part in parts {
+                    let buffer = part.indexBuffer(asIndexType: .uInt32)
+                    let map = buffer.map()
+                    var counts: [UInt8] = []
+                    if part.geometryType == .variableTopology, let topology = part.topology,
+                       let faces = topology.faceTopology {
+                        let faceMap = faces.map()
+                        withExtendedLifetime(faceMap) {
+                            counts = Array(UnsafeBufferPointer(start: faceMap.bytes.assumingMemoryBound(to: UInt8.self),
+                                                               count: min(faces.length, topology.faceCount)))
+                        }
+                    }
+                    withExtendedLifetime((positions, buffer, map)) {
+                        result += extract(count: min(buffer.length / 4, part.indexCount),
+                                          indices: map.bytes.assumingMemoryBound(to: UInt32.self),
+                                          vertices: positions.dataStart, stride: positions.stride,
+                                          vertexCount: mesh.vertexCount, transform: world,
+                                          type: part.geometryType, counts: counts)
+                    }
                 }
-                parent = node.parent
             }
-            for part in parts {
-                guard part.geometryType == .triangles else { throw ScanError("Expected triangulated reconstruction.") }
-                let buffer = part.indexBuffer(asIndexType: .uInt32)
-                let map = buffer.map()
-                withExtendedLifetime((positions, buffer, map)) {
-                    result += extract(count: part.indexCount, indices: map.bytes.assumingMemoryBound(to: UInt32.self),
-                                      vertices: positions.dataStart, stride: positions.stride,
-                                      vertexCount: mesh.vertexCount, transform: world)
-                }
-            }
+            for child in object.children.objects { visit(child, parent: world) }
         }
-        guard !result.isEmpty else { throw ScanError("The reconstructed model contains no surfaces.") }
+        for i in 0..<asset.count { visit(asset.object(at: i), parent: matrix_identity_float4x4) }
+        if result.isEmpty, let url = asset.url, let scene = try? SCNScene(url: url, options: nil) {
+            result = triangles(scene.rootNode)
+        }
         return result
     }
 
-    private static func extract(count: Int, indices: UnsafePointer<UInt32>, vertices: UnsafeRawPointer,
-                                stride: Int, vertexCount: Int, transform: simd_float4x4) -> [ScanTriangle] {
+    // SceneKit may resolve USD references that Model I/O cannot materialize.
+    private static func triangles(_ node: SCNNode) -> [ScanTriangle] {
+        var result: [ScanTriangle] = []
+        if let mesh = node.geometry, let source = mesh.sources(for: .vertex).first,
+           source.usesFloatComponents, source.bytesPerComponent == 4, source.componentsPerVector >= 3,
+           source.vectorCount > 0, source.dataStride >= 12,
+           source.dataOffset + (source.vectorCount - 1) * source.dataStride + 12 <= source.data.count {
+            for element in mesh.elements {
+                let width = element.bytesPerIndex
+                guard [1, 2, 4].contains(width) else { continue }
+                let type: MDLGeometryType
+                switch element.primitiveType {
+                case .triangles: type = .triangles
+                case .triangleStrip: type = .triangleStrips
+                case .polygon: type = .variableTopology
+                default: continue
+                }
+                let indices: [UInt32] = element.data.withUnsafeBytes { bytes in
+                    (0..<(bytes.count / width)).map { i -> UInt32 in
+                        if width == 1 { return UInt32(bytes[i]) }
+                        if width == 2 { return UInt32(bytes.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self)) }
+                        return bytes.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
+                    }
+                }
+                let skip = type == .variableTopology ? element.primitiveCount : 0
+                guard skip < indices.count else { continue }
+                let counts = indices.prefix(skip).compactMap { UInt8(exactly: $0) }
+                guard counts.count == skip else { continue }
+                source.data.withUnsafeBytes { raw in
+                    indices.withUnsafeBufferPointer { ids in
+                        guard let base = raw.baseAddress, let start = ids.baseAddress else { return }
+                        result += extract(count: ids.count - skip, indices: start + skip,
+                                          vertices: base + source.dataOffset, stride: source.dataStride,
+                                          vertexCount: source.vectorCount, transform: node.simdWorldTransform,
+                                          type: type, counts: counts)
+                    }
+                }
+            }
+        }
+        for child in node.childNodes { result += triangles(child) }
+        return result
+    }
+
+    static func extract(count: Int, indices: UnsafePointer<UInt32>, vertices: UnsafeRawPointer,
+                        stride: Int, vertexCount: Int, transform: simd_float4x4,
+                        type: MDLGeometryType = .triangles, counts: [UInt8] = []) -> [ScanTriangle] {
+        guard count >= 3 else { return [] }
+        let columns = transform.columns
+        func xyz(_ v: SIMD4<Float>) -> ScanPoint { ScanPoint(v.x, v.y, v.z) }
+        let reverse = simd_determinant(simd_float3x3(columns: (xyz(columns.0), xyz(columns.1), xyz(columns.2)))) < 0
         func vertex(_ index: Int) -> ScanPoint {
             let v = (vertices + index * stride).assumingMemoryBound(to: Float.self)
             let p = transform * SIMD4<Float>(v[0], v[1], v[2], 1)
@@ -86,11 +148,37 @@ enum BinarySTLWriter {
         }
         var output: [ScanTriangle] = []
         output.reserveCapacity(count / 3)
-        for i in Swift.stride(from: 0, to: count - 2, by: 3) {
-            let a = Int(indices[i]), b = Int(indices[i + 1]), c = Int(indices[i + 2])
-            guard max(a, b, c) < vertexCount else { continue }
+        func emit(_ i: Int, _ j: Int, _ k: Int) {
+            let a = Int(indices[i]), b = Int(indices[reverse ? k : j]), c = Int(indices[reverse ? j : k])
+            guard max(a, b, c) < vertexCount else { return }
             let t = ScanTriangle(a: vertex(a), b: vertex(b), c: vertex(c))
-            if t.normal.x.isFinite { output.append(t) }
+            let normal = t.normal
+            if normal.x.isFinite && normal.y.isFinite && normal.z.isFinite { output.append(t) }
+        }
+        switch type {
+        case .triangles:
+            for i in Swift.stride(from: 0, to: count - 2, by: 3) { emit(i, i+1, i+2) }
+        case .triangleStrips:
+            for i in 0..<(count - 2) {
+                if i.isMultiple(of: 2) { emit(i, i+1, i+2) }
+                else { emit(i+1, i, i+2) }
+            }
+        case .quads:
+            for i in Swift.stride(from: 0, to: count - 3, by: 4) {
+                emit(i, i+1, i+2)
+                emit(i, i+2, i+3)
+            }
+        case .variableTopology:
+            var start = 0
+            for n in counts {
+                let end = start + Int(n)
+                guard end <= count else { break }
+                if n >= 3 {
+                    for i in (start+1)..<(end-1) { emit(start, i, i+1) }
+                }
+                start = end
+            }
+        default: break
         }
         return output
     }

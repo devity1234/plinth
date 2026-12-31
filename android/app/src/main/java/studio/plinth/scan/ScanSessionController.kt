@@ -350,7 +350,8 @@ class ScanSessionController(
         val k = s.rgb
         val metrics = FrameSelector.measure(java.nio.ByteBuffer.wrap(s.nv21), k.width, k.height)
         val eye = s.pose.translation
-        val gate = selector.evaluate(s.timeUs, metrics, motion, max(k.fx,k.fy), s.exposureSec, eye, center)
+        val gate = selector.evaluate(s.timeUs, metrics, motion, max(k.fx,k.fy), s.exposureSec, eye, center,
+            s.pose.xyzw, hasDepth = s.depth != null)
         mutable.update { it.copy(sharpness = metrics.sharpness, clippedFraction = metrics.clipped, hint = gate.hint) }
         if (!gate.accepted) return
         if (frames.size >= 2048 || usedBytes + s.nv21.size + s.d16.size + s.c8.size > 395L * 1024 * 1024) {
@@ -376,7 +377,7 @@ class ScanSessionController(
         usedBytes += jpg.length() + s.d16.size + s.c8.size
         val frame = Keyframe(stem, s.timeUs, k, s.pose, motion, s.depth, s.depthTimeUs)
         frames.add(frame)
-        selector.accepted(s.timeUs, eye)
+        selector.accepted(s.timeUs, eye, s.pose.xyzw)
         val extent = cloud.extents()
         if (extent != null) {
             center = crop?.center ?: (extent.first + extent.second)*.5
@@ -479,7 +480,7 @@ class ScanSessionController(
                 }
                 val result = client.requestCoach(session, telemetry, jpeg) ?: return@launch
                 if (remote === session) mutable.update { it.copy(coach = result.copy(readyToFinish =
-                    result.readyToFinish && it.coverage.percent == 100 && it.tracking)) }
+                    result.readyToFinish && it.coverage.overallPercent == 100 && it.tracking)) }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* Local motion, tracking and coverage guidance stays active. */ }
         }

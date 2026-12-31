@@ -32,6 +32,7 @@ struct SensorTelemetry {
     var acceptedKeyframes = 0
     var rejectedBlurryFrames = 0
     var pointCount = 0
+    var hasMesh = false
     var dimensionsMm = ScanPoint.zero
     var depthMedianMm: Double?
     var pressurePa: Double?
@@ -216,8 +217,8 @@ struct ScanManifest: Codable {
     let device: ScanDevice
     let sensors: [Sensor]
     let mode: ScanMode
-    let buildGoal: BuildGoal
-    let prompt: String
+    var buildGoal: BuildGoal
+    var prompt: String
     var world = "right_handed_m"
     @ExplicitNull var gravity: ScanPoint? = nil
     var bounds: ScanBounds
@@ -250,6 +251,8 @@ struct ScanSurface {
     var points: [ColoredPoint] = []
     var triangles: [ScanTriangle] = []
     var revision = UUID()
+    var usdzURL: URL?
+    var modelBounds: ScanBounds?
 }
 
 struct ScanUpdate {

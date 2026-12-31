@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Look over the finished scan, lock its true size, and send it on.
+/// Look over the finished scan, lock its true size, choose what to build, and send it on.
 struct ScanInspectView: View {
     @ObservedObject var coordinator: ScanCoordinator
     @Binding var sheet: ScanSheet?
@@ -10,7 +10,7 @@ struct ScanInspectView: View {
     let save: (Bool) -> Void
 
     @AppStorage("scanUnitInches") private var inches = false
-    @State private var display = ScanDisplay.shaded
+    @State private var colorPoints = false
     @State private var calibrating = false
     @State private var known = ""
     @State private var clearance = 1.0
@@ -22,13 +22,24 @@ struct ScanInspectView: View {
         Binding(get: { coordinator.pins }, set: { if calibrating { coordinator.pins = $0 } })
     }
 
+    /// A textured model stays textured, also while pins are placed. A LiDAR scan without one
+    /// can switch to its colour points, but pins need the mesh.
+    private var display: ScanDisplay {
+        if coordinator.previewUsdzURL != nil { return .rgb }
+        return colorPoints && !calibrating ? .rgb : .shaded
+    }
+
+    private var hasColorChoice: Bool {
+        coordinator.previewUsdzURL == nil && !coordinator.surface.points.isEmpty && !coordinator.surface.triangles.isEmpty
+    }
+
     var body: some View {
         GeometryReader { space in
             VStack(spacing: 10) {
                 ScanHeader(title: "Inspect", close: close) {
                     ScanIconButton(icon: "arrow.counterclockwise", label: "Discard and scan again", action: reset)
                 }
-                viewer.frame(height: max(180, space.size.height * 0.4))
+                viewer.frame(height: max(180, space.size.height * 0.48))
                 ScrollView {
                     VStack(spacing: 10) {
                         dimensions
@@ -52,43 +63,44 @@ struct ScanInspectView: View {
     }
 
     private var viewer: some View {
-        InspectSceneView(surface: coordinator.surface, pins: pins, scale: coordinator.calibration?.scaleFactor ?? 1,
-                         display: calibrating ? .shaded : display)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(calibrating ? ScanTheme.accent : ScanTheme.line, lineWidth: calibrating ? 2 : 1))
-            .overlay(alignment: .topTrailing) {
-                if !calibrating {
-                    Menu {
-                        Picker("Surface", selection: $display) {
-                            Text("Shaded").tag(ScanDisplay.shaded)
-                            Text("Wireframe").tag(ScanDisplay.wireframe)
-                            Text("RGB Points").tag(ScanDisplay.rgb)
-                            Text("Confidence").tag(ScanDisplay.confidence)
-                        }
-                    } label: {
-                        ScanPill(icon: "cube.transparent", text: "View")
-                    }
-                    .padding(10)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return InspectSceneView(surface: coordinator.surface, pins: pins,
+                                scale: coordinator.calibration?.scaleFactor ?? 1,
+                                display: display, usdzURL: coordinator.previewUsdzURL)
+            .background(Color.black)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(calibrating ? ScanTheme.accent : ScanTheme.line, lineWidth: calibrating ? 2 : 1))
+            .overlay(alignment: .top) {
+                if calibrating {
+                    Text(coordinator.pins.count < 2 ? "Tap point \(coordinator.pins.count + 1) of 2" : "Enter the caliper reading")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(ScanTheme.text)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(10)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if hasColorChoice && !calibrating {
+                    Button(colorPoints ? "Mesh" : "Color") { colorPoints.toggle() }
+                        .buttonStyle(ScanChipStyle())
+                        .padding(10)
                 }
             }
     }
 
     private var dimensions: some View {
-        HStack(spacing: 8) {
+        VStack(spacing: 10) {
             ScanDimensions(size: coordinator.dimensionsMm, mode: coordinator.mode, inches: inches)
-            Button { inches.toggle() } label: {
-                Text(inches ? "in" : "mm")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(ScanTheme.text)
-                    .frame(width: 44, height: 44)
-                    .background(ScanTheme.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ScanTheme.line))
+            Picker("Units", selection: $inches) {
+                Text("mm").tag(false)
+                Text("in").tag(true)
             }
-            .buttonStyle(ScanPressStyle())
-            .accessibilityLabel("Units: \(inches ? "inches" : "millimetres")")
+            .pickerStyle(.segmented)
         }
-        .scanCard(12)
+        .scanCard(14)
     }
 
     // MARK: Caliper
@@ -96,7 +108,7 @@ struct ScanInspectView: View {
     private var caliper: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                ScanCaption("Caliper scale")
+                ScanCaption("Calibrate (1:1)")
                 Spacer()
                 if let calibration = coordinator.calibration {
                     Label("Locked ×\(String(format: "%.4f", calibration.scaleFactor))", systemImage: "checkmark.seal.fill")
@@ -121,7 +133,7 @@ struct ScanInspectView: View {
                     known = ""
                     calibrating = true
                 } label: {
-                    Label(coordinator.calibration == nil ? "Calibrate (1:1)" : "Calibrate again", systemImage: "ruler")
+                    Label(coordinator.calibration == nil ? "Measure with calipers" : "Calibrate again", systemImage: "ruler")
                 }
                 .buttonStyle(ScanButtonStyle(primary: false))
                 if coordinator.calibration != nil {
@@ -130,7 +142,7 @@ struct ScanInspectView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scanCard()
+        .scanCard(14)
     }
 
     @ViewBuilder private var pinning: some View {
@@ -150,7 +162,7 @@ struct ScanInspectView: View {
                     .disabled(known.isEmpty)
             }
         } else {
-            Text("Tap two points on the model that you can also measure on the real part. \(coordinator.pins.count) of 2 placed.")
+            Text("Tap two points on the model that you can also measure on the real part.")
                 .font(.footnote)
                 .foregroundColor(ScanTheme.text)
         }
@@ -176,26 +188,45 @@ struct ScanInspectView: View {
     private var goal: some View {
         VStack(alignment: .leading, spacing: 10) {
             ScanCaption("Build goal")
-            HStack(spacing: 12) {
-                Image(systemName: coordinator.goal.scanIcon).font(.title3).foregroundColor(ScanTheme.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(coordinator.goal.scanTitle).font(.subheadline.weight(.semibold)).foregroundColor(ScanTheme.text)
-                    Text(coordinator.goal.scanDetail).font(.caption).foregroundColor(ScanTheme.muted)
-                }
+            HStack(spacing: 8) {
+                ForEach(BuildGoal.allCases) { goalTile($0) }
             }
-            if !coordinator.prompt.isEmpty {
-                Text("“\(coordinator.prompt)”").font(.footnote).foregroundColor(ScanTheme.text)
-            }
-            // The scan was recorded for this goal, so it cannot change now.
-            Text("Chosen before the scan.").font(.caption2).foregroundColor(ScanTheme.muted)
+            Text(coordinator.goal.scanDetail).font(.caption).foregroundColor(ScanTheme.muted)
             if coordinator.goal == .buildAround {
+                TextField("What should Plinth make?", text: $coordinator.prompt, axis: .vertical)
+                    .lineLimit(1...4)
+                    .padding(.vertical, 8)
+                    .scanField()
                 slider("Clearance per side", $clearance, 0...5, 0.1)
                 slider("Tolerance", $tolerance, 0.05...1, 0.05)
-                Text("The new part fits around the whole scan.").font(.caption).foregroundColor(ScanTheme.muted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scanCard()
+        .scanCard(14)
+    }
+
+    private func goalTile(_ value: BuildGoal) -> some View {
+        let selected = coordinator.goal == value
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return Button { coordinator.goal = value } label: {
+            VStack(spacing: 6) {
+                Image(systemName: value.scanIcon)
+                    .font(.title3)
+                    .foregroundColor(selected ? ScanTheme.accent : ScanTheme.muted)
+                    .frame(height: 24)
+                Text(value.scanTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(ScanTheme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64)
+            .background(selected ? ScanTheme.accent.opacity(0.14) : ScanTheme.canvas, in: shape)
+            .overlay(shape.strokeBorder(selected ? ScanTheme.accent : ScanTheme.line))
+            .contentShape(shape)
+        }
+        .buttonStyle(ScanPressStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func slider(_ name: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ step: Double) -> some View {
@@ -218,13 +249,13 @@ struct ScanInspectView: View {
                 Button { send(true) } label: { Label("Send to Plinth", systemImage: "paperplane.fill") }
                     .buttonStyle(ScanButtonStyle())
                 HStack {
-                    Button("Save on this phone only") { send(false) }
+                    Button("Save on phone only") { send(false) }
                     Spacer()
                     Button(host) { sheet = .destination }.lineLimit(1).truncationMode(.middle)
                 }
                 .font(.footnote)
             } else {
-                Button("Save scan") { send(false) }.buttonStyle(ScanButtonStyle())
+                Button("Save on phone") { send(false) }.buttonStyle(ScanButtonStyle())
                 Button("Choose where to send") { sheet = .destination }.font(.footnote)
             }
         }
@@ -234,6 +265,9 @@ struct ScanInspectView: View {
         if coordinator.goal == .buildAround {
             guard let bounds = coordinator.bounds else { return }
             coordinator.fit = ScanFit(regions: [bounds], clearanceMm: clearance, toleranceMm: tolerance)
+        } else {
+            // The instructions field is hidden for a clone, so nothing unseen is sent with it.
+            coordinator.prompt = ""
         }
         save(upload)
     }

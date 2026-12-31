@@ -33,8 +33,9 @@
     <string name="scan_title">3D Scanner</string>
     <string name="scan_close">Close</string>
     <string name="scan_back">Back</string>
-    <string name="scan_new">New Scan</string>
-    <string name="scan_new_subtitle">Walk around a real part and bring it home at 1:1.</string>
+    <string name="scan_new">Scan a part</string>
+    <string name="scan_new_subtitle">Circle the part, then raise the phone and circle again.</string>
+    <string name="scan_other_modes">More scan modes · Area and Macro</string>
     <string name="scan_new_icon">Bounding cube reticle</string>
     <string name="scan_cap_depth">ARCore Raw Depth / ToF</string>
     <string name="scan_cap_depth_checking">Checking ARCore…</string>
@@ -51,7 +52,7 @@
     <string name="scan_target_link">Web upload link · %1$s</string>
     <string name="scan_saved">Saved scans</string>
     <string name="scan_saved_empty">Finished scans stay on this phone. They show up here to measure, calibrate or send again.</string>
-    <string name="scan_saved_detail">%1$s · %2$d%% covered · %3$s\n%4$s</string>
+    <string name="scan_saved_detail">%1$s · %2$d%% of views · %3$s\n%4$s</string>
     <plurals name="scan_keyframes">
         <item quantity="one">%1$d keyframe</item>
         <item quantity="other">%1$d keyframes</item>
@@ -64,7 +65,7 @@
 
     <string name="scan_mode_title">What are you scanning?</string>
     <string name="scan_mode_object">A part I can walk around</string>
-    <string name="scan_mode_object_note">360° orbit, then flip it for the underside.</string>
+    <string name="scan_mode_object_note">Circle at two heights. Flip for the underside if needed.</string>
     <string name="scan_mode_area">An area, like an engine bay</string>
     <string name="scan_mode_area_note">Sweep the surfaces you want to design around.</string>
     <string name="scan_mode_macro">Small part · Macro</string>
@@ -76,7 +77,7 @@
     <string name="scan_tip_matte">Matte the shine</string>
     <string name="scan_tip_matte_note">Glossy, black and clear surfaces confuse depth. A light coat of matte scanning spray, or dry shampoo, fixes it.</string>
     <string name="scan_tip_orbit">Orbit steadily</string>
-    <string name="scan_tip_orbit_note">Move in slow circles at three heights. Watch the radar: every gap is a view nobody has seen yet.</string>
+    <string name="scan_tip_orbit_note">Fill the outer ring by circling the part. Raise the phone and circle again for the inner ring. Green marks captured views. Confirmed points were seen from multiple angles.</string>
     <string name="scan_tip_light">Soft, even light</string>
     <string name="scan_tip_light_note">Daylight or two lamps. No hard reflections and no dark side. Keep the part still and move the phone.</string>
     <string name="scan_tip_scale">Lock the scale with calipers</string>
@@ -100,9 +101,9 @@
     <string name="scan_view_rgb">RGB</string>
     <string name="scan_view_confidence">Confidence</string>
     <string name="scan_view_clean">Clean View</string>
-    <string name="scan_completeness">Completeness</string>
+    <string name="scan_completeness">Views captured</string>
     <string name="scan_percent">%1$d%%</string>
-    <string name="scan_counts">%1$s keyframes · %2$s points</string>
+    <string name="scan_counts">%1$s points · %2$d%% confirmed</string>
     <string name="scan_count_photos">%1$s photos</string>
     <string name="scan_dims_waiting">L × W × H — mm</string>
     <string name="scan_dims_live">L × W × H  %1$s</string>
@@ -112,10 +113,7 @@
     <string name="scan_guide_left">← Circle left</string>
     <string name="scan_guide_up">Raise the phone ↑</string>
     <string name="scan_guide_down">Lower the phone ↓</string>
-    <string name="scan_guide_top">Look from straight above</string>
-    <string name="scan_guide_hold">Hold here</string>
-    <string name="scan_guide_flip">Flip the part for the underside</string>
-    <string name="scan_guide_done">Every view covered</string>
+    <string name="scan_guide_done">Both rings filled</string>
     <string name="scan_depth_ready">Depth</string>
     <string name="scan_depth_none">No depth</string>
     <string name="scan_depth_photos">Photos only</string>
@@ -134,6 +132,7 @@
     <string name="scan_coach_aim">Aim the centre at your part, then press start.</string>
     <string name="scan_coach_paused">Paused. Press start to go on.</string>
     <string name="scan_coach_scanning">Circle the part slowly.</string>
+    <string name="scan_coach_done">Both rings are full. Tap Save and review to inspect the scan.</string>
     <string name="scan_coach_photo">Hold still and take a photo from each side.</string>
     <string name="scan_start">Start scanning</string>
     <string name="scan_pause">Pause scanning</string>
@@ -145,7 +144,7 @@
     <string name="scan_table_on">Table removal is on</string>
     <string name="scan_table_off">Table removal is off</string>
     <string name="scan_ai_coach">AI coach</string>
-    <string name="scan_finish">Finish Scan</string>
+    <string name="scan_finish">Save and review</string>
     <string name="scan_finish_photos">Done</string>
     <string name="scan_saving">Saving…</string>
     <string name="scan_fallback_banner">Photo mode. This phone cannot measure depth with ARCore, so reference photos stay on this phone. A 3D scan needs a phone with ARCore depth.</string>
@@ -159,7 +158,7 @@
     <string name="scan_discard_text">What you have captured will be removed.</string>
     <string name="scan_discard">Discard</string>
     <string name="scan_keep">Keep scanning</string>
-    <string name="scan_low_title">Only %1$d%% covered</string>
+    <string name="scan_low_title">Only %1$d%% of views captured</string>
     <string name="scan_low_text">Gaps become guesses in the model. Finish anyway?</string>
     <string name="scan_finish_anyway">Finish anyway</string>
     <string name="scan_coach_title">Turn on the AI coach?</string>
@@ -184,7 +183,7 @@
     <string name="scan_align_cw">Turn ↻</string>
     <string name="scan_align_lock">It lines up</string>
 
-    <string name="scan_review_title">Inspect</string>
+    <string name="scan_review_title">Saved on phone</string>
     <string name="scan_review_gestures">Drag to rotate · pinch to zoom · double-tap to reset</string>
     <string name="scan_review_tap_a">Tap point A</string>
     <string name="scan_review_tap_b">Now tap point B</string>
@@ -227,6 +226,7 @@
     <string name="scan_prompt_missing">Say what to make around the scan.</string>
     <string name="scan_clearance_invalid">Clearance is a number from 0 to 1000.</string>
     <string name="scan_send">Send to Plinth</string>
+    <string name="scan_choose_target">Choose where to send</string>
 
     <string name="scan_finishing">Finishing &amp; Sending to Plinth</string>
     <string name="scan_reconstructing">Reconstructing &amp; 1:1 Auditing</string>

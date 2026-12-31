@@ -46,18 +46,11 @@ extension Color {
 }
 
 extension ScanMode {
-    var scanShort: String {
-        switch self {
-        case .object: return "Part"
-        case .area: return "Area"
-        case .macro: return "Macro"
-        }
-    }
     var scanDetail: String {
         switch self {
-        case .object: return "Guided LiDAR and photogrammetry. Can flip the part to get the underside."
-        case .area: return "ARKit LiDAR depth with a live mesh."
-        case .macro: return "Front TrueDepth structured light. One sharp view from 175–300 mm."
+        case .object: return "Guided 3D capture with photo texture."
+        case .area: return "Live LiDAR mesh."
+        case .macro: return "Front camera, 175–300 mm away."
         }
     }
     var scanIcon: String {
@@ -72,9 +65,9 @@ extension ScanMode {
 extension BuildGoal {
     var scanTitle: String {
         switch self {
-        case .cloneMesh: return "1:1 Exact Clone"
-        case .cloneCad: return "1:1 Smooth CAD"
-        case .buildAround: return "Design Around Scan"
+        case .cloneMesh: return "1:1 Clone"
+        case .cloneCad: return "Smooth CAD"
+        case .buildAround: return "Build Around"
         }
     }
     var scanDetail: String {
@@ -160,22 +153,20 @@ struct ScanCaption: View {
     }
 }
 
-struct ScanPill: View {
-    let icon: String
-    let text: String
-    var color = ScanTheme.muted
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).foregroundColor(color)
-            Text(text).foregroundColor(ScanTheme.text)
-        }
-        .font(.caption.weight(.medium).monospacedDigit())
-        .lineLimit(1)
-        .padding(.horizontal, 10)
-        .frame(minHeight: 30)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(color.opacity(0.35)))
+/// A small glass button for the second choice next to a main one, or over the camera.
+struct ScanChipStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(ScanTheme.text)
+            .lineLimit(1)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(ScanTheme.line))
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
@@ -223,6 +214,7 @@ struct ScanHeader<Trailing: View>: View {
 struct ScanProgressBar: View {
     let value: Double?
     var color = ScanTheme.accent
+    var height: CGFloat = 8
 
     var body: some View {
         GeometryReader { space in
@@ -243,7 +235,7 @@ struct ScanProgressBar: View {
             }
             .clipShape(Capsule())
         }
-        .frame(height: 8)
+        .frame(height: height)
         .accessibilityElement()
         .accessibilityLabel("Progress")
         .accessibilityValue(value.map { "\(Int($0)) percent" } ?? "Working")

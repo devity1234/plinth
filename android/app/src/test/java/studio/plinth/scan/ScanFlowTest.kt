@@ -116,7 +116,9 @@ class ScanFlowTest {
         assertTrue(bins[9])
         assertEquals(1, bins.count { it })
         tracker.record(azimuth, -30.0, true)
-        assertTrue(tracker.status(0.0, true).bins[CoverageTracker.VIEWS + 36 + 6])
+        assertTrue(tracker.status(0.0, true).bins[CoverageTracker.VIEWS + 9])
+        tracker.record(azimuth, -55.0, true)
+        assertTrue(tracker.status(0.0, true).bins[CoverageTracker.VIEWS + 36 + 4])
     }
 
     @Test fun sendingPhasesAndUploadLinks() {

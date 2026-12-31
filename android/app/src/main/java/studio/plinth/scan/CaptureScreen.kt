@@ -209,7 +209,7 @@ internal class CaptureScreen(private val activity: ScanActivity, private val mod
         controller.endCoaching()
         activity.lifecycleScope.launch {
             val points = controller.points()
-            withContext(Dispatchers.IO) { activity.library.remember(id, done.coverage.percent, done.dimensionsMm) }
+            withContext(Dispatchers.IO) { activity.library.remember(id, done.coverage.overallPercent, done.dimensionsMm) }
             // Not when the person left this scan in the meantime.
             if (watching.isActive) activity.show(ReviewScreen(activity, id, points))
         }
@@ -217,12 +217,14 @@ internal class CaptureScreen(private val activity: ScanActivity, private val mod
 
     private fun finishTapped() {
         if (photosOnly()) return activity.show(HomeScreen(activity))
-        if (state.coverage.percent >= 60) return finishNow()
+        if (state.coverage.overallPercent >= 60) return finishNow()
+        val resumeCapture = state.capturing
         controller.capture(false)
         MaterialAlertDialogBuilder(activity)
-            .setTitle(activity.getString(R.string.scan_low_title, state.coverage.percent))
+            .setTitle(activity.getString(R.string.scan_low_title, state.coverage.overallPercent))
             .setMessage(R.string.scan_low_text)
-            .setNegativeButton(R.string.scan_keep, null)
+            .setNegativeButton(R.string.scan_keep) { _, _ -> if (resumeCapture) controller.capture(true) }
+            .setOnCancelListener { if (resumeCapture) controller.capture(true) }
             .setPositiveButton(R.string.scan_finish_anyway) { _, _ -> finishNow() }.show()
     }
 
@@ -298,7 +300,9 @@ internal class CaptureScreen(private val activity: ScanActivity, private val mod
         val count = NumberFormat.getIntegerInstance()
         val aligning = under != null
 
-        find<TextView>(R.id.hudTitle).say(activity.getString(HomeScreen.modeName(mode)))
+        find<TextView>(R.id.hudTitle).say(
+            if (photos) activity.getString(R.string.scan_count_photos, count.format(s.references.size))
+            else activity.getString(HomeScreen.modeName(mode)))
         for ((id, value) in listOf(R.id.viewRgb to Look.RGB, R.id.viewConfidence to Look.CONFIDENCE, R.id.viewClean to Look.CLEAN)) {
             find<View>(id).isSelected = look == value
         }
@@ -311,9 +315,8 @@ internal class CaptureScreen(private val activity: ScanActivity, private val mod
             if (progress != percent) setProgressCompat(percent, true)
             setIndicatorColor(activity.getColor(if (percent == 100) R.color.scan_green else R.color.scan_red))
         }
-        find<TextView>(R.id.hudCounts).say(
-            if (photos) activity.getString(R.string.scan_count_photos, count.format(s.references.size))
-            else activity.getString(R.string.scan_counts, count.format(s.keyframes), count.format(s.voxelCount)))
+        find<TextView>(R.id.hudCounts).say(activity.getString(R.string.scan_counts, count.format(s.voxelCount),
+            (s.coverage.confirmed * 100).toInt()))
         find<TextView>(R.id.hudDims).say(s.dimensionsMm?.let {
             activity.getString(R.string.scan_dims_live, ScanLibrary.line(it, activity.inches))
         } ?: activity.getString(R.string.scan_dims_waiting))
@@ -329,14 +332,14 @@ internal class CaptureScreen(private val activity: ScanActivity, private val mod
             say(banner.orEmpty())
             showIf(banner != null && !aligning)
         }
-        find<View>(R.id.hudProgressCard).showIf(!aligning)
+        find<View>(R.id.hudProgressCard).showIf(depth && !aligning)
         find<View>(R.id.hudPermission).showIf(s.needsPermission)
         find<MaterialButton>(R.id.hudAllow).text =
             activity.getString(if (blocked()) R.string.scan_permission_settings else R.string.scan_permission_allow)
         find<View>(R.id.hudReticle).showIf(depth && s.voxelCount == 0 && !s.needsPermission)
 
         val guide = guidance(s)
-        find<View>(R.id.hudRadarBox).showIf(depth && !aligning)
+        find<View>(R.id.hudRadarBox).showIf(depth && !aligning && s.voxelCount > 0)
         find<CoverageRadarView>(R.id.hudRadar).apply {
             show(s.coverage.bins, s.flipped, s.heading, s.coverage.next)
             contentDescription = activity.getString(R.string.scan_radar, guide)
@@ -345,10 +348,11 @@ internal class CaptureScreen(private val activity: ScanActivity, private val mod
 
         telemetry(s, depth)
         coachLine(s)
-        find<View>(R.id.hudCoach).showIf(!aligning)
-        find<View>(R.id.chipDepth).let { (it.parent.parent as View).showIf(!aligning) }
+        find<View>(R.id.hudCoach).showIf(!aligning && !s.needsPermission)
+        find<View>(R.id.chipDepth).let { (it.parent.parent as View).showIf(!aligning && !s.needsPermission) }
+        find<View>(R.id.chipPass).showIf(depth)
 
-        find<View>(R.id.hudControls).showIf(!aligning)
+        find<View>(R.id.hudControls).showIf(!aligning && !s.needsPermission)
         find<View>(R.id.hudAlign).showIf(aligning)
         find<View>(R.id.alignToward).isSelected = under?.sideways == false
         find<View>(R.id.alignSideways).isSelected = under?.sideways == true
@@ -423,7 +427,7 @@ internal class CaptureScreen(private val activity: ScanActivity, private val mod
             s.telemetry.stable -> chip(R.id.chipImu, R.string.scan_imu_steady, R.color.scan_green)
             else -> chip(R.id.chipImu, R.string.scan_imu_fast, R.color.scan_amber)
         }
-        val glare = (s.clippedFraction ?: 0.0) > .10
+        val glare = (s.clippedFraction ?: 0.0) > FrameSelector.GLARE_WARNING
         val dark = s.telemetry.lux?.let { it < 150 } == true
         chip(R.id.chipLight, if (glare) R.string.scan_light_glare else if (dark) R.string.scan_light_low
             else R.string.scan_light_good, if (glare || dark) R.color.scan_amber else R.color.scan_green)
@@ -432,9 +436,15 @@ internal class CaptureScreen(private val activity: ScanActivity, private val mod
     }
 
     private fun coachLine(s: ScanState) {
+        if (s.coverage.percent == 100 && !photosOnly()) {
+            find<View>(R.id.hudCoachSource).showIf(false)
+            find<TextView>(R.id.hudCoachTip).say(activity.getString(R.string.scan_coach_done))
+            return
+        }
         val advice = s.coach
         val urgent = s.hint.takeIf { s.capturing && it.isNotEmpty() }
         find<TextView>(R.id.hudCoachSource).apply {
+            showIf(coach)
             val ai = advice?.source == "hybrid" && urgent == null
             say(activity.getString(if (ai) R.string.scan_coach_ai else R.string.scan_coach_local))
             lamp(if (ai) R.color.scan_red else R.color.scan_muted)
@@ -455,19 +465,17 @@ internal class CaptureScreen(private val activity: ScanActivity, private val mod
         val text = when {
             next == null -> R.string.scan_guide_done
             s.voxelCount == 0 || here == null -> R.string.scan_guide_start
-            next.flipped && !s.flipped -> R.string.scan_guide_flip
-            next.elevation > 75 -> if (abs(here.second) > 70) R.string.scan_guide_hold else R.string.scan_guide_top
             else -> {
                 var turn = (next.azimuth - here.first + 540) % 360 - 180
                 // Underneath, a step to the right goes the other way round the part's own axis.
                 if (s.flipped) turn = -turn
                 val rise = next.elevation - abs(here.second)
                 when {
-                    turn > 20 -> R.string.scan_guide_right
-                    turn < -20 -> R.string.scan_guide_left
-                    rise > 12 -> R.string.scan_guide_up
-                    rise < -12 -> R.string.scan_guide_down
-                    else -> R.string.scan_guide_hold
+                    rise > 7 -> R.string.scan_guide_up
+                    rise < -7 -> R.string.scan_guide_down
+                    turn > 4 -> R.string.scan_guide_right
+                    turn < -4 -> R.string.scan_guide_left
+                    else -> R.string.scan_guide_start
                 }
             }
         }

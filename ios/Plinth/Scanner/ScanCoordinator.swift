@@ -29,6 +29,7 @@ final class ScanCoordinator: ObservableObject {
     @Published private(set) var coach = CoachFeedback()
     @Published private(set) var surface = ScanSurface()
     @Published private(set) var guidedPreview: AnyView?
+    @Published private(set) var canRetryReconstruction = false
     @Published private(set) var guidedState = ""
     @Published private(set) var canFlip = false
     @Published private(set) var passComplete = false
@@ -50,6 +51,19 @@ final class ScanCoordinator: ObservableObject {
         #endif
     }
     var macroSession: AVCaptureSession? { macro?.session }
+    var previewUsdzURL: URL? { captured?.usdz }
+    var pointCloudPreview: AnyView? {
+        #if os(iOS) && !targetEnvironment(simulator)
+        if #available(iOS 17.0, *) { return (guided as? GuidedObjectCapture)?.pointCloudPreview }
+        #endif
+        return nil
+    }
+    var canFinish: Bool {
+        guard phase == .capturing else { return false }
+        if guided != nil { return guidedState == "capturing" && (telemetry.acceptedKeyframes >= 10 || passComplete) }
+        return telemetry.acceptedKeyframes > 0 || telemetry.hasMesh || !surface.triangles.isEmpty
+    }
+    var scannedAreaSqM: Double { coverage.scannedAreaSqM }
     var coveragePct: Double { coverage.captureCoveragePct }
     var dimensionsMm: ScanPoint { telemetry.dimensionsMm * Float(calibration?.scaleFactor ?? 1) }
     var measuredMm: Double? { pins.count == 2 ? Double(simd_distance(pins[0], pins[1])) * 1000 : nil }
@@ -70,10 +84,6 @@ final class ScanCoordinator: ObservableObject {
     private var captureCoachConsent = false
     private var generation = UUID()
     private var operation: Task<Void, Never>?
-    private var coaching: Task<Void, Never>?
-    private var sequence = 0
-    private var lastAdvice: CoachFeedback?
-    private var adviceTime: Int64 = 0
     private var historyRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Scans", isDirectory: true)
@@ -117,7 +127,6 @@ final class ScanCoordinator: ObservableObject {
 
     private func setTarget(_ next: ScanTarget?) {
         guard target != next else { return }
-        coaching?.cancel()
         transport = nil
         transportID = nil
         target = next
@@ -133,6 +142,13 @@ final class ScanCoordinator: ObservableObject {
         transport = connection
         transportID = id
         return connection
+    }
+
+    func startQuick(mode: ScanMode) {
+        guard phase == .setup, operation == nil else { return }
+        self.mode = mode
+        preferGuided = true
+        start()
     }
 
     func start() {
@@ -205,6 +221,7 @@ final class ScanCoordinator: ObservableObject {
                 self.passComplete = complete
                 self.flipped = flipped
                 self.telemetry.acceptedKeyframes = count
+                self.coach.readyToFinish = self.canFinish
                 self.coach.warnings = warnings
                 self.coach.coachingTip = complete ? "Pass complete. Change height or finish." : "Follow the capture dial."
             }
@@ -234,6 +251,12 @@ final class ScanCoordinator: ObservableObject {
         #endif
     }
 
+    func resetDetection() {
+        #if os(iOS) && !targetEnvironment(simulator)
+        if #available(iOS 17.0, *) { (guided as? GuidedObjectCapture)?.resetDetection() }
+        #endif
+    }
+
     func startCapturing() {
         #if os(iOS) && !targetEnvironment(simulator)
         if #available(iOS 17.0, *) { (guided as? GuidedObjectCapture)?.capture() }
@@ -242,14 +265,23 @@ final class ScanCoordinator: ObservableObject {
 
     func beginNewScanPass(afterFlip: Bool = false) {
         #if os(iOS) && !targetEnvironment(simulator)
-        if #available(iOS 17.0, *) { (guided as? GuidedObjectCapture)?.nextPass(flip: afterFlip) }
+        if #available(iOS 17.0, *), let object = guided as? GuidedObjectCapture {
+            if afterFlip { object.beginNewScanPassAfterFlip() } else { object.beginNewScanPass() }
+        }
         #endif
     }
+
+    func beginNewScanPassAfterFlip() { beginNewScanPass(afterFlip: true) }
 
     private func receive(_ value: ScanUpdate) {
         telemetry = value.telemetry
         coverage = value.coverage
         if let surface = value.surface { self.surface = surface }
+        if guided != nil {
+            coach.completeness = Int(coveragePct)
+            coach.readyToFinish = canFinish
+            return
+        }
         let t = telemetry, grid = coverage.grid
         let blur = Double(t.rejectedBlurryFrames) / Double(max(1, t.acceptedKeyframes + t.rejectedBlurryFrames))
         var local = CoachFeedback()
@@ -263,51 +295,57 @@ final class ScanCoordinator: ObservableObject {
             local.coachingTip = guidance.direction
         }
         if !t.stable { local.coachingTip = "Hold still and let the camera focus." }
+        if let speed = t.angularSpeedRadS, speed > 0.8 {
+            local.warnings.append("Move more slowly.")
+            local.coachingTip = "Slow your turn and keep the part in view."
+        }
         if t.glare { local.warnings.append("Reduce glare with diffuse light.") }
         if t.tracking != .normal && mode != .macro { local.warnings.append("Wait for tracking to recover.") }
         if mode == .macro { local.coachingTip = "Hold 175–300 mm away. Only the latest sharp surface is saved." }
-        local.readyToFinish = t.tracking == .normal && t.stable && !t.glare && t.acceptedKeyframes > 0 && coveragePct >= 90
-        if let advice = lastAdvice, t.timeUs - adviceTime < 15_000_000 {
-            local.source = advice.source
-            local.warnings += advice.warnings.filter { !local.warnings.contains($0) }
-            if t.stable { local.coachingTip = advice.coachingTip }
-            local.readyToFinish = local.readyToFinish && advice.readyToFinish
-        }
+        local.readyToFinish = canFinish
         coach = local
-        guard captureCoachConsent, allowCoach, let snapshot = value.snapshot, let manifest,
-              let client = try? connection(for: manifest.captureId) else { return }
-        sequence += 1
-        let packet = CoachTelemetry(seq: sequence, timeUs: t.timeUs, coverage: grid, tracking: t.tracking,
-                                    depthMedianMm: t.depthMedianMm, angularSpeedRadS: t.angularSpeedRadS,
-                                    gravity: world == nil ? nil : ScanPoint(0,-1,0), pressurePa: t.pressurePa, blurFraction: blur)
-        coaching = Task {
-            do {
-                try await client.createSession(manifest, allowCoach: true)
-                try Task.checkCancellation()
-                let advice = try await client.requestCoach(packet, snapshot: snapshot)
-                guard !Task.isCancelled, phase == .capturing, packet.seq == sequence else { return }
-                lastAdvice = advice
-                adviceTime = packet.timeUs
-            } catch { /* Offline guidance remains authoritative. */ }
-        }
     }
 
     func finish() {
-        guard phase == .capturing else { return }
+        guard canFinish else {
+            if phase == .capturing {
+                problem = guided == nil ? "Capture a surface first." : "Take at least 10 photos or complete the pass."
+            }
+            return
+        }
+        reconstruct()
+    }
+
+    func retryReconstruction() {
+        guard canRetryReconstruction, phase == .reconstructing, operation == nil else { return }
+        reconstruct()
+    }
+
+    private func reconstruct() {
+        canRetryReconstruction = false
+        problem = nil
+        reconstructionPct = 0
         phase = .reconstructing
-        coaching?.cancel()
         let run = generation
         operation = Task {
             defer { if run == generation { operation = nil } }
             do {
                 let result = try await finishEngine()
                 guard run == generation else { return }
-                guard let box = ScaleCalibration.bounds(result.surface), box.valid else {
+                guard var box = result.surface.modelBounds ?? ScaleCalibration.bounds(result.surface) else {
                     throw ScanError("No measurable 3D surface. Start a new scan and capture more angles.")
                 }
+                // v1 bounds must have positive extent, including a single planar depth view.
+                for i in 0..<3 where box.min[i] == box.max[i] {
+                    box.min[i] -= 0.00005
+                    box.max[i] += 0.00005
+                }
+                guard box.valid else { throw ScanError("Invalid reconstruction bounds.") }
+                reconstructionPct = 100
                 captured = result
                 surface = result.surface
                 coverage = result.coverage
+                if !result.frames.isEmpty { telemetry.acceptedKeyframes = result.frames.count }
                 telemetry.pointCount = result.surface.points.count
                 telemetry.dimensionsMm = ScaleCalibration.dimensions(box)
                 manifest?.bounds = box
@@ -318,7 +356,15 @@ final class ScanCoordinator: ObservableObject {
                 phase = .inspecting
             } catch {
                 guard run == generation else { return }
-                phase = .capturing
+                #if os(iOS) && !targetEnvironment(simulator)
+                if #available(iOS 17.0, *), let object = guided as? GuidedObjectCapture,
+                   object.canRetryReconstruction {
+                    canRetryReconstruction = true
+                    problem = error.localizedDescription
+                    return
+                }
+                #endif
+                reset()
                 problem = error.localizedDescription
             }
         }
@@ -350,10 +396,13 @@ final class ScanCoordinator: ObservableObject {
 
     func save() {
         guard phase == .inspecting, var draft = manifest, let captured, let folder else { return }
+        draft.buildGoal = goal
+        draft.prompt = prompt
+        draft.fit = goal == .buildAround ? fit : nil
         if draft.buildGoal == .buildAround {
-            guard let fit else { problem = "Choose a fit region, clearance and tolerance."; return }
-            draft.fit = fit
+            guard draft.fit != nil else { problem = "Choose a fit region, clearance and tolerance."; return }
         }
+        draft.caliper = nil
         if let c = calibration {
             // v1 carries one anchor. Encode the fitted length on the first baseline.
             draft.caliper = ScanCaliper(pointA: c.pointA, pointB: c.pointB, knownMm: c.measuredMm * c.scaleFactor)
@@ -361,6 +410,7 @@ final class ScanCoordinator: ObservableObject {
         draft.keyframes = captured.frames
         draft.coverage = captured.coverage.grid
         draft.gravity = captured.gravity
+        manifest = draft
         phase = .saving
         let run = generation
         let frozen = draft
@@ -372,9 +422,13 @@ final class ScanCoordinator: ObservableObject {
                     var meshURL: URL?
                     if !captured.surface.triangles.isEmpty {
                         let file = folder.appendingPathComponent("f000000.stl")
-                        try BinarySTLWriter.write(captured.surface.triangles, to: file)
-                        meshURL = file
-                        manifest.meshes.append(ScanMesh(path: file.lastPathComponent))
+                        do {
+                            try BinarySTLWriter.write(captured.surface.triangles, to: file)
+                            meshURL = file
+                            manifest.meshes.append(ScanMesh(path: file.lastPathComponent))
+                        } catch {
+                            if captured.usdz == nil && captured.frames.isEmpty { throw error }
+                        }
                     }
                     if let usdz = captured.usdz {
                         // The server evaluates USDZ in Z-up metres. Map that basis back to Y-up.
@@ -382,7 +436,7 @@ final class ScanCoordinator: ObservableObject {
                         manifest.meshes.append(ScanMesh(path: usdz.lastPathComponent,
                                                        meshToWorld: ScanPose(quaternionXyzw: q.vector), metersPerUnit: nil))
                     }
-                    return (try ScanBundleWriter.write(manifest, in: folder), meshURL)
+                    return (try ScanBundleWriter.write(manifest, in: folder), captured.usdz ?? meshURL)
                 }.value
                 guard run == generation else { return }
                 let saved = SavedScan(id: frozen.captureId, title: title.isEmpty ? frozen.mode.title : title, date: Date(),
@@ -460,7 +514,6 @@ final class ScanCoordinator: ObservableObject {
         generation = UUID()
         operation?.cancel()
         operation = nil
-        coaching?.cancel()
         world?.cancel()
         macro?.cancel()
         #if os(iOS) && !targetEnvironment(simulator)
@@ -470,6 +523,7 @@ final class ScanCoordinator: ObservableObject {
         macro = nil
         guided = nil
         guidedPreview = nil
+        canRetryReconstruction = false
         guidedState = ""
         passComplete = false
         canFlip = false
@@ -489,7 +543,6 @@ final class ScanCoordinator: ObservableObject {
         prompt = ""
         allowCoach = false
         captureCoachConsent = false
-        lastAdvice = nil
         telemetry = SensorTelemetry()
         surface = ScanSurface()
         coverage = CoverageEngine()

@@ -23,9 +23,14 @@ struct CameraImage {
 
     // Input is full-range bi-planar YCbCr. Sample the central ROI without copying it.
     static func quality(_ image: CVPixelBuffer) -> (sharp: Bool, glare: Bool) {
+        let detail = metrics(image)
+        return (detail.variance.map { $0 > 0 } ?? false, detail.highlights > 0.12)
+    }
+
+    static func metrics(_ image: CVPixelBuffer) -> (variance: Double?, highlights: Double) {
         CVPixelBufferLockBaseAddress(image, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddressOfPlane(image, 0) else { return (false, false) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(image, 0) else { return (nil, 0) }
         let y = base.assumingMemoryBound(to: UInt8.self)
         let w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image)
         let row = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
@@ -41,7 +46,8 @@ struct CameraImage {
                 count += 1
             }
         }
-        return (squared / count - pow(sum / count, 2) >= 45, clipped / count > 0.06)
+        guard count > 0 else { return (nil, 0) }
+        return (max(0, squared / count - pow(sum / count, 2)), clipped / count)
     }
 
     // Caller holds a read lock for the whole depth projection.
@@ -97,19 +103,26 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
     private let folder: URL
     private let update: (ScanUpdate) -> Void
     private let failure: (Error) -> Void
+    // The delegate owns tracking, gate and latest anchor revisions. Only the
+    // serial writer mutates the archive, cloud and coverage during capture.
+    private let io = DispatchQueue(label: "studio.plinth.world.io", qos: .userInitiated)
+    private let slots = DispatchSemaphore(value: 4)
+    private var anchors: [UUID: ARMeshAnchor] = [:]
+    private var gate = FrameGate()
+    private var startTime: Double?
+    private var lastReport = -Double.infinity
+    private var running = false
     private var frames: [ScanFrame] = []
-    private var anchors: [UUID: [ScanTriangle]] = [:]
+    private var bytes = 0
     private var cloud = VoxelCloud()
     private var coverage = CoverageEngine()
     private var stats = SensorTelemetry()
-    private var lastPose: ScanPose?
-    private var startTime = 0.0, lastCheck = 0.0, lastRender = 0.0, lastSnapshot = -12.0
-    private var focusSince = 0.0
-    private var running = false
-    private var camera: AVCaptureDevice?
-    private var bytes = 0
+    private var roiCenter: ScanPoint?
+    private var areaTarget = 0.0
+    private var footprint = Set<SIMD3<Int32>>()
     #if targetEnvironment(simulator)
     private var timer: DispatchSourceTimer?
+    private var simulatedFaces = [ScanTriangle]()
     #endif
 
     init(folder: URL, update: @escaping (ScanUpdate) -> Void, failure: @escaping (Error) -> Void) {
@@ -133,19 +146,15 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
             config.isLightEstimationEnabled = true
             config.planeDetection = []
             if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { config.frameSemantics.insert(.sceneDepth) }
-            if ARWorldTrackingConfiguration.supportsFrameSemantics([.sceneDepth, .smoothedSceneDepth]) {
-                config.frameSemantics.insert(.smoothedSceneDepth)
-            }
-            if ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) {
-                config.sceneReconstruction = .meshWithClassification
-            } else if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
                 config.sceneReconstruction = .mesh
             }
-            if let format = ARWorldTrackingConfiguration.recommendedVideoFormatFor4KResolution
-                ?? ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+            let hd = ARWorldTrackingConfiguration.supportedVideoFormats.filter {
+                $0.framesPerSecond == 60 && (1280...1920).contains($0.imageResolution.width)
+            }
+            if let format = hd.max(by: { $0.imageResolution.width < $1.imageResolution.width }) {
                 config.videoFormat = format
             }
-            self.camera = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera
             self.motion.start()
             self.session.run(config, options: [.resetTracking, .removeExistingAnchors])
             #endif
@@ -169,26 +178,35 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.stop()
-                let surface = self.surface()
-                if let box = ScaleCalibration.bounds(surface) { self.coverage.rebin(around: box.center) }
-                continuation.resume(returning: CapturedScan(frames: self.frames, surface: surface,
-                                                           coverage: self.coverage, gravity: ScanPoint(0, -1, 0)))
+                self.io.async {
+                    #if targetEnvironment(simulator)
+                    let faces = self.simulatedFaces
+                    #else
+                    let faces = self.anchors.values.flatMap { BinarySTLWriter.triangles($0) }
+                    #endif
+                    var surface = ScanSurface(points: self.cloud.cells.values.map(\.point), triangles: faces)
+                    if let box = ScaleCalibration.bounds(surface) {
+                        surface.modelBounds = box
+                        self.coverage.rebin(around: box.center)
+                    }
+                    continuation.resume(returning: CapturedScan(frames: self.frames, surface: surface,
+                                                               coverage: self.coverage, gravity: ScanPoint(0, -1, 0)))
+                }
             }
         }
-    }
-
-    private func surface() -> ScanSurface {
-        ScanSurface(points: cloud.cells.values.map(\.point), triangles: anchors.values.flatMap { $0 })
     }
 
     func session(_ session: ARSession, didAdd anchors: [ARAnchor]) { collect(anchors) }
     func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { collect(anchors) }
     func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
+        guard running else { return }
         for anchor in anchors { self.anchors[anchor.identifier] = nil }
     }
     private func collect(_ changes: [ARAnchor]) {
         guard running else { return }
-        for case let anchor as ARMeshAnchor in changes { anchors[anchor.identifier] = BinarySTLWriter.triangles(anchor) }
+        for case let anchor as ARMeshAnchor in changes {
+            anchors[anchor.identifier] = anchor.geometry.faces.count > 0 ? anchor : nil
+        }
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
@@ -204,95 +222,169 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard running, frame.timestamp - lastCheck >= 0.09 else { return }
-        lastCheck = frame.timestamp
-        if startTime == 0 { startTime = frame.timestamp }
-        let time = Int64((frame.timestamp - startTime) * 1e6)
-        let k = frame.camera.intrinsics, image = frame.capturedImage
+        guard running else { return }
+        let stamp = frame.timestamp
+        guard stamp.isFinite else { return }
+        if startTime == nil { startTime = stamp }
+        let time = Int64((stamp - (startTime ?? stamp)) * 1e6)
+        let camera = frame.camera, pose = ScanPose.optical(camera.transform)
+        let tracking: Tracking
+        switch camera.trackingState {
+        case .normal: tracking = .normal
+        case .limited: tracking = .limited
+        default: tracking = .lost
+        }
+        let k = camera.intrinsics, image = frame.capturedImage
         let rgb = ScanIntrinsics(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image),
                                  fx: k.columns.0.x, fy: k.columns.1.y, cx: k.columns.2.x, cy: k.columns.2.y)
-        let pose = ScanPose.optical(frame.camera.transform)
-        let quality = motion.quality(at: frame.timestamp, focalPixels: max(rgb.fx, rgb.fy),
-                                     exposure: frame.camera.exposureDuration)
-        switch frame.camera.trackingState {
-        case .normal: stats.tracking = .normal
-        case .limited: stats.tracking = .limited
-        case .notAvailable: stats.tracking = .lost
-        @unknown default: stats.tracking = .lost
+        let focal = max(rgb.fx, rgb.fy), exposure = camera.exposureDuration
+        let motionReading = motion.quality(at: stamp, focalPixels: focal, exposure: exposure)
+        let depth = frame.sceneDepth
+        var buffers: (CVPixelBuffer, CVPixelBuffer)?
+        var validDepth = 0
+        if tracking == .normal, gate.isNovel(pose), let depth, let confidence = depth.confidenceMap,
+           slots.wait(timeout: .now()) == .success {
+            let valid = Self.countDepth(depth.depthMap, confidence)
+            if valid >= FrameGate.minimumDepthPixels,
+               let z = Self.copyBuffer(depth.depthMap), let q = Self.copyBuffer(confidence) {
+                validDepth = valid
+                buffers = (z, q)
+            } else { slots.signal() }
         }
-        stats.timeUs = time
-        stats.lidarActive = frame.sceneDepth != nil
-        stats.angularSpeedRadS = quality?.speed
-        stats.accelerationRMS = quality?.accelerationRMS
-        stats.stable = quality?.stable == true
-        stats.pressurePa = motion.pressurePa
-        stats.thermalState = ProcessInfo.processInfo.thermalState
-        stats.lightIntensity = frame.lightEstimate.map { Double($0.ambientIntensity) }
-        let detail = CameraImage.quality(image)
-        stats.glare = detail.glare
-        if camera?.isAdjustingFocus == true || !detail.sharp { focusSince = 0 }
-        else if focusSince == 0 { focusSince = frame.timestamp }
-        let focused = focusSince > 0 && frame.timestamp - focusSince >= 0.15
-        if !detail.sharp || !stats.stable { stats.rejectedBlurryFrames += 1 }
-        var snapshot: Data?
-        var valid = 0, pixels = 0
-        if stats.tracking == .normal, focused, stats.stable, !detail.glare,
-           separated(pose), let depth = frame.sceneDepth, let confidence = depth.confidenceMap,
-           frames.count < 2048, bytes < 450 * 1024 * 1024 {
-            do {
-                let name = String(format: "f%06d", frames.count)
-                let path = name + ".jpg"
-                let jpg = try CameraImage.jpeg(image)
-                let d = try save(depth.depthMap, confidence, image, rgb, pose, name, time)
-                valid = d.valid
-                pixels = d.pixels
-                if valid > 0 {
-                    try jpg.write(to: folder.appendingPathComponent(path), options: .atomic)
-                    bytes += jpg.count + pixels * 3
-                    let color = ScanRGB(path: path, timeUs: time, intrinsics: rgb, rgbToWorld: pose)
-                    let gravity = quality?.worldGravity(camera: frame.camera.transform)
-                    frames.append(ScanFrame(timeUs: time, tracking: .normal, cameraToWorld: pose, depth: d.depth,
-                                            rgb: color, gravity: gravity, angularSpeedRadS: quality?.speed, pressurePa: stats.pressurePa))
-                    lastPose = pose
-                    if let box = cloud.box {
-                        coverage.record(camera: pose.translationM, center: box.center)
-                        stats.dimensionsMm = ScaleCalibration.dimensions(box)
+        let report = stamp - lastReport >= 0.1
+        let detail = buffers != nil || report ? CameraImage.metrics(image) : (variance: nil, highlights: 0.0)
+        // Update adjacent-pose velocity on every tick, even between keyframes.
+        let decision = gate.evaluate(time: stamp, tracking: tracking, pose: pose, validDepth: validDepth,
+                                     imuSpeed: motionReading?.speed, exposure: exposure, focalPixels: Double(focal),
+                                     width: rgb.width, laplacian: detail.variance, highlightFraction: detail.highlights)
+        if !decision.acceptDepth, buffers != nil { slots.signal(); buffers = nil }
+        guard report || buffers != nil else { return }
+        if report { lastReport = stamp }
+        let pair = buffers
+        let color = decision.saveRGB ? Self.copyBuffer(image) : nil
+        let gravity = motionReading?.worldGravity(camera: camera.transform)
+        let light = frame.lightEstimate.map { Double($0.ambientIntensity) }
+        let pressure = motion.pressurePa, hasMesh = !anchors.isEmpty, lidar = depth != nil
+        // Capture only owned copies and value types. No ARFrame or pooled ARKit
+        // pixel buffer may be held while the encoder or filesystem is busy.
+        io.async {
+            defer { if pair != nil { self.slots.signal() } }
+            autoreleasepool {
+                self.stats.timeUs = time
+                self.stats.tracking = tracking
+                self.stats.hasMesh = hasMesh
+                self.stats.lidarActive = lidar
+                self.stats.glare = decision.glare
+                self.stats.stable = !decision.warnSpeed
+                self.stats.angularSpeedRadS = decision.speed
+                self.stats.accelerationRMS = motionReading?.accelerationRMS
+                self.stats.lightIntensity = light
+                self.stats.pressurePa = pressure
+                self.stats.thermalState = ProcessInfo.processInfo.thermalState
+                var valid = 0, pixels = 0
+                if let pair, self.frames.count < 2048, self.bytes < 450 * 1024 * 1024 {
+                    do {
+                        let name = String(format: "f%06d", self.frames.count)
+                        let d = try self.save(pair.0, pair.1, color, rgb, pose, name, time)
+                        valid = d.valid
+                        pixels = d.pixels
+                        var photo: ScanRGB?
+                        if let color, let jpg = try? CameraImage.jpeg(color),
+                           (try? jpg.write(to: self.folder.appendingPathComponent(name + ".jpg"))) != nil {
+                            self.bytes += jpg.count
+                            photo = ScanRGB(path: name + ".jpg", timeUs: time, intrinsics: rgb, rgbToWorld: pose)
+                        } else { self.stats.rejectedBlurryFrames += 1 }
+                        self.bytes += pixels * 3
+                        self.frames.append(ScanFrame(timeUs: time, tracking: .normal, cameraToWorld: pose, depth: d.depth,
+                                                     rgb: photo, gravity: gravity, angularSpeedRadS: decision.speed, pressurePa: pressure))
+                        self.stats.acceptedKeyframes = self.frames.count
+                        self.stats.pointCount = self.cloud.cells.count
+                        if let box = self.cloud.box { self.stats.dimensionsMm = ScaleCalibration.dimensions(box) }
+                        self.coverage.support(confirmed: self.cloud.confirmed, occupied: self.cloud.cells.count)
+                    } catch {
+                        self.queue.async {
+                            guard self.running else { return }
+                            self.stop()
+                            self.failure(error)
+                        }
+                        return
                     }
-                    coverage.support(confirmed: cloud.confirmed, occupied: cloud.cells.count)
-                    stats.acceptedKeyframes = frames.count
-                    stats.pointCount = cloud.cells.count
                 }
-            } catch { stop(); failure(error); return }
+                self.coverage.observe(tracking: tracking, validDepth: valid, depthPixels: pixels)
+                if report || (pair != nil && self.frames.count == 1) {
+                    self.update(ScanUpdate(telemetry: self.stats, coverage: self.coverage))
+                }
+            }
         }
-        coverage.observe(tracking: stats.tracking, validDepth: valid, depthPixels: pixels)
-        if frame.timestamp - lastSnapshot >= 12, stats.tracking == .normal {
-            snapshot = try? CameraImage.jpeg(image, maxEdge: 768)
-            lastSnapshot = frame.timestamp
-        }
-        let render = frame.timestamp - lastRender >= 0.3
-        if render { lastRender = frame.timestamp }
-        update(ScanUpdate(telemetry: stats, coverage: coverage, surface: render ? surface() : nil, snapshot: snapshot))
     }
 
-    private func separated(_ pose: ScanPose) -> Bool {
-        guard let lastPose else { return true }
-        let dot = abs(simd_dot(lastPose.quaternionXyzw, pose.quaternionXyzw))
-        return simd_distance(lastPose.translationM, pose.translationM) >= 0.02 || dot <= cos(Float.pi / 60)
+    // Stop counting as soon as the gate has sufficient support. The writer
+    // computes the full frame fraction while it serializes the samples.
+    private static func countDepth(_ depth: CVPixelBuffer, _ confidence: CVPixelBuffer) -> Int {
+        let w = CVPixelBufferGetWidth(depth), h = CVPixelBufferGetHeight(depth)
+        guard CVPixelBufferGetWidth(confidence) == w, CVPixelBufferGetHeight(confidence) == h,
+              [kCVPixelFormatType_DepthFloat32, kCVPixelFormatType_OneComponent32Float].contains(CVPixelBufferGetPixelFormatType(depth)),
+              CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8 else { return 0 }
+        CVPixelBufferLockBaseAddress(depth, .readOnly)
+        CVPixelBufferLockBaseAddress(confidence, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(depth, .readOnly)
+            CVPixelBufferUnlockBaseAddress(confidence, .readOnly)
+        }
+        guard let z = CVPixelBufferGetBaseAddress(depth), let q = CVPixelBufferGetBaseAddress(confidence) else { return 0 }
+        var count = 0
+        for y in 0..<h {
+            let row = (z + y * CVPixelBufferGetBytesPerRow(depth)).assumingMemoryBound(to: Float.self)
+            let flags = (q + y * CVPixelBufferGetBytesPerRow(confidence)).assumingMemoryBound(to: UInt8.self)
+            for x in 0..<w where flags[x] == 1 || flags[x] == 2 {
+                let units = (row[x] * 10000).rounded()
+                if units >= 1 && units <= 65535 { count += 1 }
+                if count == FrameGate.minimumDepthPixels { return count }
+            }
+        }
+        return count
     }
 
-    private func save(_ depth: CVPixelBuffer, _ confidence: CVPixelBuffer, _ image: CVPixelBuffer,
+    private static func copyBuffer(_ source: CVPixelBuffer) -> CVPixelBuffer? {
+        var result: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source),
+                                  CVPixelBufferGetPixelFormatType(source), nil, &result) == kCVReturnSuccess,
+              let copy = result else { return nil }
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(copy, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(copy, [])
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+        let planar = CVPixelBufferIsPlanar(source)
+        for i in 0..<max(1, CVPixelBufferGetPlaneCount(source)) {
+            guard let src = planar ? CVPixelBufferGetBaseAddressOfPlane(source, i) : CVPixelBufferGetBaseAddress(source),
+                  let dst = planar ? CVPixelBufferGetBaseAddressOfPlane(copy, i) : CVPixelBufferGetBaseAddress(copy) else { return nil }
+            let h = planar ? CVPixelBufferGetHeightOfPlane(source, i) : CVPixelBufferGetHeight(source)
+            let a = planar ? CVPixelBufferGetBytesPerRowOfPlane(source, i) : CVPixelBufferGetBytesPerRow(source)
+            let b = planar ? CVPixelBufferGetBytesPerRowOfPlane(copy, i) : CVPixelBufferGetBytesPerRow(copy)
+            if a == b { memcpy(dst, src, h * a) }
+            else { for y in 0..<h { memcpy(dst + y*b, src + y*a, min(a, b)) } }
+        }
+        CVBufferPropagateAttachments(source, copy)
+        return copy
+    }
+
+    private func save(_ depth: CVPixelBuffer, _ confidence: CVPixelBuffer, _ image: CVPixelBuffer?,
                       _ rgb: ScanIntrinsics, _ pose: ScanPose, _ name: String, _ time: Int64) throws
     -> (depth: ScanDepth, valid: Int, pixels: Int) {
         let w = CVPixelBufferGetWidth(depth), h = CVPixelBufferGetHeight(depth)
         let k = rgb.resized(w, h)
-        for buffer in [depth, confidence, image] { CVPixelBufferLockBaseAddress(buffer, .readOnly) }
-        defer { for buffer in [depth, confidence, image] { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) } }
+        let buffers: [CVPixelBuffer] = [depth, confidence, image].compactMap { $0 }
+        for buffer in buffers { CVPixelBufferLockBaseAddress(buffer, .readOnly) }
+        defer { for buffer in buffers { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) } }
         guard let zBase = CVPixelBufferGetBaseAddress(depth), let cBase = CVPixelBufferGetBaseAddress(confidence),
               CVPixelBufferGetWidth(confidence) == w, CVPixelBufferGetHeight(confidence) == h else {
             throw ScanError("Invalid depth buffers.")
         }
         var axial = [UInt16](repeating: 0, count: w*h), conf = Data(count: w*h)
-        var depths: [Float] = []
+        var samples = [(Int, Int, Float, UInt8)]()
+        var valid = 0
         for y in 0..<h {
             let row = (zBase + y * CVPixelBufferGetBytesPerRow(depth)).assumingMemoryBound(to: Float.self)
             let flags = (cBase + y * CVPixelBufferGetBytesPerRow(confidence)).assumingMemoryBound(to: UInt8.self)
@@ -303,20 +395,45 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
                 axial[index] = UInt16(units).littleEndian
                 conf[index] = q
                 guard q > 0 else { continue }
-                depths.append(z)
-                let color = CameraImage.color(image, x: (2*x+1)*rgb.width/(2*w), y: (2*y+1)*rgb.height/(2*h))
-                cloud.add(pose.world(k.project(x, y, z)), color: color, confidence: q, frame: frames.count)
+                valid += 1
+                // Preserve every pixel in the archive. Subsample only the guidance cloud.
+                if valid <= 20 || (x % 3 == 0 && y % 3 == 0) { samples.append((x, y, z, q)) }
             }
         }
+        guard valid >= FrameGate.minimumDepthPixels else { throw ScanError("Invalid depth data.") }
+        let centerDepths = samples.compactMap { x, y, z, _ in
+            abs(x - w/2) < w/6 && abs(y - h/2) < h/6 ? z : nil
+        }
+        let depths = (centerDepths.isEmpty ? samples.map { $0.2 } : centerDepths).sorted()
+        let median = depths[depths.count / 2]
+        stats.depthMedianMm = Double(median) * 1000
+        if roiCenter == nil {
+            // Fix the ROI at the center of the first image. Target two sides of
+            // its central half-width/half-height footprint in physical meters.
+            roiCenter = pose.world(ScanPoint(0, 0, median))
+            areaTarget = max(0.005, Double(median * median * Float(w*h) / (2 * k.fx * k.fy)))
+        }
+        let center = roiCenter ?? pose.translationM
+        // A hemisphere of this radius has the target area. A flat first
+        // view can cover roughly half the target, leaving room for side views.
+        let radiusSquared = Float(areaTarget / (2 * .pi))
+        for (x, y, z, q) in samples {
+            let p = pose.world(k.project(x, y, z))
+            if simd_distance_squared(p, center) <= radiusSquared, footprint.count < 300_000 {
+                footprint.insert(SIMD3<Int32>((p / 0.01).rounded(.down)))
+            }
+            if cloud.cells.count < 180_000 {
+                let color = image.map { CameraImage.color($0, x: (2*x+1)*rgb.width/(2*w), y: (2*y+1)*rgb.height/(2*h)) }
+                    ?? ScanPoint(repeating: 0.7)
+                cloud.add(p, color: color, confidence: q, frame: frames.count)
+            }
+        }
+        coverage.area(camera: pose.translationM, center: center, squareMeters: Double(footprint.count) * 0.0001, target: areaTarget)
         let descriptor = ScanDepth(path: name + ".d16", timeUs: time, source: .lidar, intrinsics: k,
                                    confidence: ScanConfidence(path: name + ".c8"))
-        if !depths.isEmpty {
-            depths.sort()
-            stats.depthMedianMm = Double(depths[depths.count / 2]) * 1000
-            try axial.withUnsafeBytes { try Data($0).write(to: folder.appendingPathComponent(descriptor.path)) }
-            try conf.write(to: folder.appendingPathComponent(name + ".c8"))
-        }
-        return (descriptor, depths.count, w*h)
+        try axial.withUnsafeBytes { try Data($0).write(to: folder.appendingPathComponent(descriptor.path)) }
+        try conf.write(to: folder.appendingPathComponent(name + ".c8"))
+        return (descriptor, valid, w*h)
     }
 
     #if targetEnvironment(simulator)
@@ -332,7 +449,7 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
         var axial = [UInt16](repeating: 0, count: k.width*k.height)
         var confidence = Data(count: axial.count)
         var rgba = Data(count: axial.count * 4)
-        var count = 0
+        var samples = [(ScanPoint, ScanPoint)]()
         for y in 0..<k.height {
             for x in 0..<k.width {
                 let i = y*k.width + x
@@ -348,59 +465,79 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
                 for channel in 0..<3 { rgba[4*i+channel] = UInt8(rgb[channel] * 255) }
                 axial[i] = UInt16((z * 10000).rounded()).littleEndian
                 confidence[i] = 2
-                cloud.add(p, color: rgb, confidence: 2, frame: tick)
-                count += 1
+                samples.append((p, rgb))
             }
         }
+        let decision = gate.evaluate(time: Double(tick) / 8, tracking: .normal, pose: pose,
+                                     validDepth: samples.count, imuSpeed: nil, exposure: 1.0/480,
+                                     focalPixels: Double(k.fx), width: k.width, laplacian: 1, highlightFraction: 0)
+        stats.angularSpeedRadS = decision.speed
+        stats.stable = !decision.warnSpeed
+        stats.lidarActive = true
+        coverage.observe(tracking: .normal, validDepth: samples.count, depthPixels: axial.count)
+        guard decision.acceptDepth else { return }
+        for (p, rgb) in samples {
+            cloud.add(p, color: rgb, confidence: 2, frame: tick)
+            footprint.insert(SIMD3<Int32>((p / 0.01).rounded(.down)))
+        }
+        coverage.area(camera: eye, center: .zero, squareMeters: Double(footprint.count) * 0.0001, target: 0.03)
         let space = CGColorSpaceCreateDeviceRGB()
         let image = CIImage(bitmapData: rgba, bytesPerRow: k.width * 4, size: CGSize(width: k.width, height: k.height),
                             format: .RGBA8, colorSpace: space)
-        guard let jpg = CameraImage.context.jpegRepresentation(of: image, colorSpace: space) else {
-            throw ScanError("Could not render synthetic frame.")
-        }
         let name = String(format: "f%06d", tick)
         let t = Int64(tick * 125000)
-        try jpg.write(to: folder.appendingPathComponent(name + ".jpg"))
+        var color: ScanRGB?
+        if decision.saveRGB, let jpg = CameraImage.context.jpegRepresentation(of: image, colorSpace: space) {
+            try jpg.write(to: folder.appendingPathComponent(name + ".jpg"))
+            color = ScanRGB(path: name + ".jpg", timeUs: t, intrinsics: k, rgbToWorld: pose)
+        }
         try axial.withUnsafeBytes { try Data($0).write(to: folder.appendingPathComponent(name + ".d16")) }
         try confidence.write(to: folder.appendingPathComponent(name + ".c8"))
         let d = ScanDepth(path: name + ".d16", timeUs: t, source: .lidar, intrinsics: k, confidence: ScanConfidence(path: name + ".c8"))
-        let color = ScanRGB(path: name + ".jpg", timeUs: t, intrinsics: k, rgbToWorld: pose)
         frames.append(ScanFrame(timeUs: t, tracking: .normal, cameraToWorld: pose, depth: d, rgb: color, gravity: ScanPoint(0,-1,0)))
         stats.acceptedKeyframes = frames.count
-        coverage.record(camera: eye, center: .zero)
-        coverage.observe(tracking: .normal, validDepth: count, depthPixels: axial.count)
     }
 
     private func simulate() {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         self.timer = timer
-        let id = UUID()
         var tick = 0
         timer.schedule(deadline: .now(), repeating: .milliseconds(125))
         timer.setEventHandler { [weak self] in
             guard let self, self.running else { return }
-            let i = tick % 73, a = Float(i % 24) * .pi / 12 + 0.1
-            let e = Float(i / 24) * .pi / 8 + 0.12
+            let a = Float(tick) * .pi / 36 + 0.1
+            let e = Float(tick) * 0.005 + 0.12
             let p = ScanPoint(cos(a)*cos(e), sin(e), -sin(a)*cos(e))
             let extent = ScanPoint(0.06, 0.04, 0.03)
-            do { try self.syntheticFrame(eye: p * 0.38, extent: extent, tick: tick) }
-            catch { self.stop(); self.failure(error); return }
-            let vertices = (0..<8).map { (v: Int) -> ScanPoint in
-                ScanPoint(v & 1 == 0 ? -1 : 1, v & 2 == 0 ? -1 : 1, v & 4 == 0 ? -1 : 1) * extent
-            }
-            let faces = [[0,2,3],[0,3,1],[4,5,7],[4,7,6],[0,1,5],[0,5,4],[2,6,7],[2,7,3],[0,4,6],[0,6,2],[1,3,7],[1,7,5]]
-            self.anchors[id] = faces.map { ScanTriangle(a: vertices[$0[0]], b: vertices[$0[1]], c: vertices[$0[2]]) }
-            self.coverage.support(confirmed: self.cloud.confirmed, occupied: self.cloud.cells.count)
-            self.stats.tracking = .normal
-            self.stats.stable = true
-            self.stats.dimensionsMm = extent * 2000
-            self.stats.pointCount = self.cloud.cells.count
-            self.stats.timeUs = Int64(tick * 125000)
-            self.update(ScanUpdate(telemetry: self.stats, coverage: self.coverage, surface: self.surface()))
+            let index = tick
+            self.io.async { self.simulateTick(eye: p * 0.38, extent: extent, tick: index) }
             tick += 1
             if tick == 73 { self.timer?.cancel() }
         }
         timer.resume()
+    }
+
+    private func simulateTick(eye: ScanPoint, extent: ScanPoint, tick: Int) {
+        do { try syntheticFrame(eye: eye, extent: extent, tick: tick) }
+        catch {
+            queue.async { self.stop(); self.failure(error) }
+            return
+        }
+        if simulatedFaces.isEmpty {
+            let vertices = (0..<8).map { (v: Int) -> ScanPoint in
+                ScanPoint(v & 1 == 0 ? -1 : 1, v & 2 == 0 ? -1 : 1, v & 4 == 0 ? -1 : 1) * extent
+            }
+            let faces = [[0,2,3],[0,3,1],[4,5,7],[4,7,6],[0,1,5],[0,5,4],[2,6,7],[2,7,3],[0,4,6],[0,6,2],[1,3,7],[1,7,5]]
+            simulatedFaces = faces.map { ScanTriangle(a: vertices[$0[0]], b: vertices[$0[1]], c: vertices[$0[2]]) }
+        }
+        coverage.support(confirmed: cloud.confirmed, occupied: cloud.cells.count)
+        stats.tracking = .normal
+        stats.hasMesh = true
+        stats.dimensionsMm = extent * 2000
+        stats.pointCount = cloud.cells.count
+        stats.timeUs = Int64(tick * 125000)
+        update(ScanUpdate(telemetry: stats, coverage: coverage,
+                          surface: tick == 0 ? ScanSurface(triangles: simulatedFaces) : nil))
     }
     #endif
 }

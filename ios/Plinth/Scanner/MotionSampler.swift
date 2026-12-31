@@ -4,12 +4,14 @@ import simd
 
 final class MotionSampler {
     struct Reading {
-        let time, speed, accelerationSquared: Double
+        let time, accelerationSquared: Double
+        let rate: SIMD3<Double>
         let gravity: ScanPoint
     }
     struct Quality {
         let speed, accelerationRMS, blurPixels: Double
         let gravityDevice: ScanPoint
+        // Single-shot TrueDepth macro only. LiDAR uses FrameGate independently.
         var stable: Bool { speed < 0.25 && blurPixels < 1 }
 
         // Device axes -> rear landscape sensor (right/up/back) -> AR world.
@@ -41,9 +43,9 @@ final class MotionSampler {
             manager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: queue) { [weak self] sample, _ in
                 guard let self, let sample else { return }
                 let w = sample.rotationRate, a = sample.userAcceleration, g = sample.gravity
-                let reading = Reading(time: sample.timestamp, speed: sqrt(w.x*w.x + w.y*w.y + w.z*w.z),
+                let reading = Reading(time: sample.timestamp,
                                       accelerationSquared: (a.x*a.x + a.y*a.y + a.z*a.z) * 9.80665 * 9.80665,
-                                      gravity: ScanPoint(Float(g.x), Float(g.y), Float(g.z)))
+                                      rate: SIMD3(w.x, w.y, w.z), gravity: ScanPoint(Float(g.x), Float(g.y), Float(g.z)))
                 self.lock.lock()
                 self.ring[self.index] = reading
                 self.index = (self.index + 1) % self.ring.count
@@ -62,14 +64,30 @@ final class MotionSampler {
     }
 
     func quality(at time: Double, focalPixels: Float, exposure: Double) -> Quality? {
+        guard exposure > 0, exposure.isFinite else { return nil }
+        var before: Reading?, after: Reading?
+        var total = 0.0, count = 0
         lock.lock()
-        let samples = ring.compactMap { $0 }.filter { abs($0.time - time) <= 0.05 }
+        // The ring is written in timestamp order. Walk only the recent window.
+        for offset in 1...ring.count {
+            guard let sample = ring[(index + ring.count - offset) % ring.count],
+                  sample.time >= time - 0.080 else { break }
+            guard sample.time <= time + 0.080 else { continue }
+            if sample.time > time { after = sample }
+            else if before == nil { before = sample }
+            total += sample.accelerationSquared
+            count += 1
+        }
         lock.unlock()
-        guard let near = samples.min(by: { abs($0.time - time) < abs($1.time - time) }),
-              abs(near.time - time) <= 0.03, exposure > 0 else { return nil }
-        let rms = sqrt(samples.reduce(0) { $0 + $1.accelerationSquared } / Double(samples.count))
-        return Quality(speed: near.speed, accelerationRMS: rms,
-                       blurPixels: Double(focalPixels) * near.speed * exposure, gravityDevice: near.gravity)
+        guard let a = before ?? after else { return nil }
+        let b = after ?? a
+        let f = b.time > a.time ? (time - a.time) / (b.time - a.time) : 0
+        let speed = simd_length(a.rate + (b.rate - a.rate) * f)
+        let gravity = a.gravity + (b.gravity - a.gravity) * Float(f)
+        guard speed.isFinite, simd_length_squared(gravity) > 1e-8 else { return nil }
+        let rms = sqrt(total / Double(count))
+        return Quality(speed: speed, accelerationRMS: rms,
+                       blurPixels: Double(focalPixels) * speed * exposure, gravityDevice: gravity)
     }
 
     func stop() {

@@ -9,9 +9,12 @@ struct ScanFinishView: View {
     @Environment(\.openURL) private var openURL
 
     private var phase: ScanCoordinator.Phase { coordinator.phase }
-    private var busy: Bool { [.reconstructing, .saving, .uploading, .processing].contains(phase) }
+    /// Building the model failed, but the photos are still there to try again with.
+    private var needsRetry: Bool { phase == .reconstructing && coordinator.canRetryReconstruction }
+    private var busy: Bool { !needsRetry && [.reconstructing, .saving, .uploading, .processing].contains(phase) }
     private var event: String { coordinator.serverProgress?.event ?? "" }
     private var failed: Bool { phase == .done && (event == "failed" || event == "cancelled") }
+    private var succeeded: Bool { phase == .saved || (phase == .done && !failed) }
     private var designId: String? { coordinator.currentScan?.uploadedDesignId ?? coordinator.serverProgress?.designId }
 
     var body: some View {
@@ -41,15 +44,16 @@ struct ScanFinishView: View {
 
     private var backdrop: some View {
         ZStack {
-            LinearGradient(colors: [Color(scanHex: 0x1C0A10), ScanTheme.canvas], startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [ScanTheme.accent.opacity(0.22), .clear], center: .top, startRadius: 0, endRadius: 440)
+            ScanTheme.canvas
+            RadialGradient(colors: [Color(scanHex: 0x4A0F1A), Color(scanHex: 0x1C0A10), ScanTheme.canvas],
+                           center: .center, startRadius: 0, endRadius: 520)
         }
     }
 
     private var content: some View {
-        VStack(spacing: 18) {
-            ScanEmblem(color: phase == .done && !failed ? ScanTheme.emerald : ScanTheme.accent, spinning: busy)
-                .frame(width: 132, height: 132)
+        VStack(spacing: 22) {
+            ScanEmblem(color: succeeded ? ScanTheme.emerald : ScanTheme.accent, spinning: busy)
+                .frame(width: 148, height: 148)
             VStack(spacing: 6) {
                 Text(headline)
                     .font(.title2.weight(.bold))
@@ -59,15 +63,16 @@ struct ScanFinishView: View {
                 }
             }
             .multilineTextAlignment(.center)
-            if phase != .saved {
-                VStack(spacing: 8) {
+            if phase != .saved && !needsRetry {
+                VStack(spacing: 10) {
                     if let value = percent {
                         Text("\(Int(value))%")
                             .font(.system(size: 40, weight: .bold).monospacedDigit())
                             .foregroundColor(ScanTheme.text)
                     }
-                    ScanProgressBar(value: percent, color: phase == .done && !failed ? ScanTheme.emerald : ScanTheme.accent)
+                    ScanProgressBar(value: percent, color: succeeded ? ScanTheme.emerald : ScanTheme.accent)
                 }
+                .padding(.horizontal, 24)
             }
             if busy {
                 Text("Keep Plinth open until this finishes. The phone may get warm.")
@@ -82,14 +87,13 @@ struct ScanFinishView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .scanCard(14, edge: ScanTheme.amber.opacity(0.5))
             }
-            steps
         }
         .padding(.vertical, 16)
     }
 
     private var headline: String {
         switch phase {
-        case .reconstructing: return "Finishing the model"
+        case .reconstructing: return needsRetry ? "Could not build the model" : "Finishing the model"
         case .saving: return "Saving your scan"
         case .saved: return coordinator.problem == nil ? "Saved on this phone" : "Not sent yet"
         case .uploading: return "Sending to Plinth"
@@ -113,6 +117,7 @@ struct ScanFinishView: View {
     }
 
     private var detail: String? {
+        if needsRetry { return "Your photos are safe. Try building again." }
         if phase == .processing || phase == .done {
             let text = coordinator.serverProgress?.detail ?? ""
             return text.isEmpty ? coordinator.currentScan?.title : text
@@ -131,38 +136,13 @@ struct ScanFinishView: View {
         }
     }
 
-    private var step: Int {
-        switch phase {
-        case .reconstructing: return 0
-        case .saving: return 1
-        case .saved, .uploading: return 2
-        case .processing: return 3
-        case .done: return failed ? 3 : 4
-        case .setup, .capturing, .inspecting: return 0
-        }
-    }
-
-    private var steps: some View {
-        let names = ["Build the model", "Save on this phone", "Send to Plinth", "Build and audit"]
-        return VStack(alignment: .leading, spacing: 12) {
-            ForEach(names.indices, id: \.self) { i in
-                HStack(spacing: 12) {
-                    Image(systemName: i < step ? "checkmark.circle.fill" : i == step ? "circle.inset.filled" : "circle")
-                        .foregroundColor(i < step ? ScanTheme.emerald : i == step ? ScanTheme.accent : ScanTheme.line)
-                    Text(names[i])
-                        .foregroundColor(i <= step ? ScanTheme.text : ScanTheme.muted)
-                    Spacer()
-                }
-                .font(.subheadline)
-                .accessibilityElement(children: .combine)
-                .accessibilityValue(i < step ? "Done" : i == step ? "Current" : "Waiting")
-            }
-        }
-        .scanCard()
-    }
-
     private var actions: some View {
         VStack(spacing: 8) {
+            if needsRetry {
+                Button("Retry building model") { coordinator.retryReconstruction() }
+                    .buttonStyle(ScanButtonStyle())
+                Button("Start over", action: reset).buttonStyle(ScanButtonStyle(primary: false))
+            }
             if (phase == .processing || phase == .done) && !failed, let id = designId {
                 Button("Open in Plinth") { open(id) }.buttonStyle(ScanButtonStyle())
             }

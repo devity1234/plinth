@@ -12,8 +12,8 @@ import studio.plinth.R
 import kotlin.math.*
 
 /**
- * The hemisphere around the part, seen from above. Rings are elevation (rim: table height, middle:
- * straight above), sectors are azimuth. It turns with the person, who is always at the bottom, so a
+ * The first orbit is on the rim, the second height on the inner ring. Sectors are azimuth.
+ * It turns with the person, who is always at the bottom, so a
  * gap on the right of the radar is a step to the right.
  */
 class CoverageRadarView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) :
@@ -39,8 +39,7 @@ class CoverageRadarView @JvmOverloads constructor(context: Context, attrs: Attri
     private val path = Path()
     private val outer = RectF()
     private val inner = RectF()
-    /** Ring edges as fractions of the radius, from the rim to the cap. */
-    private val rings = floatArrayOf(1f, .76f, .52f, .28f)
+    private val rings = floatArrayOf(1f, .66f, .32f)
 
     fun show(bins: List<Boolean>, flipped: Boolean, heading: Pair<Double, Double>?, next: CoverageTracker.Target?) {
         if (bins == this.bins && flipped == this.flipped && heading == this.heading && next == this.next) return
@@ -54,12 +53,6 @@ class CoverageRadarView @JvmOverloads constructor(context: Context, attrs: Attri
     /** Canvas angle of an azimuth. Underneath, the same step goes the other way round the part's axis. */
     private fun angle(azimuth: Double) = (90 - (azimuth - (heading?.first ?: 0.0)) * if (flipped) -1 else 1).toFloat()
 
-    private fun radius(elevation: Double, r: Float): Float {
-        val e = abs(elevation).coerceAtMost(90.0)
-        val cap = r * rings[3]
-        return if (e < 75) (r - (r - cap) * e / 75).toFloat() else (cap * (90 - e) / 15).toFloat()
-    }
-
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f
         val cy = height / 2f
@@ -72,12 +65,6 @@ class CoverageRadarView @JvmOverloads constructor(context: Context, attrs: Attri
         val gap = density * .9f
         for ((band, count) in CoverageTracker.BANDS.withIndex()) {
             val big = r * rings[band]
-            if (count == 1) {
-                fill.color = if (bins.getOrNull(index) == true) green else missing
-                canvas.drawCircle(cx, cy, big - gap, fill)
-                index++
-                continue
-            }
             val small = r * rings[band + 1]
             outer.set(cx - big + gap, cy - big + gap, cx + big - gap, cy + big - gap)
             inner.set(cx - small, cy - small, cx + small, cy + small)
@@ -98,11 +85,11 @@ class CoverageRadarView @JvmOverloads constructor(context: Context, attrs: Attri
         }
 
         val here = heading
-        val py = cy + radius(here?.second ?: 0.0, r - 3 * density)
+        val py = cy + r
         val target = next?.takeIf { it.flipped == flipped }
         if (target != null) {
-            val band = min(3, (target.elevation / 25).toInt())
-            val middle = if (band == 3) 0f else r * (rings[band] + rings[band + 1]) / 2
+            val band = target.ring
+            val middle = r * (rings[band] + rings[band + 1]) / 2
             val a = Math.toRadians(angle(target.azimuth).toDouble())
             val tx = cx + (middle * cos(a)).toFloat()
             val ty = cy + (middle * sin(a)).toFloat()

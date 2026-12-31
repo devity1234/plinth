@@ -11,6 +11,7 @@ struct PointCloudRenderer: UIViewRepresentable {
     let surface: ScanSurface
     var display: ScanDisplay = .rgb
     var session: ARSession?
+    var usdzURL: URL?
     var pins: [ScanPoint] = []
     var scale: Double = 1
     var onPin: ((ScanPoint) -> Void)?
@@ -22,17 +23,32 @@ struct PointCloudRenderer: UIViewRepresentable {
         if let session {
             let ar = ARSCNView(frame: .zero)
             ar.session = session
+            ar.delegate = context.coordinator.meshDelegate
+            ar.automaticallyUpdatesLighting = false
             view = ar
         } else {
             view = SCNView(frame: .zero)
             view.backgroundColor = .black
+            view.antialiasingMode = .multisampling4X
             view.allowsCameraControl = true
             view.defaultCameraController.interactionMode = .orbitTurntable
             view.defaultCameraController.inertiaEnabled = true
         }
         view.scene = SCNScene()
         view.preferredFramesPerSecond = 60
-        view.autoenablesDefaultLighting = true
+        if session == nil {
+            let lights: [(SCNLight.LightType, CGFloat, Float, Float)] = [
+                (.ambient, 480, 0, 0), (.directional, 1050, -0.7, -0.7), (.directional, 380, 0.4, 1.9)
+            ]
+            for (type, power, x, y) in lights {
+                let node = SCNNode()
+                node.light = SCNLight()
+                node.light?.type = type
+                node.light?.intensity = power
+                node.eulerAngles = SCNVector3(x, y, 0)
+                view.scene?.rootNode.addChildNode(node)
+            }
+        }
         view.scene?.rootNode.addChildNode(context.coordinator.model)
         view.scene?.rootNode.addChildNode(context.coordinator.markers)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Renderer.tap(_:)))
@@ -41,31 +57,43 @@ struct PointCloudRenderer: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
+        guard session == nil else { return }
         let renderer = context.coordinator
         renderer.onPin = onPin
-        if renderer.revision != surface.revision || renderer.mode != display {
+        let url = display == .wireframe || display == .confidence ? nil : (usdzURL ?? surface.usdzURL)
+        if renderer.revision != surface.revision || renderer.mode != display || renderer.url != url {
             renderer.revision = surface.revision
             renderer.mode = display
-            renderer.model.geometry = Self.geometry(surface, display: display)
-            if session == nil, !renderer.framed, let bounds = ScaleCalibration.bounds(surface) {
-                let camera = SCNNode()
-                camera.camera = SCNCamera()
-                camera.camera?.zNear = 0.001
-                camera.camera?.automaticallyAdjustsZRange = true
-                let diagonal = max(0.02, simd_distance(bounds.min, bounds.max))
-                renderer.radius = diagonal * 0.006
-                camera.simdPosition = bounds.center + ScanPoint(0.55, 0.4, 1.25) * diagonal
-                camera.look(at: SCNVector3(bounds.center))
-                view.scene?.rootNode.addChildNode(camera)
-                view.pointOfView = camera
-                view.defaultCameraController.target = SCNVector3(bounds.center)
-                renderer.framed = true
+            renderer.url = url
+            let ticket = UUID()
+            renderer.ticket = ticket
+            let scan = surface, mode = display
+            // Never rebuild an Inspect mesh or a large fallback point cloud on
+            // the main thread. A newer display selection invalidates this load.
+            renderer.loader.async { [weak renderer, weak view] in
+                let content = SCNNode()
+                var frameBounds = scan.modelBounds
+                if let url, let scene = try? SCNScene(url: url, options: nil) {
+                    content.addChildNode(scene.rootNode.clone())
+                    let box = content.boundingBox
+                    let rendered = ScanBounds(min: ScanPoint(box.min), max: ScanPoint(box.max))
+                    if rendered.valid { frameBounds = rendered }
+                } else {
+                    content.geometry = Self.geometry(scan, display: mode)
+                }
+                let bounds = frameBounds ?? ScaleCalibration.bounds(scan)
+                DispatchQueue.main.async { [weak renderer, weak view] in
+                    guard let renderer, let view, renderer.ticket == ticket else { return }
+                    renderer.model.childNodes.forEach { $0.removeFromParentNode() }
+                    renderer.model.addChildNode(content)
+                    if let bounds { renderer.frame(view, bounds: bounds) }
+                }
             }
         }
         renderer.annotate(pins, scale: scale)
     }
 
-    private static func geometry(_ surface: ScanSurface, display: ScanDisplay) -> SCNGeometry? {
+    private nonisolated static func geometry(_ surface: ScanSurface, display: ScanDisplay) -> SCNGeometry? {
         if !surface.triangles.isEmpty && (surface.points.isEmpty || display == .wireframe || display == .shaded) {
             let count = surface.triangles.count * 3
             var vertices: [SCNVector3] = [], normals: [SCNVector3] = []
@@ -108,7 +136,79 @@ struct PointCloudRenderer: UIViewRepresentable {
         return result
     }
 
+    // ARSCNView owns and transforms one node per anchor identifier. Keep the
+    // callback on SceneKit's renderer thread. Never touch SwiftUI state here.
+    final class MeshDelegate: NSObject, ARSCNViewDelegate {
+        private let wireName = "plinth.mesh.edges"
+
+        func renderer(_ renderer: SCNSceneRenderer, didAdd node: SCNNode, for anchor: ARAnchor) {
+            guard let mesh = anchor as? ARMeshAnchor else { return }
+            node.name = mesh.identifier.uuidString
+            refresh(node, mesh.geometry)
+        }
+
+        func renderer(_ renderer: SCNSceneRenderer, didUpdate node: SCNNode, for anchor: ARAnchor) {
+            guard let mesh = anchor as? ARMeshAnchor else { return }
+            refresh(node, mesh.geometry)
+        }
+
+        func renderer(_ renderer: SCNSceneRenderer, didRemove node: SCNNode, for anchor: ARAnchor) {
+            guard anchor is ARMeshAnchor else { return }
+            node.geometry = nil
+            node.childNode(withName: wireName, recursively: false)?.removeFromParentNode()
+            node.childNode(withName: "plinth.mesh.depth", recursively: false)?.removeFromParentNode()
+        }
+
+        private func refresh(_ node: SCNNode, _ mesh: ARMeshGeometry) {
+            let faces = mesh.faces
+            guard faces.count > 0, faces.indexCountPerPrimitive == 3 else {
+                node.geometry = nil
+                node.childNode(withName: wireName, recursively: false)?.geometry = nil
+                node.childNode(withName: "plinth.mesh.depth", recursively: false)?.geometry = nil
+                return
+            }
+            func source(_ data: ARGeometrySource, _ semantic: SCNGeometrySource.Semantic) -> SCNGeometrySource {
+                SCNGeometrySource(buffer: data.buffer, vertexFormat: data.format, semantic: semantic,
+                                  vertexCount: data.count, dataOffset: data.offset, dataStride: data.stride)
+            }
+            let sources = [source(mesh.vertices, .vertex), source(mesh.normals, .normal)]
+            let indices = Data(bytes: faces.buffer.contents(), count: faces.count * 3 * faces.bytesPerIndex)
+            let element = SCNGeometryElement(data: indices, primitiveType: .triangles,
+                                             primitiveCount: faces.count, bytesPerIndex: faces.bytesPerIndex)
+            func layer(_ mode: SCNFillMode, color: UIColor) -> SCNGeometry {
+                let geometry = SCNGeometry(sources: sources, elements: [element])
+                let material = SCNMaterial()
+                material.lightingModel = .constant
+                material.diffuse.contents = color
+                material.fillMode = mode
+                material.isDoubleSided = true
+                material.readsFromDepthBuffer = true
+                material.writesToDepthBuffer = mode == .fill
+                geometry.materials = [material]
+                return geometry
+            }
+            // Pre-fill depth across all reconstructed real surfaces, so back
+            // faces and wires behind closer anchors stay hidden through the tint.
+            let occluder = node.childNode(withName: "plinth.mesh.depth", recursively: false) ?? SCNNode()
+            occluder.name = "plinth.mesh.depth"
+            occluder.renderingOrder = -1
+            occluder.geometry = layer(.fill, color: .white)
+            occluder.geometry?.firstMaterial?.colorBufferWriteMask = []
+            if occluder.parent == nil { node.addChildNode(occluder) }
+            node.geometry = layer(.fill, color: UIColor(red: 0, green: 0.88, blue: 0.59, alpha: 0.29))
+            let wire = node.childNode(withName: wireName, recursively: false) ?? SCNNode()
+            wire.name = wireName
+            wire.renderingOrder = 1
+            wire.geometry = layer(.lines, color: UIColor(red: 0.36, green: 1, blue: 0.9, alpha: 0.43))
+            if wire.parent == nil { node.addChildNode(wire) }
+        }
+    }
+
     @MainActor final class Renderer: NSObject {
+        let meshDelegate = MeshDelegate()
+        let loader = DispatchQueue(label: "studio.plinth.inspect", qos: .userInitiated)
+        var ticket = UUID()
+        var url: URL?
         let model = SCNNode(), markers = SCNNode()
         var revision: UUID?
         var mode: ScanDisplay?
@@ -118,11 +218,37 @@ struct PointCloudRenderer: UIViewRepresentable {
         private var previous: [ScanPoint] = []
         private var previousScale: Double = 1
 
+        func frame(_ view: SCNView, bounds: ScanBounds) {
+            guard !framed else { return }
+            let camera = SCNNode()
+            camera.camera = SCNCamera()
+            camera.camera?.zNear = 0.001
+            camera.camera?.automaticallyAdjustsZRange = true
+            let diagonal = max(0.02, simd_distance(bounds.min, bounds.max))
+            radius = diagonal * 0.006
+            let portrait = Float(max(1, view.bounds.height / max(1, view.bounds.width)))
+            camera.simdPosition = bounds.center + ScanPoint(0.55, 0.4, 1.25) * diagonal * portrait
+            camera.look(at: SCNVector3(bounds.center))
+            view.scene?.rootNode.addChildNode(camera)
+            view.pointOfView = camera
+            view.defaultCameraController.target = SCNVector3(bounds.center)
+            framed = true
+        }
+
         @objc func tap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view as? SCNView, let onPin else { return }
             let point = gesture.location(in: view)
             let hits = view.hitTest(point, options: [.backFaceCulling: false, .rootNode: model])
-            if let hit = hits.first(where: { $0.node === model }) { onPin(ScanPoint(hit.worldCoordinates)) }
+            for hit in hits {
+                var ancestor: SCNNode? = hit.node
+                while let node = ancestor, node !== markers {
+                    if node === model {
+                        onPin(ScanPoint(hit.worldCoordinates))
+                        return
+                    }
+                    ancestor = node.parent
+                }
+            }
         }
 
         func annotate(_ pins: [ScanPoint], scale: Double) {
@@ -162,9 +288,10 @@ struct InspectSceneView: View {
     @Binding var pins: [ScanPoint]
     var scale: Double = 1
     var display: ScanDisplay = .shaded
+    var usdzURL: URL?
 
     var body: some View {
-        PointCloudRenderer(surface: surface, display: display, pins: pins, scale: scale) { p in
+        PointCloudRenderer(surface: surface, display: display, usdzURL: usdzURL, pins: pins, scale: scale) { p in
             if pins.count >= 2 { pins = [] }
             pins.append(p)
         }
