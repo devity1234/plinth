@@ -11,7 +11,7 @@ import os
 
 STIFF = {"PLA", "PETG", "ABS", "ASA", "PC", "PA", "PET"}
 # Extra room per side for what a plastic shrinks, as a share of the length, and for how exactly it prints, in mm.
-ROOM = {"TPU": (0.0015, 0.0, 0.0), "PLA": (0.0015, 0.15, 0.25), "PETG": (0.002, 0.12, 0.2)}
+ROOM = {"TPU": (0.0015, 0.0, 0.0), "PLA": (0.0015, 0.15, 0.18), "PETG": (0.002, 0.12, 0.16)}
 
 
 def table():
@@ -230,6 +230,7 @@ def make_case(k, d, plastic, wall, back, lip, above, fit, buttons, rim=False):
         s, y, z = side(b["side"]), b["y"], back + b.get("z", t / 2)
         face, skin = s * (w / 2 + gx), s * (w / 2 + out)
         soft = buttons == "covered" and not stiff and not b.get("open")
+        camera_control = bool(b.get("open")) and b["name"] == "Camera Control"
         if soft:
             # A thin wall that bends: a pocket behind it with a roof that prints by itself, a bump to feel outside and
             # one inside that reaches the button.
@@ -243,8 +244,21 @@ def make_case(k, d, plastic, wall, back, lip, above, fit, buttons, rim=False):
             bumps.append(pill(k, (skin - s * 0.3, y, z), "x", b["length"] + 1.0, 2.6, 1.3, [(0.0, 0.5), (s * 0.3, 0.5), (s * 0.9, -0.1)]))
         elif stiff:
             # Open to the top: a hard case has no lip to keep there, and the slot needs no bridge.
-            low = z - 3.0
-            clear.append(pill(k, (face - s, y, (low + top + 3) / 2), "x", b["length"] + 6.0, top + 3 - low, 2.0, [(0.0, 0.0), (s * 1.05, 0.0), (s * (wall + 2.0), wall + 1.0)]))
+            extra = 7.0 if camera_control else 6.0
+            low = max(z - (3.4 if camera_control else 3.0), 0.8)
+            flare = wall + (1.4 if camera_control else 1.0)
+            clear.append(pill(k, (face - s, y, (low + top + 3) / 2), "x", b["length"] + extra, top + 3 - low, 2.0, [(0.0, 0.0), (s * 1.05, 0.0), (s * (wall + 2.0), flare)]))
+        elif camera_control:
+            # Capacitive sapphire sensor on iPhone 16/17/18: wide finger recess (>= length + 6 mm) with a generous
+            # >=49° self-supporting outer chamfer so a thumb slides cleanly across the sensor without supports.
+            wide = b["length"] + 6.8
+            high = min(b.get("h", 3.03) + 2.6, t - 2.0)
+            low_z, high_z = max(z - high / 2, 0.9), min(z + high / 2, top - 0.9)
+            z_mid, high = (low_z + high_z) / 2, high_z - low_z
+            outer_flare = max(min(wall * 1.05, 1.8, low_z - 0.9, top - 0.9 - high_z), 0.4)
+            chamfer_start = max(wall - outer_flare / 1.15, 0.25)
+            end_flare = outer_flare * (wall + 1.0 - chamfer_start) / max(wall - chamfer_start, 0.2)
+            clear.append(pill(k, (face - s, y, z_mid), "x", wide, high, high / 2, [(0.0, 0.0), (s * (1.0 + chamfer_start), 0.0), (s * (wall + 2.0), end_flare)]))
         else:
             high = min(b.get("h", 3.0) + 2.6, t - 2.0)
             clear.append(pill(k, (face - s, y, z), "x", b["length"] + 4.0, high, high / 2, [(0.0, 0.0), (s * (1.0 + wall * 0.4), 0.0), (s * (wall + 2.0), min(wall * 0.6 + 1.0, 1.4))]))
@@ -253,13 +267,20 @@ def make_case(k, d, plastic, wall, back, lip, above, fit, buttons, rim=False):
         s = 1 if hole.get("end") == "top" else -1
         face = s * (h / 2 + gy)
         plug = hole.get("plug")
-        wide, high = (max(hole["w"] + 4.5, 13.5), 7.2) if plug else (hole["w"] + 2.0, min(hole.get("h", 1.5) + 1.8, t - 2.0))
-        z = back + hole.get("z", t / 2) + deep / 2
+        if plug:
+            # Clear Apple's 12.4 × 6.5 mm connector shroud cleanly in both TPU and stiff plastics.
+            wide, high = max(hole["w"] + 5.4, 14.4), 7.6
+            rad = 2.0
+        else:
+            wide, high = hole["w"] + 2.0, min(hole.get("h", 1.5) + 1.8, t - 2.0)
+            rad = high / 2
+        z = back + hole.get("z", t / 2)
         # Wider towards the outside, but a bridge of plastic stays above and below, also on a thin phone.
         low, over = max(z - high / 2, 0.6), min(z + high / 2, top - 0.6)
         z, high = (low + over) / 2, over - low
-        flare = max(min(wall + 0.7, 1.6, low - 0.6, top - 0.6 - over), 0.0)
-        clear.append(pill(k, (hole["x"], face - s, z), "y", wide, high, high / 2, [(0.0, 0.0), (s * 1.3, 0.0), (s * (wall + 2.0), flare)]))
+        rad = min(rad, high / 2)
+        flare = max(min(wall + 0.7, 1.4 if plug else 1.6, low - 0.6, top - 0.6 - over), 0.0)
+        clear.append(pill(k, (hole["x"], face - s, z), "y", wide, high, rad, [(0.0, 0.0), (s * 1.3, 0.0), (s * (wall + 2.0), flare)]))
 
     if stiff:
         # Slits next to the corners let the sides bend while the phone clicks in.

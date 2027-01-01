@@ -2,6 +2,7 @@ import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, Chevron
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { Composer } from "./Composer";
 import { ConnectButton, ConnectStatus } from "./Connect";
+import { FitAuditCard } from "./FitAuditCard";
 import { openScanner } from "./lib/links";
 import { scanPreviewUrl } from "./lib/scans";
 import { api, attempt, authHeaders, busy, fileUrl, focusComposer, go, inkOf, install, loadChoices, modelUrl, newest, paintUrl, pathUrl, startRemix, togetherUrl, use } from "./lib/store";
@@ -420,6 +421,7 @@ function Panel({ scanCard, wide, design, version: v, job, onAngle, onColour, pai
         )}
 
         {v.parts && !working && <InParts design={design} v={v} p={v.parts} onTogether={onTogether} />}
+        {!working && v.fits.length > 0 && <FitAuditCard fits={v.fits} className="mt-5" />}
         {!working && v.fits.some((f) => f.case) && <Snug v={v} base={base} design={design} f={v.fits.find((f) => f.case)!} />}
         {v.notes && <Section title="Notes from the AI"><p className="whitespace-pre-line text-muted-foreground">{v.notes}</p></Section>}
         {v.params.length > 0 && !working && <Sizes v={v} base={base} design={design} />}
@@ -456,7 +458,7 @@ function Panel({ scanCard, wide, design, version: v, job, onAngle, onColour, pai
 
 /** How tight a case sits, as measured on the finished model, and a small print to try it. */
 function Snug({ v, base, design, f }: { v: Version; base: string; design: Design; f: Fitted }) {
-  const rows: [string, number | null][] = [["Sides", f.sides], ["Top and bottom", f.ends], ["Corners", f.corners]];
+  const rows: [string, number | null | undefined][] = [["Sides", f.sides], ["Top and bottom", f.ends], ["Corners", f.corners]];
   const say = (x: number) => (Math.abs(x) < 0.005 ? "touching" : `${num(Math.abs(x), 2)} mm ${x > 0 ? "of room" : "pressed"}`);
   const start = async () => {
     const r = await attempt(() => api<{ version: number }>(`${base}/rim`, "POST"), "Making the fit test");
@@ -465,7 +467,7 @@ function Snug({ v, base, design, f }: { v: Version; base: string; design: Design
   return (
     <Section title={`Fit on the ${f.name}`}>
       <dl className="grid gap-1">
-        {rows.map(([k, x]) => <div key={k} className="flex justify-between gap-3"><dt className="text-muted-foreground">{k}</dt><dd>{x === null ? "open" : say(x)}</dd></div>)}
+        {rows.map(([k, x]) => <div key={k} className="flex justify-between gap-3"><dt className="text-muted-foreground">{k}</dt><dd>{x == null ? "open" : say(x)}</dd></div>)}
       </dl>
       <p className="mt-2 text-[13px] text-muted-foreground">Measured on this model, per side.{!v.rim && v.stages[4].state === "passed" && " Every printer and spool is a little different, so try the rim before you print the whole case."}</p>
       {!v.rim && v.stages[4].state === "passed" && <Button small className="mt-3" onClick={start}>Make a fit test</Button>}

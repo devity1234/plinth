@@ -31,6 +31,12 @@ pub struct Camera {
     /// How round its corners are.
     #[serde(default)]
     pub r: f32,
+    /// How far the camera plateau rises from the back glass, in mm.
+    #[serde(default)]
+    pub rise: f32,
+    /// Total height of the tallest lens ring from the back glass, in mm.
+    #[serde(default)]
+    pub lens: f32,
 }
 #[derive(Deserialize)]
 pub struct Button {
@@ -38,6 +44,9 @@ pub struct Button {
     pub side: String,
     pub y: f32,
     pub length: f32,
+    /// Button height along Z, in mm.
+    #[serde(default)]
+    pub h: Option<f32>,
     /// How far it stands out.
     #[serde(default = "standing")]
     pub rise: f32,
@@ -54,6 +63,9 @@ pub struct Hole {
     pub name: String,
     pub x: f32,
     pub w: f32,
+    /// Opening height along Z, in mm.
+    #[serde(default)]
+    pub h: Option<f32>,
     pub z: Option<f32>,
     #[serde(default)]
     pub end: String,
@@ -199,7 +211,27 @@ mod tests {
         for s in shapes() {
             assert!(PHONES.iter().any(|p| p.0 == s.name && (0..3).all(|i| (p.1[i] - [s.size[1], s.size[0], s.size[2]][i]).abs() < 0.11)), "{}", s.name);
             assert!(s.corner[0] < s.size[0] / 2.0 && s.corner[1] >= 2.0 && s.holes.iter().any(|h| h.plug), "{}", s.name);
+            let cam = s.camera.as_ref().expect("every supported phone has a camera spec");
+            assert!(cam.w > 0.0 && cam.h > 0.0 && cam.lens > 0.0, "{}", s.name);
         }
+    }
+
+    #[test]
+    fn verifies_iphone_16_pro_max_exact_spec() {
+        let s = shape("iPhone 16 Pro Max").unwrap();
+        assert_eq!(s.size, [77.58, 163.03, 8.25]);
+        assert_eq!(s.corner, [15.3, 2.48]);
+        assert!((s.screen - 2.35).abs() < 1e-4);
+        let cam = s.camera.as_ref().unwrap();
+        assert!((cam.x - 15.66).abs() < 1e-4 && (cam.y - 57.725).abs() < 1e-4);
+        assert!((cam.w - 44.18).abs() < 1e-4 && (cam.h - 45.5).abs() < 1e-4 && (cam.r - 13.13).abs() < 1e-4);
+        assert!((cam.rise - 2.05).abs() < 1e-4 && (cam.lens - 4.28).abs() < 1e-4);
+        let cc = s.buttons.iter().find(|b| b.name == "Camera Control").unwrap();
+        assert!(cc.open && cc.side == "right" && (cc.y + 30.105).abs() < 1e-4 && (cc.length - 17.1).abs() < 1e-4);
+        assert!((cc.h.unwrap() - 3.03).abs() < 1e-4);
+        let usbc = s.holes.iter().find(|h| h.plug).unwrap();
+        assert_eq!(usbc.name, "USB-C port");
+        assert!((usbc.w - 9.0).abs() < 1e-4 && (usbc.z.unwrap() - 4.13).abs() < 1e-4);
     }
 
     #[test]

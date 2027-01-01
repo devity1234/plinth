@@ -49,7 +49,8 @@ data class ScanState(
 class ScanSessionController(
     private val activity: ComponentActivity, private val surface: GLSurfaceView, private val preview: PreviewView,
     val mode: ScanMode = ScanMode.OBJECT, val goal: BuildGoal = BuildGoal.CLONE_MESH, val prompt: String = "",
-    val crop: Bounds? = null
+    val crop: Bounds? = null,
+    val roiRadiusM: Double? = if (crop == null) VoxelCloud.defaultRoiRadiusM(mode) else null
 ) : AutoCloseable {
     private val mutable = MutableStateFlow(ScanState())
     val state = mutable.asStateFlow()
@@ -91,11 +92,17 @@ class ScanSessionController(
     private var closed = false
     private val renderer by lazy {
         ScanRenderer({ picks -> mutable.update { it.copy(picks = picks) } },
-            { scope.launch { cameraFailure() } })
+            { scope.launch { cameraFailure() } }).apply {
+            when {
+                crop != null -> setScanZone(crop)
+                roiRadiusM != null -> setScanZone(Vec3.ZERO, roiRadiusM)
+            }
+        }
     }
 
     init {
         require(prompt.length <= 8192)
+        require(roiRadiusM == null || (roiRadiusM.isFinite() && roiRadiusM > 0.0))
         scope.launch(Dispatchers.IO) {
             val saved = savedDir.listFiles().orEmpty().filter { it.extension == "zip" }
                 .mapNotNull { runCatching { BundleWriter.inspect(it) }.getOrNull() }
@@ -363,7 +370,10 @@ class ScanSessionController(
         staging.mkdirs()
         val jpg = File(staging, "$stem.jpg")
         if (s.depth != null) {
-            val valid = cloud.integrate(s.d16, s.c8, s.depth, s.transform, s.table, crop, s.nv21, k)
+            val valid = cloud.integrate(
+                s.d16, s.c8, s.depth, s.transform, s.table, crop, s.nv21, k,
+                roiCenter = crop?.center ?: Vec3.ZERO, roiRadiusM = roiRadiusM
+            )
             pixels += s.c8.size
             validDepth += valid
             if (valid == 0 || cloud.size == 0) {

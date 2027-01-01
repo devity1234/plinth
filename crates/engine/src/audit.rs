@@ -104,8 +104,16 @@ impl Data {
         self.values.sort_unstable_by(f32::total_cmp);
         let n = self.values.len() as f64;
         let q = |f: f64| self.values.get(((n * f).ceil() as usize).saturating_sub(1)).copied();
+        let (mean, rms) = if self.values.is_empty() {
+            (None, None)
+        } else {
+            (
+                Some(self.values.iter().map(|&v| v as f64).sum::<f64>() / n),
+                Some((self.values.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / n).sqrt()),
+            )
+        };
         json!({"samples":self.count,"areaMm2":self.area,"knownAreaPct":n*100./self.count.max(1) as f64,
- "meanMm":self.values.iter().map(|&v|v as f64).sum::<f64>()/n,"rmsMm":(self.values.iter().map(|&v|(v as f64).powi(2)).sum::<f64>()/n).sqrt(),
+ "meanMm":mean,"rmsMm":rms,
  "p50Mm":q(0.5),"p95Mm":q(0.95),"maxSampleMm":self.values.last(),"within05Pct":self.pct(0.5),"within10Pct":self.pct(1.)})
     }
 }
@@ -124,7 +132,13 @@ impl Ord for Cell {
 }
 // A 1-Lipschitz envelope remains valid when the subdivision budget is exhausted.
 // Also bound each cell by distances to a single convex target triangle.
-fn envelope(a: &Surface, b: &Surface, data: &mut Data, stop: &CancellationToken) -> Result<f32> {
+fn envelope(
+    a: &Surface,
+    b: &Surface,
+    include_tri: impl Fn(usize) -> bool,
+    data: &mut Data,
+    stop: &CancellationToken,
+) -> Result<f32> {
     if a.m.v == b.m.v && a.m.t == b.m.t {
         return Ok(data.max);
     }
@@ -147,9 +161,20 @@ fn envelope(a: &Surface, b: &Surface, data: &mut Data, stop: &CancellationToken)
             heap.push(Cell(upper, tri));
         }
     };
+    let mut used_v = vec![false; a.m.v.len()];
+    for (ti, t) in a.m.t.iter().enumerate() {
+        if include_tri(ti) {
+            for &k in t {
+                used_v[k as usize] = true;
+            }
+        }
+    }
     for (i, &p) in a.m.v.iter().enumerate() {
         if i % 4096 == 0 {
             ensure!(!stop.is_cancelled(), "Cancelled")
+        }
+        if !used_v[i] {
+            continue;
         }
         let d = b.nearest(p).dist;
         if d > data.max {
@@ -157,8 +182,10 @@ fn envelope(a: &Surface, b: &Surface, data: &mut Data, stop: &CancellationToken)
             data.worst = p;
         }
     }
-    for t in &a.m.t {
-        add(a.m.tri(t), data, &mut heap)
+    for (ti, t) in a.m.t.iter().enumerate() {
+        if include_tri(ti) {
+            add(a.m.tri(t), data, &mut heap)
+        }
     }
     for i in 0..16000 {
         if i % 512 == 0 {
@@ -192,8 +219,16 @@ fn measure(
         area: a.area,
         ..Default::default()
     };
+    let syn_area: f64 = b
+        .m
+        .t
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| synthetic.get(i) == Some(&1))
+        .map(|(_, t)| b.m.area(t) as f64)
+        .sum();
     let mut ba = Data {
-        area: b.area,
+        area: (b.area - syn_area).max(0.),
         ..Default::default()
     };
     for (i, (t, p)) in a.samples(n).enumerate() {
@@ -203,18 +238,23 @@ fn measure(
         ab.push(p, b.nearest(p).dist, support[t] > 0);
     }
     for (t, p) in b.samples(n) {
+        if synthetic.get(t) == Some(&1) {
+            continue;
+        }
         let h = a.nearest(p);
-        ba.push(p, h.dist, support[h.tri as usize] > 0 && synthetic.get(t) != Some(&1));
+        ba.push(p, h.dist, support[h.tri as usize] > 0);
     }
     let mut sym = Data {
-        area: a.area + b.area,
-        count: n * 2,
+        area: ab.area + ba.area,
+        count: ab.count + ba.count,
         values: [ab.values.as_slice(), ba.values.as_slice()].concat(),
         ..Default::default()
     };
     let score = ab.pct(0.5).min(ba.pct(0.5));
     let upper = if bounds {
-        Some(envelope(a, b, &mut ab, stop)?.max(envelope(b, a, &mut ba, stop)?))
+        let u_ab = envelope(a, b, |t| support[t] > 0, &mut ab, stop)?;
+        let u_ba = envelope(b, a, |t| synthetic.get(t) != Some(&1), &mut ba, stop)?;
+        Some(u_ab.max(u_ba))
     } else {
         None
     };
@@ -258,8 +298,13 @@ fn icp(a: &Surface, b: &Surface, support: &[u8], synthetic: &[u8], stop: &Cancel
     let limit = (length(a.m.size().map(f64::from)) * 0.1).clamp(1., 10.);
     for _ in 0..16 {
         let mut mat = [[0.; 7]; 6];
-        let mut hits = 0;
+        let mut hits = 0usize;
+        let mut eligible = 0usize;
         for (t, p) in b.samples(1536) {
+            if synthetic.get(t) == Some(&1) {
+                continue;
+            }
+            eligible += 1;
             let q = plus(apply(rot, p.map(f64::from)), shift).map(|x| x as f32);
             let h = a.nearest(q);
             let n = h.normal;
@@ -279,7 +324,7 @@ fn icp(a: &Surface, b: &Surface, support: &[u8], synthetic: &[u8], stop: &Cancel
             }
             hits += 1;
         }
-        overlap = hits as f64 / 1536.;
+        overlap = hits as f64 / eligible.max(1) as f64;
         if overlap < 0.55 {
             return Ok(None);
         }

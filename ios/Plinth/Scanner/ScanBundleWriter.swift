@@ -55,7 +55,8 @@ enum BinarySTLWriter {
 
     static func triangles(_ asset: MDLAsset) throws -> [ScanTriangle] {
         var result: [ScanTriangle] = []
-        func visit(_ object: MDLObject, parent: simd_float4x4) {
+        func visit(_ object: MDLObject, parent: simd_float4x4, depth: Int) {
+            guard depth < 64 else { return }
             let local = object.transform?.matrix ?? matrix_identity_float4x4
             let world = object.transform?.resetsTransform == true ? local : parent * local
             if let mesh = object as? MDLMesh,
@@ -82,9 +83,12 @@ enum BinarySTLWriter {
                     }
                 }
             }
-            for child in object.children.objects { visit(child, parent: world) }
+            if let instance = object.instance {
+                visit(instance, parent: world, depth: depth + 1)
+            }
+            for child in object.children.objects { visit(child, parent: world, depth: depth + 1) }
         }
-        for i in 0..<asset.count { visit(asset.object(at: i), parent: matrix_identity_float4x4) }
+        for i in 0..<asset.count { visit(asset.object(at: i), parent: matrix_identity_float4x4, depth: 0) }
         if result.isEmpty, let url = asset.url, let scene = try? SCNScene(url: url, options: nil) {
             result = triangles(scene.rootNode)
         }
@@ -92,7 +96,10 @@ enum BinarySTLWriter {
     }
 
     // SceneKit may resolve USD references that Model I/O cannot materialize.
-    private static func triangles(_ node: SCNNode) -> [ScanTriangle] {
+    // Accumulate local transforms explicitly from the root so offscreen scenes never
+    // lose parent scale (stale simdWorldTransform) or double-apply USDZ metersPerUnit.
+    static func triangles(_ node: SCNNode, parent: simd_float4x4 = matrix_identity_float4x4) -> [ScanTriangle] {
+        let world = parent * node.simdTransform
         var result: [ScanTriangle] = []
         if let mesh = node.geometry, let source = mesh.sources(for: .vertex).first,
            source.usesFloatComponents, source.bytesPerComponent == 4, source.componentsPerVector >= 3,
@@ -124,14 +131,43 @@ enum BinarySTLWriter {
                         guard let base = raw.baseAddress, let start = ids.baseAddress else { return }
                         result += extract(count: ids.count - skip, indices: start + skip,
                                           vertices: base + source.dataOffset, stride: source.dataStride,
-                                          vertexCount: source.vectorCount, transform: node.simdWorldTransform,
+                                          vertexCount: source.vectorCount, transform: world,
                                           type: type, counts: counts)
                     }
                 }
             }
         }
-        for child in node.childNodes { result += triangles(child) }
+        for child in node.childNodes { result += triangles(child, parent: world) }
         return result
+    }
+
+    static func sceneBounds(_ root: SCNNode) -> ScanBounds? {
+        var box: ScanBounds?
+        func visit(_ node: SCNNode, parent: simd_float4x4) {
+            let world = parent * node.simdTransform
+            if let mesh = node.geometry {
+                let bb = mesh.boundingBox
+                let lo = ScanPoint(Float(bb.min.x), Float(bb.min.y), Float(bb.min.z))
+                let hi = ScanPoint(Float(bb.max.x), Float(bb.max.y), Float(bb.max.z))
+                if (0..<3).allSatisfy({ lo[$0].isFinite && hi[$0].isFinite && lo[$0] <= hi[$0] }), lo != hi {
+                    for corner in 0..<8 {
+                        let local = SIMD4<Float>(
+                            corner & 1 == 0 ? lo.x : hi.x,
+                            corner & 2 == 0 ? lo.y : hi.y,
+                            corner & 4 == 0 ? lo.z : hi.z,
+                            1
+                        )
+                        let p4 = world * local
+                        let p = ScanPoint(p4.x, p4.y, p4.z)
+                        if box == nil { box = ScanBounds(min: p, max: p) }
+                        box?.include(p)
+                    }
+                }
+            }
+            for child in node.childNodes { visit(child, parent: world) }
+        }
+        visit(root, parent: matrix_identity_float4x4)
+        return box
     }
 
     static func extract(count: Int, indices: UnsafePointer<UInt32>, vertices: UnsafeRawPointer,

@@ -1,6 +1,7 @@
 import ARKit
 import AVFoundation
 import SwiftUI
+import UIKit
 import simd
 
 @MainActor
@@ -30,10 +31,26 @@ final class ScanCoordinator: ObservableObject {
     @Published private(set) var surface = ScanSurface()
     @Published private(set) var guidedPreview: AnyView?
     @Published private(set) var canRetryReconstruction = false
-    @Published private(set) var guidedState = ""
+    @Published private(set) var guidedPhase: GuidedPhase = .initializing
+    @Published private(set) var guidedDetectTip: String?
     @Published private(set) var canFlip = false
     @Published private(set) var passComplete = false
     @Published private(set) var flipped = false
+    @Published var scanRadiusM: Float = ScanROI.defaultRadius(for: .object) {
+        didSet {
+            let clamped = max(0.10, min(3.0, scanRadiusM))
+            if abs(clamped - scanRadiusM) > 1e-4 {
+                scanRadiusM = clamped
+                return
+            }
+            world?.setScanRadius(clamped)
+            if var roi = activeROI, abs(roi.radiusM - clamped) > 1e-4 {
+                roi.radiusM = clamped
+                activeROI = roi
+            }
+        }
+    }
+    @Published private(set) var activeROI: ScanROI?
     @Published private(set) var reconstructionPct = 0.0
     @Published private(set) var uploadPct = 0.0
     @Published private(set) var serverProgress: ScanProgress?
@@ -60,7 +77,7 @@ final class ScanCoordinator: ObservableObject {
     }
     var canFinish: Bool {
         guard phase == .capturing else { return false }
-        if guided != nil { return guidedState == "capturing" && (telemetry.acceptedKeyframes >= 10 || passComplete) }
+        if guided != nil { return guidedMachine.canFinish }
         return telemetry.acceptedKeyframes > 0 || telemetry.hasMesh || !surface.triangles.isEmpty
     }
     var scannedAreaSqM: Double { coverage.scannedAreaSqM }
@@ -73,6 +90,7 @@ final class ScanCoordinator: ObservableObject {
     private var world: WorldScanSession?
     private var macro: TrueDepthSession?
     private var guided: AnyObject?
+    private var guidedMachine = GuidedStateMachine()
     private var manifest: ScanManifest?
     private var captured: CapturedScan?
     private var folder: URL?
@@ -197,6 +215,10 @@ final class ScanCoordinator: ObservableObject {
                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         manifest = draft
         folder = directory
+        guidedMachine = GuidedStateMachine()
+        syncGuidedState()
+        activeROI = nil
+        scanRadiusM = ScanROI.defaultRadius(for: mode)
         let update: (ScanUpdate) -> Void = { [weak self] value in
             Task { @MainActor in
                 guard let self, self.generation == run, self.phase == .capturing else { return }
@@ -216,14 +238,13 @@ final class ScanCoordinator: ObservableObject {
             object.onUpdate = update
             object.onStatus = { [weak self] state, count, flip, complete, flipped, warnings in
                 guard let self, self.generation == run else { return }
-                self.guidedState = state
-                self.canFlip = flip
-                self.passComplete = complete
-                self.flipped = flipped
+                self.guidedMachine.sync(phase: state, shots: count, flippable: flip,
+                                        userCompletedPass: complete, flipped: flipped, warnings: warnings)
+                self.syncGuidedState()
                 self.telemetry.acceptedKeyframes = count
                 self.coach.readyToFinish = self.canFinish
                 self.coach.warnings = warnings
-                self.coach.coachingTip = complete ? "Pass complete. Change height or finish." : "Follow the capture dial."
+                self.coach.coachingTip = self.passComplete ? "Pass complete. Change height or finish." : "Follow the capture dial."
             }
             try object.start()
             guided = object
@@ -233,39 +254,63 @@ final class ScanCoordinator: ObservableObject {
             macro = front
             front.start()
         } else {
-            world = WorldScanSession(folder: directory, update: update, failure: fail)
+            world = WorldScanSession(folder: directory, mode: mode, scanRadiusM: scanRadiusM, update: update, failure: fail)
             world?.start()
         }
         #else
-        world = WorldScanSession(folder: directory, update: update, failure: fail)
+        world = WorldScanSession(folder: directory, mode: mode, scanRadiusM: scanRadiusM, update: update, failure: fail)
         world?.start()
         #endif
         phase = .capturing
     }
 
+    private func syncGuidedState() {
+        guidedPhase = guidedMachine.phase
+        canFlip = guidedMachine.canFlip
+        passComplete = guidedMachine.passComplete
+        flipped = guidedMachine.flipped
+        guidedDetectTip = guidedMachine.detectTip
+    }
+
     func startDetecting() {
         #if os(iOS) && !targetEnvironment(simulator)
-        if #available(iOS 17.0, *), let object = guided as? GuidedObjectCapture, !object.detect() {
-            problem = "Point at the part on a stable, well-lit surface."
+        if #available(iOS 17.0, *), let object = guided as? GuidedObjectCapture {
+            let started = object.detect()
+            guidedMachine.noteDetectResult(started)
+            syncGuidedState()
+            if !started {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            }
         }
         #endif
     }
 
     func resetDetection() {
         #if os(iOS) && !targetEnvironment(simulator)
-        if #available(iOS 17.0, *) { (guided as? GuidedObjectCapture)?.resetDetection() }
+        if #available(iOS 17.0, *), let object = guided as? GuidedObjectCapture {
+            object.resetDetection()
+            guidedMachine.noteResetDetection()
+            syncGuidedState()
+        }
         #endif
     }
 
     func startCapturing() {
         #if os(iOS) && !targetEnvironment(simulator)
-        if #available(iOS 17.0, *) { (guided as? GuidedObjectCapture)?.capture() }
+        if #available(iOS 17.0, *), let object = guided as? GuidedObjectCapture {
+            object.capture()
+            guidedMachine.noteStartCapturing()
+            syncGuidedState()
+        }
         #endif
     }
 
     func beginNewScanPass(afterFlip: Bool = false) {
         #if os(iOS) && !targetEnvironment(simulator)
         if #available(iOS 17.0, *), let object = guided as? GuidedObjectCapture {
+            if guidedMachine.noteBeginNextPass(flip: afterFlip) {
+                syncGuidedState()
+            }
             if afterFlip { object.beginNewScanPassAfterFlip() } else { object.beginNewScanPass() }
         }
         #endif
@@ -277,6 +322,7 @@ final class ScanCoordinator: ObservableObject {
         telemetry = value.telemetry
         coverage = value.coverage
         if let surface = value.surface { self.surface = surface }
+        if let roi = value.roi, roi != activeROI { activeROI = roi }
         if guided != nil {
             coach.completeness = Int(coveragePct)
             coach.readyToFinish = canFinish
@@ -325,6 +371,11 @@ final class ScanCoordinator: ObservableObject {
         canRetryReconstruction = false
         problem = nil
         reconstructionPct = 0
+        if guided != nil {
+            guidedMachine.noteBeginFinish()
+            guidedMachine.noteReconstructionStarted()
+            syncGuidedState()
+        }
         phase = .reconstructing
         let run = generation
         operation = Task {
@@ -349,6 +400,9 @@ final class ScanCoordinator: ObservableObject {
                 telemetry.pointCount = result.surface.points.count
                 telemetry.dimensionsMm = ScaleCalibration.dimensions(box)
                 manifest?.bounds = box
+                guidedMachine.noteReconstructionSucceeded()
+                syncGuidedState()
+                activeROI = nil
                 guidedPreview = nil
                 world = nil
                 macro = nil
@@ -359,6 +413,9 @@ final class ScanCoordinator: ObservableObject {
                 #if os(iOS) && !targetEnvironment(simulator)
                 if #available(iOS 17.0, *), let object = guided as? GuidedObjectCapture,
                    object.canRetryReconstruction {
+                    guidedMachine.noteCaptureCompleted()
+                    guidedMachine.noteReconstructionFailed()
+                    syncGuidedState()
                     canRetryReconstruction = true
                     problem = error.localizedDescription
                     return
@@ -523,11 +580,11 @@ final class ScanCoordinator: ObservableObject {
         macro = nil
         guided = nil
         guidedPreview = nil
+        guidedMachine = GuidedStateMachine()
         canRetryReconstruction = false
-        guidedState = ""
-        passComplete = false
-        canFlip = false
-        flipped = false
+        syncGuidedState()
+        activeROI = nil
+        scanRadiusM = ScanROI.defaultRadius(for: mode)
         transport = nil
         transportID = nil
         currentScan = nil

@@ -11,6 +11,7 @@ struct PointCloudRenderer: UIViewRepresentable {
     let surface: ScanSurface
     var display: ScanDisplay = .rgb
     var session: ARSession?
+    var roi: ScanROI?
     var usdzURL: URL?
     var pins: [ScanPoint] = []
     var scale: Double = 1
@@ -51,13 +52,20 @@ struct PointCloudRenderer: UIViewRepresentable {
         }
         view.scene?.rootNode.addChildNode(context.coordinator.model)
         view.scene?.rootNode.addChildNode(context.coordinator.markers)
+        if session != nil {
+            view.scene?.rootNode.addChildNode(context.coordinator.roiNode)
+            context.coordinator.updateROI(roi)
+        }
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Renderer.tap(_:)))
         view.addGestureRecognizer(tap)
         return view
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
-        guard session == nil else { return }
+        if session != nil {
+            context.coordinator.updateROI(roi)
+            return
+        }
         let renderer = context.coordinator
         renderer.onPin = onPin
         let url = display == .wireframe || display == .confidence ? nil : (usdzURL ?? surface.usdzURL)
@@ -204,12 +212,108 @@ struct PointCloudRenderer: UIViewRepresentable {
         }
     }
 
+    /// Updates a lightweight 3D targeting cube + corner brackets + center reticle
+    /// around the locked foreground ROI so the user sees the active capture zone.
+    static func applyROI(_ roi: ScanROI?, to container: SCNNode,
+                         lastCenter: inout ScanPoint?, lastRadius: inout Float?) {
+        guard let roi else {
+            if !container.isHidden {
+                SCNTransaction.begin()
+                SCNTransaction.disableActions = true
+                container.isHidden = true
+                SCNTransaction.commit()
+            }
+            lastCenter = nil
+            return
+        }
+        let radiusChanged = lastRadius.map { abs($0 - roi.radiusM) > 1e-4 } ?? true
+        let centerChanged = lastCenter != roi.center
+        guard radiusChanged || centerChanged || container.isHidden else { return }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        container.isHidden = false
+        container.simdPosition = roi.center
+        lastCenter = roi.center
+        if radiusChanged {
+            lastRadius = roi.radiusM
+            container.childNodes.forEach { $0.removeFromParentNode() }
+            let r = roi.radiusM
+
+            func lineNode(vertices: [SCNVector3], indices: [UInt32], color: UIColor, order: Int) -> SCNNode {
+                let source = SCNGeometrySource(vertices: vertices)
+                let element = SCNGeometryElement(indices: indices, primitiveType: .line)
+                let geometry = SCNGeometry(sources: [source], elements: [element])
+                let material = SCNMaterial()
+                material.lightingModel = .constant
+                material.diffuse.contents = color
+                material.readsFromDepthBuffer = true
+                material.writesToDepthBuffer = false
+                geometry.materials = [material]
+                let node = SCNNode(geometry: geometry)
+                node.renderingOrder = order
+                return node
+            }
+
+            // 1. Subtle outer wireframe cube (12 edges)
+            let corners: [SCNVector3] = (0..<8).map { i in
+                SCNVector3(i & 1 == 0 ? -r : r, i & 2 == 0 ? -r : r, i & 4 == 0 ? -r : r)
+            }
+            let cubeEdges: [UInt32] = [
+                0, 1, 2, 3, 4, 5, 6, 7,
+                0, 2, 1, 3, 4, 6, 5, 7,
+                0, 4, 1, 5, 2, 6, 3, 7,
+            ]
+            container.addChildNode(lineNode(
+                vertices: corners,
+                indices: cubeEdges,
+                color: UIColor(red: 0.36, green: 1.0, blue: 0.90, alpha: 0.30),
+                order: 4
+            ))
+
+            // 2. Crisp 8 corner L-brackets (24 segments)
+            let arm = r * 0.24
+            var bracketVertices: [SCNVector3] = []
+            bracketVertices.reserveCapacity(48)
+            for sx: Float in [-1, 1] {
+                for sy: Float in [-1, 1] {
+                    for sz: Float in [-1, 1] {
+                        let c = SCNVector3(sx * r, sy * r, sz * r)
+                        bracketVertices.append(c); bracketVertices.append(SCNVector3(sx * (r - arm), sy * r, sz * r))
+                        bracketVertices.append(c); bracketVertices.append(SCNVector3(sx * r, sy * (r - arm), sz * r))
+                        bracketVertices.append(c); bracketVertices.append(SCNVector3(sx * r, sy * r, sz * (r - arm)))
+                    }
+                }
+            }
+            container.addChildNode(lineNode(
+                vertices: bracketVertices,
+                indices: Array(UInt32(0)..<UInt32(bracketVertices.count)),
+                color: UIColor(red: 0.95, green: 0.98, blue: 1.0, alpha: 0.85),
+                order: 5
+            ))
+
+            // 3. Subtle center reticle crosshair at locked roiCenter
+            let tick = min(Float(0.025), r * 0.14)
+            let cross: [SCNVector3] = [
+                SCNVector3(-tick, 0, 0), SCNVector3(tick, 0, 0),
+                SCNVector3(0, -tick, 0), SCNVector3(0, tick, 0),
+                SCNVector3(0, 0, -tick), SCNVector3(0, 0, tick),
+            ]
+            container.addChildNode(lineNode(
+                vertices: cross,
+                indices: [0, 1, 2, 3, 4, 5],
+                color: UIColor(red: 0.90, green: 0.22, blue: 0.27, alpha: 0.85),
+                order: 6
+            ))
+        }
+        SCNTransaction.commit()
+    }
+
     @MainActor final class Renderer: NSObject {
         let meshDelegate = MeshDelegate()
         let loader = DispatchQueue(label: "studio.plinth.inspect", qos: .userInitiated)
         var ticket = UUID()
         var url: URL?
-        let model = SCNNode(), markers = SCNNode()
+        let model = SCNNode(), markers = SCNNode(), roiNode = SCNNode()
         var revision: UUID?
         var mode: ScanDisplay?
         var framed = false
@@ -217,6 +321,12 @@ struct PointCloudRenderer: UIViewRepresentable {
         var onPin: ((ScanPoint) -> Void)?
         private var previous: [ScanPoint] = []
         private var previousScale: Double = 1
+        private var lastROICenter: ScanPoint?
+        private var lastROIRadius: Float?
+
+        func updateROI(_ roi: ScanROI?) {
+            PointCloudRenderer.applyROI(roi, to: roiNode, lastCenter: &lastROICenter, lastRadius: &lastROIRadius)
+        }
 
         func frame(_ view: SCNView, bounds: ScanBounds) {
             guard !framed else { return }

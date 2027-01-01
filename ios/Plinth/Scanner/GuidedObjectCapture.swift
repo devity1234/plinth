@@ -28,7 +28,7 @@ final class GuidedObjectCapture {
     private var coverage = CoverageEngine()
     private let startTime = ProcessInfo.processInfo.systemUptime
     var onUpdate: ((ScanUpdate) -> Void)?
-    var onStatus: ((String, Int, Bool, Bool, Bool, [String]) -> Void)?
+    var onStatus: ((GuidedPhase, Int, Bool, Bool, Bool, [String]) -> Void)?
     var onFailure: ((Error) -> Void)?
     var preview: AnyView { AnyView(ObjectCaptureView(session: session)) }
 
@@ -55,16 +55,21 @@ final class GuidedObjectCapture {
         observer = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, !self.cancelled else { return }
-                if case .failed(let error) = self.session.state { self.onFailure?(error); return }
-                let warnings = self.session.feedback.map { String(describing: $0) }
                 let state = self.session.state
+                let phase = Self.mapPhase(state)
+                if case .failed(let error) = state {
+                    self.onStatus?(.failed, self.session.numberOfShotsTaken, false, false, self.flipped, [])
+                    self.onFailure?(error)
+                    return
+                }
+                let warnings = Self.mapWarnings(self.session.feedback)
                 if !self.session.userCompletedScanPass { self.awaitingNewPass = false }
                 let complete = self.session.userCompletedScanPass && !self.awaitingNewPass
-                self.onStatus?(String(describing: state), self.session.numberOfShotsTaken,
-                               state == .capturing && !self.session.feedback.contains(.objectNotFlippable),
+                self.onStatus?(phase, self.session.numberOfShotsTaken,
+                               phase == .capturing && !self.session.feedback.contains(.objectNotFlippable),
                                complete, self.flipped, warnings)
-                if state == .completed { return }
-                if state == .capturing {
+                if phase == .completed { return }
+                if phase == .capturing {
                     let count = self.session.numberOfShotsTaken
                     if count != self.lastShot || complete != self.lastComplete {
                         self.lastComplete = complete
@@ -77,13 +82,43 @@ final class GuidedObjectCapture {
                             let relative = await Self.readImage(in: folder)
                             guard let self, self.passID == id, !Task.isCancelled else { return }
                             self.reading = nil
-                            if let relative, self.session.state == .capturing { self.report(relative) }
+                            if let relative, Self.mapPhase(self.session.state) == .capturing { self.report(relative) }
                         }
                     }
                 }
                 try? await Task.sleep(nanoseconds: 150_000_000)
             }
         }
+    }
+
+    private static func mapPhase(_ state: ObjectCaptureSession.CaptureState) -> GuidedPhase {
+        switch state {
+        case .initializing: return .initializing
+        case .ready: return .ready
+        case .detecting: return .detecting
+        case .capturing: return .capturing
+        case .finishing: return .finishing
+        case .completed: return .completed
+        case .failed: return .failed
+        @unknown default: return .initializing
+        }
+    }
+
+    private static func mapWarnings(_ feedback: Set<ObjectCaptureSession.Feedback>) -> [String] {
+        let ordered: [(ObjectCaptureSession.Feedback, String)] = [
+            (.movingTooFast, "Move more slowly"),
+            (.environmentTooDark, "Add more light"),
+            (.environmentLowLight, "Add more light"),
+            (.objectTooClose, "Move farther away"),
+            (.objectTooFar, "Move closer"),
+            (.outOfFieldOfView, "Keep the part in view"),
+        ]
+        var seen = Set<String>()
+        var result: [String] = []
+        for (item, message) in ordered where feedback.contains(item) {
+            if seen.insert(message).inserted { result.append(message) }
+        }
+        return result
     }
 
     private func report(_ relative: ScanPoint? = nil) {
@@ -115,9 +150,9 @@ final class GuidedObjectCapture {
         return ScanPoint(delta.x, delta.y, delta.z)
     }
 
-    func resetDetection() { if session.state == .detecting { session.resetDetection() } }
-    func detect() -> Bool { session.state == .ready && session.startDetecting() }
-    func capture() { if session.state == .detecting { session.startCapturing() } }
+    func resetDetection() { if Self.mapPhase(session.state) == .detecting { session.resetDetection() } }
+    func detect() -> Bool { Self.mapPhase(session.state) == .ready && session.startDetecting() }
+    func capture() { if Self.mapPhase(session.state) == .detecting { session.startCapturing() } }
 
     func beginNewScanPass() { nextPass(flip: false) }
     func beginNewScanPassAfterFlip() { nextPass(flip: true) }
@@ -211,8 +246,14 @@ final class GuidedObjectCapture {
             var surface = ScanSurface(triangles: faces, usdzURL: url)
             surface.modelBounds = ScaleCalibration.bounds(surface)
             if surface.modelBounds == nil, let scene = try? SCNScene(url: url, options: nil) {
-                let box = scene.rootNode.boundingBox
-                surface.modelBounds = ScanBounds(min: ScanPoint(box.min), max: ScanPoint(box.max))
+                let fallbackFaces = BinarySTLWriter.triangles(scene.rootNode)
+                if !fallbackFaces.isEmpty {
+                    surface = ScanSurface(triangles: fallbackFaces, usdzURL: url)
+                    surface.modelBounds = ScaleCalibration.bounds(surface)
+                }
+                if surface.modelBounds == nil, let bounds = BinarySTLWriter.sceneBounds(scene.rootNode), bounds.valid {
+                    surface.modelBounds = bounds
+                }
             }
             return surface
         }.value

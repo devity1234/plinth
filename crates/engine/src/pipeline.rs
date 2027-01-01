@@ -408,6 +408,7 @@ impl Job {
         if let Some(s) = self.case_for(first).filter(|_| scripted && !fits.iter().any(|f| f.case)) {
             list.push(checks::check(&format!("Fits the {}", s.name), checks::Level::Fail, format!("Its exact shape is known. Start from case(\"{}\", ...) and decorate that, so that it really fits", s.name)));
         }
+        let case_repair = snug::repair_feedback(&fits);
         self.edit(|v| (v.stats, v.build, v.fits) = (Some(stats.clone()), plan.clone(), fits));
         if let Some(s) = &first.scan {
             let (_, reference) = scan::paths(&self.app, &self.id, s)?;
@@ -441,7 +442,16 @@ impl Job {
             scan::progress(&self.app, &self.id, self.n, "audit", 78, "Measured against observed scan");
             list.push(checks::check("1:1 metrology", level, detail));
         }
-        let print_problem = self.judge("print", &list);
+        let mut print_problem = self.judge("print", &list);
+        if let Some(extra) = case_repair {
+            match &mut print_problem {
+                Some(p) => {
+                    p.push_str("\n\n");
+                    p.push_str(&extra);
+                }
+                None => print_problem = Some(extra),
+            }
+        }
         if let Some(p) = mesh_problem.into_iter().chain(print_problem).reduce(|a, b| format!("{a}\n{b}")) {
             return Ok(Some(p));
         }

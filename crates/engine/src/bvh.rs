@@ -431,4 +431,37 @@ impl Bvh {
         }
         false
     }
+
+    pub(crate) fn ray_hits(&self, m: &Mesh, o: V3, d: V3, max: f32, out: &mut Vec<f32>) {
+        out.clear();
+        self.walk(m, o, d, max, |t, _| {
+            out.push(t);
+            max
+        });
+        out.sort_unstable_by(f32::total_cmp);
+    }
+
+    pub(crate) fn query_aabb(&self, lo: V3, hi: V3, mut visit: impl FnMut(usize) -> bool) -> bool {
+        if self.order.is_empty() {
+            return false;
+        }
+        let mut stack = Vec::with_capacity(64);
+        stack.push(0u32);
+        while let Some(i) = stack.pop() {
+            let n = &self.nodes[i as usize];
+            if (0..3).any(|d| n.lo[d] > hi[d] || n.hi[d] < lo[d]) {
+                continue;
+            }
+            if n.count == 0 {
+                stack.extend([n.first, n.right]);
+            } else {
+                for &u in &self.order[n.first as usize..(n.first + n.count) as usize] {
+                    if visit(u as usize) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
 }

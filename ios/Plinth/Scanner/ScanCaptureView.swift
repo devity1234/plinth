@@ -16,11 +16,12 @@ struct ScanCaptureView: View {
 
     /// Object Capture brings its own camera view and its own steps.
     private var guided: Bool { coordinator.guidedPreview != nil }
-    private var state: String { coordinator.guidedState }
+    private var guidedPhase: GuidedPhase { coordinator.guidedPhase }
     private var telemetry: SensorTelemetry { coordinator.telemetry }
     private var percent: Int { Int(coordinator.coveragePct) }
-    private var canShowCloud: Bool { guided && state == "capturing" && coordinator.pointCloudPreview != nil }
+    private var canShowCloud: Bool { guided && guidedPhase == .capturing && coordinator.pointCloudPreview != nil }
     private var liveMesh: Bool { !guided && coordinator.macroSession == nil && coordinator.arSession != nil }
+    private var isLiveLiDAR: Bool { !guided && coordinator.macroSession == nil }
 
     var body: some View {
         ZStack {
@@ -28,11 +29,15 @@ struct ScanCaptureView: View {
             if showCloud && canShowCloud, let cloud = coordinator.pointCloudPreview {
                 cloud.background(Color.black).ignoresSafeArea()
             }
+            if isLiveLiDAR && coordinator.activeROI == nil {
+                reticleOverlay
+            }
             VStack(spacing: 8) {
                 topBar
                 if liveMesh { surfaceToggle }
                 Spacer(minLength: 0)
                 hintPill
+                if isLiveLiDAR { rangePill }
                 controls.frame(maxWidth: 420)
             }
             .padding(.horizontal, 14)
@@ -57,10 +62,11 @@ struct ScanCaptureView: View {
             ScanCameraPreview(session: macro)
         } else {
             ZStack {
-                PointCloudRenderer(surface: coordinator.surface, display: .wireframe, session: coordinator.arSession)
+                PointCloudRenderer(surface: coordinator.surface, display: .wireframe,
+                                   session: coordinator.arSession, roi: coordinator.activeROI)
                 // Laid over the mesh view, so the mesh is still complete on the way back.
                 if showPoints, let session = coordinator.arSession {
-                    ScanLivePoints(session: session)
+                    ScanLivePoints(session: session, roi: coordinator.activeROI)
                 }
             }
         }
@@ -160,19 +166,85 @@ struct ScanCaptureView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    // MARK: LiDAR Range & Reticle
+
+    private var reticleOverlay: some View {
+        ZStack {
+            Circle()
+                .strokeBorder(Color.white.opacity(0.45), lineWidth: 1.5)
+                .frame(width: 28, height: 28)
+            Circle()
+                .fill(ScanTheme.accent.opacity(0.9))
+                .frame(width: 5, height: 5)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var rangePill: some View {
+        HStack(spacing: 2) {
+            ForEach(ScanVolumePreset.allCases) { preset in
+                let selected = abs(coordinator.scanRadiusM - preset.radiusM) < 0.01
+                Button { coordinator.scanRadiusM = preset.radiusM } label: {
+                    HStack(spacing: 4) {
+                        Text(preset.title)
+                            .font(.caption2.weight(.semibold))
+                        Text(preset.sizeLabel)
+                            .font(.caption2.monospacedDigit())
+                            .opacity(selected ? 0.92 : 0.65)
+                    }
+                    .foregroundColor(selected ? ScanTheme.text : ScanTheme.muted)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 28)
+                    .background(selected ? ScanTheme.accent.opacity(0.35) : Color.clear, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(ScanPressStyle())
+                .accessibilityLabel("\(preset.title) scan zone, \(preset.sizeLabel)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(ScanTheme.line))
+    }
+
     // MARK: Hint
 
+    private var showingDetectTip: Bool { guided && guidedPhase == .ready && coordinator.guidedDetectTip != nil }
+
     private var hintPill: some View {
-        Text(hint)
-            .font(.footnote.weight(.semibold))
-            .foregroundColor(ScanTheme.text)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 36)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(ScanTheme.line))
-            .allowsHitTesting(false)
+        Group {
+            if showingDetectTip, let tip = coordinator.guidedDetectTip {
+                HStack(spacing: 8) {
+                    Image(systemName: "viewfinder")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(ScanTheme.amber)
+                    Text(tip)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(ScanTheme.text)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(minHeight: 38)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(ScanTheme.amber.opacity(0.85), lineWidth: 1.5))
+            } else {
+                Text(hint)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(ScanTheme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 36)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(ScanTheme.line))
+            }
+        }
+        .allowsHitTesting(false)
     }
 
     private var hot: Bool { telemetry.thermalState == .serious || telemetry.thermalState == .critical }
@@ -189,33 +261,24 @@ struct ScanCaptureView: View {
     }
 
     private var guidedHint: String {
-        switch state {
-        case "ready": return warning ?? "Point at the part, then tap Detect"
-        case "detecting": return warning ?? "Adjust box, then tap Start"
-        case "capturing":
+        switch guidedPhase {
+        case .initializing: return "Starting the camera"
+        case .ready: return coordinator.guidedDetectTip ?? warning ?? "Point at the part, then tap Detect"
+        case .detecting: return warning ?? "Adjust box, then tap Start"
+        case .capturing:
             if coordinator.passComplete {
                 return coordinator.canFlip ? "Pass complete. Finish or Flip" : "Pass complete. Finish or scan again"
             }
             if let warning = warning { return warning }
             if hot { return "Phone is hot. Finish soon" }
             return "Walk slowly around the part"
-        case "finishing", "completed": return "Finishing capture"
-        default: return state.hasPrefix("failed") ? "Camera stopped. Start over" : "Starting the camera"
+        case .finishing, .completed: return "Finishing capture"
+        case .failed: return "Camera stopped. Start over"
         }
     }
 
-    /// Object Capture reports its hints as short code names, in no particular order.
-    private var warning: String? {
-        let known: [(String, String)] = [
-            ("movingTooFast", "Move more slowly"),
-            ("environmentTooDark", "Add more light"),
-            ("environmentLowLight", "Add more light"),
-            ("objectTooClose", "Move farther away"),
-            ("objectTooFar", "Move closer"),
-            ("outOfFieldOfView", "Keep the part in view"),
-        ]
-        return known.first { coordinator.coach.warnings.contains($0.0) }?.1
-    }
+    /// GuidedObjectCapture maps RealityKit feedback into human-readable warnings in priority order.
+    private var warning: String? { coordinator.coach.warnings.first }
 
     private func short(_ warning: String) -> String {
         warning.hasSuffix(".") ? String(warning.dropLast()) : warning
@@ -225,29 +288,27 @@ struct ScanCaptureView: View {
 
     @ViewBuilder private var controls: some View {
         if guided {
-            switch state {
-            case "ready":
+            switch guidedPhase {
+            case .initializing:
+                Button("Starting the camera…") {}.buttonStyle(ScanButtonStyle()).disabled(true)
+            case .ready:
                 Button("Detect part") { coordinator.startDetecting() }.buttonStyle(ScanButtonStyle())
-            case "detecting":
+            case .detecting:
                 HStack(spacing: 8) {
                     Button("Reset box") { coordinator.resetDetection() }.buttonStyle(ScanChipStyle())
                     Button("Start capture") { coordinator.startCapturing() }.buttonStyle(ScanButtonStyle())
                 }
-            case "capturing":
+            case .capturing:
                 VStack(spacing: 8) {
                     if coordinator.passComplete { passButtons }
                     Button("Finish") { coordinator.finish() }
                         .buttonStyle(ScanButtonStyle())
                         .disabled(!coordinator.canFinish)
                 }
-            case "finishing", "completed":
+            case .finishing, .completed:
                 Button("Finishing…") {}.buttonStyle(ScanButtonStyle()).disabled(true)
-            default:
-                if state.hasPrefix("failed") {
-                    Button("Start over", action: reset).buttonStyle(ScanButtonStyle())
-                } else {
-                    Button("Starting the camera…") {}.buttonStyle(ScanButtonStyle()).disabled(true)
-                }
+            case .failed:
+                Button("Start over", action: reset).buttonStyle(ScanButtonStyle())
             }
         } else {
             Button("Finish scan") { coordinator.finish() }
@@ -277,6 +338,7 @@ struct ScanCaptureView: View {
 /// The shared renderer only draws the live surface as a mesh.
 struct ScanLivePoints: UIViewRepresentable {
     let session: ARSession
+    var roi: ScanROI?
 
     func makeCoordinator() -> ScanPointDelegate { ScanPointDelegate() }
 
@@ -287,14 +349,25 @@ struct ScanLivePoints: UIViewRepresentable {
         view.automaticallyUpdatesLighting = false
         view.preferredFramesPerSecond = 30
         view.isUserInteractionEnabled = false
+        view.scene.rootNode.addChildNode(context.coordinator.roiNode)
+        context.coordinator.updateROI(roi)
         return view
     }
 
-    func updateUIView(_ view: ARSCNView, context: Context) {}
+    func updateUIView(_ view: ARSCNView, context: Context) {
+        context.coordinator.updateROI(roi)
+    }
 }
 
 /// SceneKit calls this on its own thread. It only touches the node it is given.
 final class ScanPointDelegate: NSObject, ARSCNViewDelegate {
+    let roiNode = SCNNode()
+    private var lastROICenter: ScanPoint?
+    private var lastROIRadius: Float?
+
+    @MainActor func updateROI(_ roi: ScanROI?) {
+        PointCloudRenderer.applyROI(roi, to: roiNode, lastCenter: &lastROICenter, lastRadius: &lastROIRadius)
+    }
     func renderer(_ renderer: SCNSceneRenderer, didAdd node: SCNNode, for anchor: ARAnchor) {
         draw(anchor, on: node)
     }

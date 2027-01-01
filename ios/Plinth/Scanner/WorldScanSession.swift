@@ -63,44 +63,12 @@ struct CameraImage {
     }
 }
 
-private struct VoxelCloud {
-    struct Cell {
-        var point: ColoredPoint
-        var weight: Float
-        var frame: Int
-        var confirmed = false
-    }
-    var cells: [SIMD3<Int32>: Cell] = [:]
-    var confirmed = 0
-    var box: ScanBounds?
-
-    mutating func add(_ p: ScanPoint, color: ScanPoint, confidence: UInt8, frame: Int) {
-        let key = SIMD3<Int32>((p / 0.003).rounded(.down))
-        let w = Float(confidence)
-        if var cell = cells[key] {
-            guard cell.frame != frame else { return }
-            if !cell.confirmed { cell.confirmed = true; confirmed += 1 }
-            let f = w / (cell.weight + w)
-            cell.point.position += (p - cell.point.position) * f
-            cell.point.color += (color - cell.point.color) * f
-            cell.point.confidence = max(cell.point.confidence, w / 2)
-            cell.weight += w
-            cell.frame = frame
-            cells[key] = cell
-        } else if cells.count < 180_000 {
-            let point = ColoredPoint(position: p, color: color, confidence: w / 2)
-            cells[key] = Cell(point: point, weight: w, frame: frame)
-            if box == nil { box = ScanBounds(min: p, max: p) }
-            box?.include(p)
-        }
-    }
-}
-
 final class WorldScanSession: NSObject, ARSessionDelegate {
     let session = ARSession()
     private let queue = DispatchQueue(label: "studio.plinth.world", qos: .userInitiated)
     private let motion = MotionSampler()
     private let folder: URL
+    private let mode: ScanMode
     private let update: (ScanUpdate) -> Void
     private let failure: (Error) -> Void
     // The delegate owns tracking, gate and latest anchor revisions. Only the
@@ -117,7 +85,9 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
     private var cloud = VoxelCloud()
     private var coverage = CoverageEngine()
     private var stats = SensorTelemetry()
-    private var roiCenter: ScanPoint?
+    private var scanRadiusM: Float
+    private var roi: ScanROI?
+    private var lastPose: ScanPose?
     private var areaTarget = 0.0
     private var footprint = Set<SIMD3<Int32>>()
     #if targetEnvironment(simulator)
@@ -125,13 +95,40 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
     private var simulatedFaces = [ScanTriangle]()
     #endif
 
-    init(folder: URL, update: @escaping (ScanUpdate) -> Void, failure: @escaping (Error) -> Void) {
+    init(folder: URL, mode: ScanMode = .object, scanRadiusM: Float? = nil,
+         update: @escaping (ScanUpdate) -> Void, failure: @escaping (Error) -> Void) {
         self.folder = folder
+        self.mode = mode
+        self.scanRadiusM = max(0.10, min(3.0, scanRadiusM ?? ScanROI.defaultRadius(for: mode)))
         self.update = update
         self.failure = failure
         super.init()
         session.delegateQueue = queue
         session.delegate = self
+    }
+
+    func setScanRadius(_ radiusM: Float) {
+        let clamped = max(0.10, min(3.0, radiusM))
+        io.async {
+            guard abs(self.scanRadiusM - clamped) > 1e-4 else { return }
+            self.scanRadiusM = clamped
+            guard var current = self.roi else { return }
+            let shrank = clamped < current.radiusM
+            current.radiusM = clamped
+            self.roi = current
+            if shrank {
+                self.cloud.prune(to: current)
+                self.footprint = self.footprint.filter { cell in
+                    let p = (ScanPoint(Float(cell.x), Float(cell.y), Float(cell.z)) + ScanPoint(repeating: 0.5)) * 0.01
+                    return current.contains(p)
+                }
+                self.areaTarget = min(self.areaTarget, max(0.005, Double(clamped * clamped) * 1.5))
+                self.stats.pointCount = self.cloud.cells.count
+                self.stats.dimensionsMm = self.cloud.box.map { ScaleCalibration.dimensions($0) } ?? .zero
+                self.coverage.support(confirmed: self.cloud.confirmed, occupied: self.cloud.cells.count)
+            }
+            self.update(ScanUpdate(telemetry: self.stats, coverage: self.coverage, roi: current))
+        }
     }
 
     func start() {
@@ -178,12 +175,26 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.stop()
+                #if !targetEnvironment(simulator)
+                let snapshotAnchors = Array(self.anchors.values)
+                #endif
                 self.io.async {
                     #if targetEnvironment(simulator)
-                    let faces = self.simulatedFaces
+                    let rawFaces = self.simulatedFaces
                     #else
-                    let faces = self.anchors.values.flatMap { BinarySTLWriter.triangles($0) }
+                    let rawFaces = snapshotAnchors.flatMap { BinarySTLWriter.triangles($0) }
                     #endif
+                    let activeROI: ScanROI?
+                    if let locked = self.roi {
+                        activeROI = locked
+                    } else if let pose = self.lastPose {
+                        let fallbackZ: Float = self.mode == .area ? 1.0 : 0.5
+                        activeROI = ScanROI(center: pose.world(ScanPoint(0, 0, fallbackZ)), radiusM: self.scanRadiusM)
+                    } else {
+                        activeROI = nil
+                    }
+                    let faces = activeROI.map { $0.clip(rawFaces) } ?? rawFaces
+                    if let activeROI { self.cloud.prune(to: activeROI) }
                     var surface = ScanSurface(points: self.cloud.cells.values.map(\.point), triangles: faces)
                     if let box = ScaleCalibration.bounds(surface) {
                         surface.modelBounds = box
@@ -270,6 +281,7 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
         io.async {
             defer { if pair != nil { self.slots.signal() } }
             autoreleasepool {
+                self.lastPose = pose
                 self.stats.timeUs = time
                 self.stats.tracking = tracking
                 self.stats.hasMesh = hasMesh
@@ -312,7 +324,7 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
                 }
                 self.coverage.observe(tracking: tracking, validDepth: valid, depthPixels: pixels)
                 if report || (pair != nil && self.frames.count == 1) {
-                    self.update(ScanUpdate(telemetry: self.stats, coverage: self.coverage))
+                    self.update(ScanUpdate(telemetry: self.stats, coverage: self.coverage, roi: self.roi))
                 }
             }
         }
@@ -382,50 +394,69 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
               CVPixelBufferGetWidth(confidence) == w, CVPixelBufferGetHeight(confidence) == h else {
             throw ScanError("Invalid depth buffers.")
         }
+        let zStride = CVPixelBufferGetBytesPerRow(depth)
+        let cStride = CVPixelBufferGetBytesPerRow(confidence)
+        let depthAt: (Int, Int) -> Float = { x, y in
+            (zBase + y * zStride).assumingMemoryBound(to: Float.self)[x]
+        }
+        let confidenceAt: (Int, Int) -> UInt8 = { x, y in
+            (cBase + y * cStride).assumingMemoryBound(to: UInt8.self)[x]
+        }
         var axial = [UInt16](repeating: 0, count: w*h), conf = Data(count: w*h)
         var samples = [(Int, Int, Float, UInt8)]()
         var valid = 0
         for y in 0..<h {
-            let row = (zBase + y * CVPixelBufferGetBytesPerRow(depth)).assumingMemoryBound(to: Float.self)
-            let flags = (cBase + y * CVPixelBufferGetBytesPerRow(confidence)).assumingMemoryBound(to: UInt8.self)
+            let row = (zBase + y * zStride).assumingMemoryBound(to: Float.self)
+            let flags = (cBase + y * cStride).assumingMemoryBound(to: UInt8.self)
             for x in 0..<w {
                 let z = row[x], index = y*w+x, q = flags[x]
                 let units = (z * 10000).rounded()
-                guard units >= 1, units <= 65535, q <= 2 else { continue }
+                guard z.isFinite, units >= 1, units <= 65535, q <= 2 else { continue }
                 axial[index] = UInt16(units).littleEndian
                 conf[index] = q
                 guard q > 0 else { continue }
                 valid += 1
-                // Preserve every pixel in the archive. Subsample only the guidance cloud.
-                if valid <= 20 || (x % 3 == 0 && y % 3 == 0) { samples.append((x, y, z, q)) }
+                // Preserve every pixel in the archive. Filter flying pixels and subsample for guidance cloud.
+                if valid <= 20 || (x % 3 == 0 && y % 3 == 0) {
+                    if DepthFilter.isStableDepth(x: x, y: y, width: w, height: h, depthAt: depthAt) {
+                        samples.append((x, y, z, q))
+                    }
+                }
             }
         }
         guard valid >= FrameGate.minimumDepthPixels else { throw ScanError("Invalid depth data.") }
-        let centerDepths = samples.compactMap { x, y, z, _ in
-            abs(x - w/2) < w/6 && abs(y - h/2) < h/6 ? z : nil
+        if let median = ScanROI.estimateDepth(width: w, height: h, mode: mode,
+                                              depthAt: depthAt, confidenceAt: confidenceAt) {
+            stats.depthMedianMm = Double(median) * 1000
+            if roi == nil {
+                // Lock the Foreground Object ROI from the central 20% reticle median depth.
+                let locked = ScanROI(center: pose.world(ScanPoint(0, 0, median)), radiusM: scanRadiusM)
+                roi = locked
+                let viewArea = Double(median * median * Float(w * h) / (2 * k.fx * k.fy))
+                areaTarget = max(0.005, min(viewArea, Double(locked.radiusM * locked.radiusM) * 1.5))
+            }
+        } else if roi == nil {
+            let fallbackZ: Float = mode == .area ? 1.0 : 0.5
+            let locked = ScanROI(center: pose.world(ScanPoint(0, 0, fallbackZ)), radiusM: scanRadiusM)
+            roi = locked
+            let viewArea = Double(fallbackZ * fallbackZ * Float(w * h) / (2 * k.fx * k.fy))
+            areaTarget = max(0.005, min(viewArea, Double(locked.radiusM * locked.radiusM) * 1.5))
         }
-        let depths = (centerDepths.isEmpty ? samples.map { $0.2 } : centerDepths).sorted()
-        let median = depths[depths.count / 2]
-        stats.depthMedianMm = Double(median) * 1000
-        if roiCenter == nil {
-            // Fix the ROI at the center of the first image. Target two sides of
-            // its central half-width/half-height footprint in physical meters.
-            roiCenter = pose.world(ScanPoint(0, 0, median))
-            areaTarget = max(0.005, Double(median * median * Float(w*h) / (2 * k.fx * k.fy)))
-        }
-        let center = roiCenter ?? pose.translationM
-        // A hemisphere of this radius has the target area. A flat first
-        // view can cover roughly half the target, leaving room for side views.
-        let radiusSquared = Float(areaTarget / (2 * .pi))
+        let activeROI = roi ?? ScanROI(center: pose.translationM, radiusM: scanRadiusM)
+        let center = activeROI.center
+        // Keep footprint and live point cloud strictly inside the active ROI volume,
+        // allowing flat tabletop parts (e.g. a phone) to fill 100% coverage across a 360° orbit.
+        let radiusSquared = min(Float(1.15 * areaTarget / .pi), activeROI.radiusM * activeROI.radiusM)
         for (x, y, z, q) in samples {
             let p = pose.world(k.project(x, y, z))
+            guard activeROI.contains(p) else { continue }
             if simd_distance_squared(p, center) <= radiusSquared, footprint.count < 300_000 {
                 footprint.insert(SIMD3<Int32>((p / 0.01).rounded(.down)))
             }
             if cloud.cells.count < 180_000 {
                 let color = image.map { CameraImage.color($0, x: (2*x+1)*rgb.width/(2*w), y: (2*y+1)*rgb.height/(2*h)) }
                     ?? ScanPoint(repeating: 0.7)
-                cloud.add(p, color: color, confidence: q, frame: frames.count)
+                cloud.add(p, color: color, confidence: q, frame: frames.count, roi: activeROI)
             }
         }
         coverage.area(camera: pose.translationM, center: center, squareMeters: Double(footprint.count) * 0.0001, target: areaTarget)
@@ -476,8 +507,11 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
         stats.lidarActive = true
         coverage.observe(tracking: .normal, validDepth: samples.count, depthPixels: axial.count)
         guard decision.acceptDepth else { return }
+        if roi == nil { roi = ScanROI(center: .zero, radiusM: scanRadiusM) }
+        let activeROI = roi ?? ScanROI(center: .zero, radiusM: scanRadiusM)
         for (p, rgb) in samples {
-            cloud.add(p, color: rgb, confidence: 2, frame: tick)
+            guard activeROI.contains(p) else { continue }
+            cloud.add(p, color: rgb, confidence: 2, frame: tick, roi: activeROI)
             footprint.insert(SIMD3<Int32>((p / 0.01).rounded(.down)))
         }
         coverage.area(camera: eye, center: .zero, squareMeters: Double(footprint.count) * 0.0001, target: 0.03)
@@ -537,7 +571,8 @@ final class WorldScanSession: NSObject, ARSessionDelegate {
         stats.pointCount = cloud.cells.count
         stats.timeUs = Int64(tick * 125000)
         update(ScanUpdate(telemetry: stats, coverage: coverage,
-                          surface: tick == 0 ? ScanSurface(triangles: simulatedFaces) : nil))
+                          surface: tick == 0 ? ScanSurface(triangles: simulatedFaces) : nil,
+                          roi: roi))
     }
     #endif
 }

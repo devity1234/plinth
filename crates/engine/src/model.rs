@@ -206,6 +206,17 @@ pub struct Step {
     pub how: String,
 }
 
+/// One audited dimensional measurement on a fitted model.
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DimItem {
+    pub label: String,
+    pub measured_mm: Option<f32>,
+    pub target: String,
+    pub status: String, // "ok" | "warn" | "fail"
+    pub detail: String,
+}
+
 /// Room between a device and the model around it, in mm per side. Negative is pressed together, None is open.
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
@@ -220,6 +231,22 @@ pub struct Fitted {
     pub thick: Option<f32>,
     /// How far the rim reaches over the edge.
     pub rim: f32,
+    #[serde(rename = "scorePct", default)]
+    pub score_pct: Option<u8>,
+    #[serde(rename = "verdict", default)]
+    pub verdict: Option<String>,
+    #[serde(rename = "innerMm", default)]
+    pub inner_mm: Option<[f32; 3]>,
+    #[serde(rename = "outerMm", default)]
+    pub outer_mm: Option<[f32; 3]>,
+    #[serde(rename = "targetMm", default)]
+    pub target_mm: Option<[f32; 3]>,
+    #[serde(rename = "cameraLipMm", default)]
+    pub camera_lip_mm: Option<f32>,
+    #[serde(rename = "screenRaisedMm", default)]
+    pub screen_raised_mm: Option<f32>,
+    #[serde(rename = "dims", default)]
+    pub dims: Vec<DimItem>,
 }
 
 /// A part the AI planned, with its triangles in model.stl. They are in the order in which they go together.

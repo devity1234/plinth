@@ -285,6 +285,8 @@ pub async fn prepare(app: &Shared, id: &str, v: &Version, stop: &CancellationTok
 }
 
 #[cfg(test)]
+mod sim_env;
+#[cfg(test)]
 mod tests;
 
 /// Keep the strongest measured scripted attempt together with its parameters,

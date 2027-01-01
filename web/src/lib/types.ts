@@ -14,8 +14,32 @@ export type Parts = { parts: number; pins: number; plain: number; plates: { part
 export type Item = { name: string; plate: number; from: number; count: number; ink: number | null };
 /** `into` is the way these parts move when they are put on. All zeros is where a group begins. */
 export type Step = { moves: number[]; into: [number, number, number]; how: string };
+/** One measured dimensional check on a fitted part or phone case. */
+export type DimItem = {
+  label: string;
+  measuredMm?: number | null;
+  target: string;
+  status: "ok" | "warn" | "fail";
+  detail: string;
+};
 /** Room around a device in mm per side. Negative is pressed together, null is open. */
-export type Fitted = { name: string; case: boolean; sides: number | null; ends: number | null; corners: number | null; thick: number | null; rim: number };
+export type Fitted = {
+  name: string;
+  case: boolean;
+  sides?: number | null;
+  ends?: number | null;
+  corners?: number | null;
+  thick?: number | null;
+  rim: number;
+  scorePct?: number | null;
+  verdict?: "pass" | "warn" | "fail" | null;
+  innerMm?: [number, number, number] | null;
+  outerMm?: [number, number, number] | null;
+  targetMm?: [number, number, number] | null;
+  cameraLipMm?: number | null;
+  screenRaisedMm?: number | null;
+  dims?: DimItem[];
+};
 export type Status = "working" | "approve" | "ready" | "review" | "failed" | "cancelled";
 export type Version = {
   n: number; parent: number | null; prompt: string; kind: "prompt" | "edit" | "remix" | "resize" | "import"; engine: Engine; pick: Pick | null;

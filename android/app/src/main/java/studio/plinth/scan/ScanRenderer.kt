@@ -48,6 +48,8 @@ class ScanRenderer(private val onPick: (List<Vec3>) -> Unit, private val onError
     private val vm = FloatArray(16)
     private val mvp = FloatArray(16)
     private val lines = floats(72)
+    private val zoneLines = floats(420)
+    private var zoneVertexCount = 0
     private val points = floats(VoxelCloud.LIMIT * 7).apply { limit(0) }
     private val picks = mutableListOf<Vec3>()
     private var bounds: Pair<Vec3, Vec3>? = null
@@ -133,6 +135,60 @@ class ScanRenderer(private val onPick: (List<Vec3>) -> Unit, private val onError
         picks.addAll(selected.take(2))
     }
 
+    /** Configures a subtle wireframe cylindrical scan zone around [center] with radius [radiusM]. */
+    fun setScanZone(center: Vec3, radiusM: Double) = synchronized(points) {
+        require(radiusM.isFinite() && radiusM > 0.0)
+        zoneLines.clear()
+        val segments = 32
+        val topY = (center.y + radiusM * 0.75).toFloat()
+        val baseY = center.y.toFloat()
+        fun ring(y: Float) {
+            for (s in 0 until segments) {
+                val a0 = 2.0 * PI * s / segments
+                val a1 = 2.0 * PI * (s + 1) / segments
+                zoneLines.put((center.x + radiusM * cos(a0)).toFloat()).put(y).put((center.z + radiusM * sin(a0)).toFloat())
+                zoneLines.put((center.x + radiusM * cos(a1)).toFloat()).put(y).put((center.z + radiusM * sin(a1)).toFloat())
+            }
+        }
+        ring(baseY)
+        ring(topY)
+        for (q in 0 until 4) {
+            val a = q * PI * 0.5
+            val px = (center.x + radiusM * cos(a)).toFloat()
+            val pz = (center.z + radiusM * sin(a)).toFloat()
+            zoneLines.put(px).put(baseY).put(pz)
+            zoneLines.put(px).put(topY).put(pz)
+        }
+        val tick = min(0.03, radiusM * 0.15)
+        zoneLines.put((center.x - tick).toFloat()).put(baseY).put(center.z.toFloat())
+        zoneLines.put((center.x + tick).toFloat()).put(baseY).put(center.z.toFloat())
+        zoneLines.put(center.x.toFloat()).put(baseY).put((center.z - tick).toFloat())
+        zoneLines.put(center.x.toFloat()).put(baseY).put((center.z + tick).toFloat())
+        zoneLines.flip()
+        zoneVertexCount = zoneLines.limit() / 3
+    }
+
+    /** Configures a subtle wireframe box scan zone matching an explicit crop volume. */
+    fun setScanZone(crop: Bounds) = synchronized(points) {
+        zoneLines.clear()
+        for (i in 0..7) for (axis in 0..2) {
+            val bit = 1 shl axis
+            if (i and bit != 0) continue
+            for (j in i..i + bit step bit) {
+                zoneLines.put((if (j and 1 == 0) crop.min.x else crop.max.x).toFloat())
+                zoneLines.put((if (j and 2 == 0) crop.min.y else crop.max.y).toFloat())
+                zoneLines.put((if (j and 4 == 0) crop.min.z else crop.max.z).toFloat())
+            }
+        }
+        zoneLines.flip()
+        zoneVertexCount = zoneLines.limit() / 3
+    }
+
+    fun clearScanZone() = synchronized(points) {
+        zoneLines.clear().limit(0)
+        zoneVertexCount = 0
+    }
+
     private fun program(vertex: String, fragment: String): Int {
         val program = glCreateProgram()
         fun shader(type: Int, source: String) {
@@ -179,19 +235,21 @@ class ScanRenderer(private val onPick: (List<Vec3>) -> Unit, private val onError
                 uniform mat4 mvp;
                 uniform int mode;
                 uniform float size;
-                out vec3 tint;
+                out vec4 tint;
                 void main(){
                     gl_Position=mvp*vec4(p,1.);
                     gl_PointSize=mode==3 ? size*3. : size;
-                    tint=mode==0 ? rgb : mode==1 ?
-                        (confidence>=1. ? vec3(.063,.725,.506) : vec3(.961,.620,.043)) :
-                        mode==2 ? vec3(.56,.61,.70) : vec3(1.,.23,.19);
+                    tint=mode==0 ? vec4(rgb,1.) : mode==1 ?
+                        vec4(confidence>=1. ? vec3(.063,.725,.506) : vec3(.961,.620,.043),1.) :
+                        mode==2 ? vec4(.56,.61,.70,1.) :
+                        mode==3 ? vec4(1.,.23,.19,1.) :
+                        vec4(.38,.78,.96,.42);
                 }
             """, """
                 precision mediump float;
-                in vec3 tint;
+                in vec4 tint;
                 out vec4 color;
-                void main(){ color=vec4(tint,1.); }
+                void main(){ color=tint; }
             """)
             val names = IntArray(1)
             glGenTextures(1, names, 0)
@@ -288,14 +346,31 @@ class ScanRenderer(private val onPick: (List<Vec3>) -> Unit, private val onError
             }
         }
         synchronized(points) {
-            val (lo, hi) = bounds ?: return
-            if (inspecting) inspect(lo, hi)
+            val box = bounds
+            if (inspecting) {
+                val (lo, hi) = box ?: return
+                inspect(lo, hi)
+            } else if (!showOverlay || (box == null && zoneVertexCount == 0)) {
+                return
+            }
             glEnable(GL_DEPTH_TEST)
             glUseProgram(geometryProgram)
             val mode = glGetUniformLocation(geometryProgram, "mode")
             glUniformMatrix4fv(glGetUniformLocation(geometryProgram, "mvp"), 1, false, mvp, 0)
             glUniform1f(glGetUniformLocation(geometryProgram, "size"), pointSize)
-            if (!inspecting && !showOverlay) return
+            if (!inspecting && zoneVertexCount > 0) {
+                glEnable(GL_BLEND)
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+                glLineWidth(2f)
+                glUniform1i(mode, 4)
+                zoneLines.rewind()
+                attribute(0, 3, zoneLines)
+                glDrawArrays(GL_LINES, 0, zoneVertexCount)
+                glDisableVertexAttribArray(0)
+                glDisable(GL_BLEND)
+            }
+            if (box == null) return
+            val (lo, hi) = box
             glUniform1i(mode, if (confidenceColors) 1 else 0)
             glBindBuffer(GL_ARRAY_BUFFER, vbo)
             if (dirty) {
